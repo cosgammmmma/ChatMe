@@ -1,0 +1,71 @@
+package app.chatme.data
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+/** Stable string ids so a later sync can address the same row. No cloud code here. */
+@Entity(tableName = "providers")
+data class ProviderEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val baseUrl: String,
+    val kind: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+@Entity(
+    tableName = "models",
+    indices = [Index("providerId")],
+)
+data class ModelEntity(
+    @PrimaryKey val id: String,
+    val providerId: String,
+    val remoteId: String,
+    val displayName: String,
+    /** YES / NO / UNKNOWN. A manual override is not replaced by a later refresh. */
+    val vision: String,
+    val visionSource: String,
+    val contextWindow: Int?,
+    val maxOutput: Int?,
+    /** Comma-separated reasoning efforts the API listed. Empty means unknown. */
+    val efforts: String = "",
+    val removed: Boolean,
+    val updatedAt: Long,
+)
+
+@Entity(tableName = "conversations")
+data class ConversationEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val providerId: String?,
+    val modelId: String?,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+@Entity(
+    tableName = "messages",
+    indices = [Index("conversationId"), Index("parentId")],
+)
+data class MessageEntity(
+    @PrimaryKey val id: String,
+    val conversationId: String,
+    val parentId: String?,
+    val role: String,
+    val text: String,
+    val createdAt: Long,
+    val active: Boolean,
+)
+
+@Entity(tableName = "attachments")
+data class AttachmentEntity(
+    @PrimaryKey val id: String,
+    val messageId: String?,
+    val conversationId: String,
+    val name: String,
+    val mime: String,
+    val localPath: String,
+    val createdAt: Long,
+)
