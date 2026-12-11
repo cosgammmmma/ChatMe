@@ -17,6 +17,7 @@ import app.chatme.net.Api
 import app.chatme.net.ChatTurn
 import app.chatme.net.ChatImage
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -65,6 +66,7 @@ class ChatViewModel internal constructor(
     refresh: suspend () -> String,
     private val pickedDir: File,
     prepare: suspend () -> String,
+    private val ocr: suspend (Bitmap) -> String = ::recognizeTextOnDevice,
 ) : ViewModel() {
     constructor(app: ChatMeApp) : this(app.db, app.api, app.keys::get, {
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
@@ -228,6 +230,8 @@ class ChatViewModel internal constructor(
                         attachments.filter { it.messageId == null }.map { attachment ->
                             val file = PendingFile(attachment.name, attachment.mime, attachment.localPath)
                             try { inspectPicked(file)
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 attachmentError = "草稿附件不可读，请移除后重选：${e.message}"
                                 file
@@ -372,7 +376,7 @@ class ChatViewModel internal constructor(
                     validateFiles(existing + file)
                     val digest = fileDigest(file.path)
                     require(existing.none { fileDigest(it.path) == digest }) { "同一内容的附件已添加，请勿重复选择" }
-                    inspectPicked(file)
+                    if (file.doc != null) file else inspectPicked(file)
                 }
                 require(session !in deletedSessions) { "原对话已删除或已放弃" }
                 withContext(NonCancellable) {
@@ -380,7 +384,12 @@ class ChatViewModel internal constructor(
                         else inputs[session] ?: Input("", emptyList())
                     saveInput(session, _state.value, currentInput.copy(files = currentInput.files + inspected))
                     if (_state.value.sessionKey == session) {
-                        updateSession(session) { it.copy(pending = it.pending + inspected) }
+                        updateSession(session) {
+                            it.copy(
+                                pending = it.pending + inspected,
+                                notice = if (inspected.doc?.ready == false) inspected.doc.blockingReason else it.notice,
+                            )
+                        }
                     } else {
                         val input = inputs[session] ?: Input("", emptyList())
                         inputs[session] = input.copy(files = input.files + inspected)
@@ -403,16 +412,81 @@ class ChatViewModel internal constructor(
         }
     }
 
+    fun configureDocument(path: String, mode: PdfMode, rangeSpec: String) {
+        val snapshot = _state.value
+        if (snapshot.recovering || snapshot.loading || snapshot.sending || imports != 0) return
+        val session = snapshot.sessionKey
+        val target = snapshot.pending.firstOrNull { it.path == path } ?: return
+        val meta = target.doc ?: return
+        imports++
+        _state.update { it.copy(importing = true, notice = "") }
+        viewModelScope.launch {
+            var createdImages = emptyList<String>()
+            var applied = false
+            try {
+                val parsed = withContext(Dispatchers.IO) {
+                    if (meta.kind == "pdf") {
+                        inspectPdf(File(target.path), pageSpec = rangeSpec, mode = mode, pickedDir = pickedDir, ocr = ocr)
+                    } else {
+                        inspectDocx(File(target.path), rangeSpec = rangeSpec)
+                    }
+                }
+                createdImages = parsed.meta.renderedImages
+                val updated = target.copy(bytes = File(target.path).length(), text = parsed.text, doc = parsed.meta)
+                withContext(NonCancellable) {
+                    writes.withLock {
+                        val currentList = if (_state.value.sessionKey == session) _state.value.pending else inputs[session]?.files.orEmpty()
+                        if (session in deletedSessions || currentList.none { it.path == path }) return@withLock
+                        val oldImages = currentList.first { it.path == path }.doc?.renderedImages.orEmpty()
+                        val replaced = currentList.map { if (it.path == path) updated else it }
+                        if (_state.value.sessionKey == session) {
+                            updateSession(session) {
+                                it.copy(
+                                    pending = replaced,
+                                    notice = if (!parsed.meta.ready) parsed.meta.blockingReason else "",
+                                )
+                            }
+                        } else {
+                            val input = inputs[session] ?: Input("", emptyList())
+                            inputs[session] = input.copy(files = replaced)
+                        }
+                        applied = true
+                        val retained = db.chat().allAttachments().map { it.localPath }.toSet() + createdImages
+                        withContext(Dispatchers.IO) {
+                            oldImages.filter { it !in retained }.forEach { deletePickedFile(pickedDir, it) }
+                        }
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                notice(session, "文档处理超过 30 秒，请缩小页码范围后重试")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notice(session, "文档处理失败：${e.message}")
+            } finally {
+                imports--
+                _state.update { it.copy(importing = imports != 0) }
+                if (!applied && createdImages.isNotEmpty()) withContext(Dispatchers.IO + NonCancellable) {
+                    createdImages.forEach { runCatching { deletePickedFile(pickedDir, it) } }
+                }
+            }
+        }
+    }
+
     fun removeAttachment(path: String) {
         val session = _state.value.sessionKey
         if (_state.value.sending || _state.value.loading || _state.value.recovering) return
         viewModelScope.launch {
             try {
                 writes.withLock {
+                    val target = _state.value.pending.firstOrNull { it.path == path }
+                        ?: inputs[session]?.files?.firstOrNull { it.path == path }
+                    val pathsToClean = target?.allLocalPaths() ?: listOf(path)
                     db.chat().deleteDraftAttachment(path)
                     // A restored failed draft may also reference a saved message attachment.
-                    if (db.chat().allAttachments().none { it.localPath == path }) {
-                        withContext(Dispatchers.IO) { deletePickedFile(pickedDir, path) }
+                    val referenced = db.chat().allAttachments().map { it.localPath }.toSet()
+                    withContext(Dispatchers.IO) {
+                        pathsToClean.distinct().filter { it !in referenced }.forEach { deletePickedFile(pickedDir, it) }
                     }
                     updateSession(session) { it.copy(pending = it.pending.filterNot { file -> file.path == path }) }
                     inputs[session]?.let { inputs[session] = it.copy(files = it.files.filterNot { file -> file.path == path }) }
@@ -429,10 +503,12 @@ class ChatViewModel internal constructor(
                 writes.withLock {
                     if (db.chat().conversation(session) != null) return@withLock
                     deletedSessions.add(session)
-                    inputs.remove(session)
+                    val inputFiles = inputs.remove(session)?.files.orEmpty()
                     val files = db.chat().attachments(session)
                     db.chat().deleteAttachments(session)
-                    withContext(Dispatchers.IO) { files.distinctBy { it.localPath }.forEach { deletePickedFile(pickedDir, it.localPath) } }
+                    val referenced = db.chat().allAttachments().map { it.localPath }.toSet()
+                    val toDelete = (files.map { it.localPath } + inputFiles.flatMap { it.allLocalPaths() }).distinct().filter { it !in referenced }
+                    withContext(Dispatchers.IO) { toDelete.forEach { deletePickedFile(pickedDir, it) } }
                 }
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) { _state.update { it.copy(notice = "清理未发送附件失败：${e.message}") } }
@@ -447,20 +523,22 @@ class ChatViewModel internal constructor(
         deletedSessions.add(id)
         val activeSend = sendJob.takeIf { sendSession == id }
         activeSend?.cancel()
+        val pendingSnapshot = if (_state.value.sessionKey == id) _state.value.pending else emptyList()
         if (_state.value.sessionKey == id) newChat()
         viewModelScope.launch {
             try {
                 activeSend?.join()
                 writes.withLock {
                     val files = db.chat().attachments(id)
+                    val inputFiles = inputs.remove(id)?.files.orEmpty() + pendingSnapshot
                     db.withTransaction {
                         db.chat().deleteAttachments(id)
                         db.chat().deleteMessages(id)
                         db.chat().deleteConversation(id)
                     }
-                    inputs.remove(id)
                     val retained = db.chat().allAttachments().map { it.localPath }.toSet()
-                    withContext(Dispatchers.IO) { files.distinctBy { it.localPath }.filter { it.localPath !in retained }.forEach { deletePickedFile(pickedDir, it.localPath) } }
+                    val toDelete = (files.map { it.localPath } + inputFiles.flatMap { it.allLocalPaths() }).distinct().filter { it !in retained }
+                    withContext(Dispatchers.IO) { toDelete.forEach { deletePickedFile(pickedDir, it) } }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -486,7 +564,12 @@ class ChatViewModel internal constructor(
         checkNotNull(model)
         val providerId = checkNotNull(snapshot.providerId)
         if (snapshot.draft.isBlank() && snapshot.pending.isEmpty()) return
-        val images = snapshot.pending.any { it.mime.startsWith("image/") } || snapshot.attachments.any { it.mime.startsWith("image/") && it.messageId in includedHistory(snapshot.messages).map { m -> m.id } }
+        val unready = snapshot.pending.firstOrNull { it.doc?.ready == false }
+        if (unready != null) {
+            notice(snapshot.sessionKey, unready.doc?.blockingReason.orEmpty().ifBlank { "附件 ${unready.name} 尚未完成范围或模式选择" })
+            return
+        }
+        val images = snapshot.pending.any { it.attachedImages().isNotEmpty() } || snapshot.attachments.any { it.mime.startsWith("image/") && it.messageId in includedHistory(snapshot.messages).map { m -> m.id } }
         if (images && model.vision == "NO") {
             notice(snapshot.sessionKey, "当前模型仅支持文字，不能发送图片；请移除图片或自行选择其他模型")
             return
@@ -506,7 +589,25 @@ class ChatViewModel internal constructor(
             try {
                 val currentFiles = withContext(Dispatchers.IO) {
                     validateFiles(snapshot.pending)
-                    snapshot.pending.map { inspectPicked(it) }
+                    snapshot.pending.map { file ->
+                        val doc = file.doc
+                        if (doc == null) {
+                            inspectPicked(file)
+                        } else {
+                            require(doc.ready) { doc.blockingReason.ifBlank { "文档尚未完成处理" } }
+                            require(File(file.path).length() in 1..MAX_FILE_BYTES) { "附件缺失、为空或超过 5 MiB" }
+                            if (doc.pdfMode == PdfMode.IMAGES) {
+                                require(doc.renderedImages.isNotEmpty()) { "未找到已渲染的 PDF 页面图片，请重新选择页码" }
+                                doc.renderedImages.forEach { imgPath ->
+                                    require(File(imgPath).canonicalFile.parentFile == pickedDir.canonicalFile) { "图片路径不在私有附件目录" }
+                                    inspectImage(PendingFile(file.name, "image/png", imgPath))
+                                }
+                            } else {
+                                require(!file.text.isNullOrBlank()) { "文档正文为空，请重新选择范围" }
+                            }
+                            file.copy(bytes = File(file.path).length())
+                        }
+                    }
                 }
                 val (provider, key) = providerCredentials(db, providerId, keyFor)
                 val currentModel = db.models().get(model.id)
@@ -543,11 +644,22 @@ class ChatViewModel internal constructor(
                         db.chat().upsertMessage(user)
                         db.chat().upsertMessage(reply)
                         db.chat().consumeDraft(id, snapshot.draft)
-                        snapshot.pending.forEach { file ->
+                        currentFiles.forEach { file ->
                             // Retrying a failed draft gets its own record; the old failed turn stays visible.
                             val attachment = AttachmentEntity(UUID.randomUUID().toString(), user.id, id, file.name, file.mime, file.path, now)
                             db.chat().upsertAttachment(attachment)
                             savedAttachments.add(attachment)
+                            val meta = file.doc
+                            if (meta != null && meta.pdfMode == PdfMode.IMAGES) {
+                                meta.selectedUnits.zip(meta.renderedImages).forEach { (page, imgPath) ->
+                                    val pageAttachment = AttachmentEntity(
+                                        UUID.randomUUID().toString(), user.id, id,
+                                        "${file.name} (第 ${page} 页).png", "image/png", imgPath, now,
+                                    )
+                                    db.chat().upsertAttachment(pageAttachment)
+                                    savedAttachments.add(pageAttachment)
+                                }
+                            }
                             db.chat().deleteDraftAttachment(file.path)
                         }
                     }
@@ -652,7 +764,7 @@ class ChatViewModel internal constructor(
             return listOf(ChatTurn("system", "你是 meme，当前模型是 ${model.displayName}。")) +
                 includedHistory(messages).map { message -> ChatTurn(message.role, message.text,
                     attachments.filter { it.messageId == message.id && it.mime.startsWith("image/") }.map { ChatImage(it.localPath, it.mime) }) } +
-                ChatTurn("user", text, files.filter { it.mime.startsWith("image/") }.map { ChatImage(it.path, it.mime) })
+                ChatTurn("user", text, files.flatMap { it.attachedImages() })
         }
 
         fun factory(app: ChatMeApp) = object : ViewModelProvider.Factory {

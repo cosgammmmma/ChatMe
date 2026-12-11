@@ -6,6 +6,7 @@ import java.nio.charset.CodingErrorAction
 import java.nio.charset.CharacterCodingException
 import java.io.IOException
 import java.security.MessageDigest
+import app.chatme.net.ChatImage
 import app.chatme.net.ChatTurn
 
 internal const val MAX_TEXT_BYTES = 128 * 1024
@@ -20,7 +21,7 @@ private val textExtensions = setOf(
 
 /** Only strict UTF-8 (optional BOM); never guess an encoding or replace broken bytes. */
 internal fun readAttachmentText(name: String, file: File): String {
-    require(name.substringAfterLast('.', "").lowercase() in textExtensions) { "不支持此文件类型：$name；仅支持文本/代码，暂不解析 PDF、DOCX 或二进制" }
+    require(name.substringAfterLast('.', "").lowercase() in textExtensions) { "不支持此文件类型：$name；仅支持图片、UTF-8 文本/代码、PDF 与 DOCX" }
     require(file.length() in 1..MAX_TEXT_BYTES.toLong()) { "文本附件为空或超过 128 KiB" }
     val bytes = file.inputStream().use { input ->
         val buffer = ByteArray(MAX_TEXT_BYTES + 1)
@@ -57,16 +58,39 @@ internal fun fileDigest(path: String): List<Byte> {
     return digest.digest().toList()
 }
 
-internal fun PendingFile.requestText(): String = text?.let { "\n\n[附件：$name；UTF-8 正文开始]\n$it\n[附件正文结束]" }.orEmpty()
+internal fun PendingFile.attachedImages(): List<ChatImage> = when {
+    mime.startsWith("image/") -> listOf(ChatImage(path, mime))
+    doc?.pdfMode == PdfMode.IMAGES -> doc.renderedImages.map { ChatImage(it, "image/png") }
+    else -> emptyList()
+}
+
+internal fun PendingFile.allLocalPaths(): List<String> = listOf(path) + doc?.renderedImages.orEmpty()
+
+internal fun PendingFile.requestText(): String {
+    val meta = doc
+    if (meta != null) {
+        if (meta.kind == "pdf" && meta.pdfMode == PdfMode.IMAGES) {
+            return "\nPDF 图片附件：$name（第 ${meta.rangeSpec} 页 / 共 ${meta.totalUnits} 页）"
+        }
+        val body = text ?: return ""
+        val label = when {
+            meta.kind == "docx" -> "DOCX 正文开始（第 ${meta.rangeSpec} 段 / 共 ${meta.totalUnits} 段）"
+            meta.pdfMode == PdfMode.OCR -> "PDF 本地 OCR 文字开始（第 ${meta.rangeSpec} 页 / 共 ${meta.totalUnits} 页）"
+            else -> "PDF 提取文字开始（第 ${meta.rangeSpec} 页 / 共 ${meta.totalUnits} 页）"
+        }
+        return "\n\n[附件：$name；$label]\n$body\n[附件正文结束]"
+    }
+    return text?.let { "\n\n[附件：$name；UTF-8 正文开始]\n$it\n[附件正文结束]" }.orEmpty()
+}
 
 internal fun validateRequest(turns: List<ChatTurn>, pickedDir: File) {
     require(turns.size <= MAX_REQUEST_TURNS) { "历史超过 200 条消息，请新建对话；未截断历史" }
-    require(turns.sumOf { it.text.length.toLong() } <= MAX_REQUEST_CHARS) { "请求正文超过 256 Ki 字符，请减少附件或新建对话；未截断历史" }
+    require(turns.sumOf { it.text.length.toLong() } <= MAX_REQUEST_CHARS) { "请求正文超过 256 Ki 字符，请缩小文档页码/段落范围、减少附件或新建对话；未截断历史" }
     val images = turns.flatMap { it.images }
     require(images.size <= MAX_FILES) { "含历史图片共超过 4 张，请新建对话；未忽略旧图" }
     validateFiles(images.map { PendingFile("历史图片", it.mime, it.path) })
     images.forEach {
         require(File(it.path).canonicalFile.parentFile == pickedDir.canonicalFile) { "图片路径不在私有附件目录" }
-        inspectPicked(PendingFile("历史图片", it.mime, it.path))
+        inspectImage(PendingFile("历史图片", it.mime, it.path))
     }
 }

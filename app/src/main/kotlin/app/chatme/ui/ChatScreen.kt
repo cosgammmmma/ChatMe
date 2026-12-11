@@ -45,13 +45,15 @@ fun ChatScreen(
     onPickModel: () -> Unit,
     onAttach: (String, Context, List<Uri>, Boolean) -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    onConfigureDocument: (String, PdfMode, String) -> Unit,
     onConfirmedSend: () -> Unit,
 ) {
     val context = LocalContext.current
     var imageSession by remember { mutableStateOf(state.sessionKey) }
     var fileSession by remember { mutableStateOf(state.sessionKey) }
     var confirming by remember(state.sessionKey) { mutableStateOf(false) }
-    var preview by remember(state.sessionKey) { mutableStateOf<PendingFile?>(null) }
+    var previewPendingPath by remember(state.sessionKey) { mutableStateOf<String?>(null) }
+    var previewHistory by remember(state.sessionKey) { mutableStateOf<PendingFile?>(null) }
     val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_FILES)) { uris ->
         onAttach(imageSession, context.applicationContext, uris, true)
     }
@@ -98,17 +100,29 @@ fun ChatScreen(
                     Modifier.padding(vertical = 8.dp).fillMaxWidth(),
                 )
                 state.attachments.filter { it.messageId == message.id }.forEach { attachment ->
-                    TextButton(onClick = { preview = PendingFile(attachment.name, attachment.mime, attachment.localPath) }) {
+                    TextButton(onClick = { previewHistory = PendingFile(attachment.name, attachment.mime, attachment.localPath) }) {
                         Text("查看附件：${attachment.name}")
                     }
                 }
             }
         }
         if (state.pending.isNotEmpty()) {
-            Text("图片 ≤5 MiB，UTF-8 文本/代码 ≤128 KiB；最多 4 个/12 MiB（请求含历史图片）。", Modifier.padding(horizontal = 16.dp))
+            Text("图片/PDF/DOCX ≤5 MiB，UTF-8 文本 ≤128 KiB；最多 4 个/12 MiB（请求含历史图片）。", Modifier.padding(horizontal = 16.dp), fontSize = 12.sp, color = Color.Gray)
             state.pending.forEach { file ->
-                TextButton(onClick = { preview = file }) {
-                    Text("${file.name} · ${file.bytes} 字节" + (file.text?.let { " · UTF-8 ${it.length} 字符" } ?: if (file.bytes == 0L) " · 不可读，请重选" else " · 图片已读取"))
+                TextButton(onClick = { previewPendingPath = file.path }) {
+                    Text(pendingLabel(file))
+                }
+                val doc = file.doc
+                if (doc != null) {
+                    val detail = if (!doc.ready) doc.blockingReason else doc.notes.joinToString("；")
+                    if (detail.isNotEmpty()) {
+                        Text(
+                            detail,
+                            Modifier.padding(horizontal = 16.dp),
+                            fontSize = 12.sp,
+                            color = if (!doc.ready) Color(0xFFB3261E) else Color.Gray,
+                        )
+                    }
                 }
                 TextButton(enabled = !state.sending, onClick = { onRemoveAttachment(file.path) }) { Text("移除：${file.name}") }
             }
@@ -141,7 +155,7 @@ fun ChatScreen(
                     onClick = {
                         val ids = ChatViewModel.includedHistory(state.messages).map { it.id }.toSet()
                         val needsConfirmation = state.model?.vision == "UNKNOWN" &&
-                            (state.pending.any { it.mime.startsWith("image/") } || state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") })
+                            (state.pending.any { it.attachedImages().isNotEmpty() } || state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") })
                         if (needsConfirmation) confirming = true else onSend()
                     },
                     Modifier.padding(start = 8.dp),
@@ -156,7 +170,34 @@ fun ChatScreen(
         confirmButton = { TextButton(onClick = { confirming = false; onConfirmedSend() }) { Text("确认发送") } },
         dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
     )
-    preview?.let { AttachmentPreview(it) { preview = null } }
+    previewPendingPath?.let { path ->
+        val file = state.pending.firstOrNull { it.path == path }
+        if (file == null) {
+            previewPendingPath = null
+        } else {
+            AttachmentPreview(
+                file = file,
+                editable = file.doc != null && !state.sending,
+                busy = state.importing,
+                onConfigure = { mode, range -> onConfigureDocument(file.path, mode, range) },
+                onClose = { previewPendingPath = null },
+            )
+        }
+    }
+    previewHistory?.let { AttachmentPreview(it) { previewHistory = null } }
+}
+
+private fun pendingLabel(file: PendingFile): String {
+    val doc = file.doc
+    if (doc != null) {
+        return when {
+            !doc.ready -> "${file.name} · ${file.bytes} 字节 · 点击设置范围/模式"
+            doc.kind == "docx" -> "${file.name} · ${file.bytes} 字节 · DOCX 第 ${doc.rangeSpec}/${doc.totalUnits} 段 · ${file.text?.length ?: 0} 字符"
+            doc.pdfMode == PdfMode.IMAGES -> "${file.name} · ${file.bytes} 字节 · PDF 图片模式（第 ${doc.rangeSpec}/${doc.totalUnits} 页 · ${doc.renderedImages.size} 张）"
+            else -> "${file.name} · ${file.bytes} 字节 · PDF ${doc.pdfMode.label}（第 ${doc.rangeSpec}/${doc.totalUnits} 页 · ${file.text?.length ?: 0} 字符）"
+        }
+    }
+    return "${file.name} · ${file.bytes} 字节" + (file.text?.let { " · UTF-8 ${it.length} 字符" } ?: if (file.bytes == 0L) " · 不可读，请重选" else " · 图片已读取")
 }
 
 private fun visionLabel(vision: String) = when (vision) {

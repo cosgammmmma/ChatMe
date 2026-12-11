@@ -13,7 +13,14 @@ import java.io.InputStream
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
 
-data class PendingFile(val name: String, val mime: String, val path: String, val bytes: Long = 0, val text: String? = null)
+data class PendingFile(
+    val name: String,
+    val mime: String,
+    val path: String,
+    val bytes: Long = 0,
+    val text: String? = null,
+    val doc: DocMeta? = null,
+)
 
 internal const val MAX_FILE_BYTES = 5L * 1024 * 1024
 internal const val MAX_TOTAL_BYTES = 12L * 1024 * 1024
@@ -21,6 +28,7 @@ internal const val MAX_FILES = 4
 
 /** The display name is metadata, never a storage path. */
 internal suspend fun copyPicked(context: Context, uri: Uri, image: Boolean): PendingFile {
+    ensurePdfBoxInit(context)
     val resolver = context.contentResolver
     val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -44,16 +52,35 @@ internal suspend fun copyPicked(context: Context, uri: Uri, image: Boolean): Pen
     }
 }
 
-internal fun inspectPicked(fileInfo: PendingFile): PendingFile {
+internal fun inspectImage(fileInfo: PendingFile): PendingFile {
     val file = File(fileInfo.path)
     require(file.length() in 1..MAX_FILE_BYTES) { "附件缺失、为空或超过 5 MiB" }
-    return if (fileInfo.mime.startsWith("image/")) {
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.path, options)
-            require(options.outMimeType in setOf("image/png", "image/jpeg", "image/webp", "image/gif")) { "图片格式不支持或文件损坏" }
-            require(options.outWidth > 0 && options.outHeight > 0 && options.outWidth.toLong() * options.outHeight <= 40_000_000) { "图片尺寸无效或超过 4000 万像素" }
-            fileInfo.copy(mime = options.outMimeType, bytes = file.length())
-    } else fileInfo.copy(mime = "text/plain", bytes = file.length(), text = readAttachmentText(fileInfo.name, file))
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, options)
+    require(options.outMimeType in setOf("image/png", "image/jpeg", "image/webp", "image/gif")) { "图片格式不支持或文件损坏" }
+    require(options.outWidth > 0 && options.outHeight > 0 && options.outWidth.toLong() * options.outHeight <= 40_000_000) { "图片尺寸无效或超过 4000 万像素" }
+    return fileInfo.copy(mime = options.outMimeType, bytes = file.length(), text = null, doc = null)
+}
+
+internal suspend fun inspectPicked(fileInfo: PendingFile): PendingFile {
+    val file = File(fileInfo.path)
+    require(file.length() in 1..MAX_FILE_BYTES) { "附件缺失、为空或超过 5 MiB" }
+    val ext = fileInfo.name.substringAfterLast('.', "").lowercase()
+    val noExt = '.' !in fileInfo.name
+    return when {
+        fileInfo.mime.startsWith("image/") -> inspectImage(fileInfo)
+        ext == "docm" -> throw IllegalArgumentException("不支持含宏的 .docm 文档")
+        ext == "doc" -> throw IllegalArgumentException("不支持旧版 .doc 格式，请转为 .docx 后重新选择")
+        ext == "pdf" || fileInfo.mime == PDF_MIME || (noExt && hasPdfHeader(file)) -> {
+            val parsed = inspectPdf(file)
+            fileInfo.copy(mime = parsed.mime, bytes = file.length(), text = parsed.text, doc = parsed.meta)
+        }
+        ext == "docx" || fileInfo.mime == DOCX_MIME -> {
+            val parsed = inspectDocx(file)
+            fileInfo.copy(mime = parsed.mime, bytes = file.length(), text = parsed.text, doc = parsed.meta)
+        }
+        else -> fileInfo.copy(mime = "text/plain", bytes = file.length(), text = readAttachmentText(fileInfo.name, file), doc = null)
+    }
 }
 
 internal suspend fun copyLimited(input: InputStream, file: File) {

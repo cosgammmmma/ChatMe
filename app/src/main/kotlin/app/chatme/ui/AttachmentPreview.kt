@@ -2,47 +2,88 @@ package app.chatme.ui
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 
-private data class Preview(val image: ImageBitmap? = null, val text: String = "", val error: String = "")
+private data class Preview(
+    val image: ImageBitmap? = null,
+    val text: String = "",
+    val doc: DocMeta? = null,
+    val error: String = "",
+)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AttachmentPreview(file: PendingFile, onClose: () -> Unit) {
-    var result by remember(file.path) { mutableStateOf<Preview?>(null) }
-    LaunchedEffect(file.path) {
+internal fun AttachmentPreview(
+    file: PendingFile,
+    editable: Boolean = false,
+    busy: Boolean = false,
+    onConfigure: ((PdfMode, String) -> Unit)? = null,
+    onClose: () -> Unit,
+) {
+    var result by remember(file.path, file.doc, file.text) { mutableStateOf<Preview?>(null) }
+    var selectedMode by remember(file.path, file.doc?.pdfMode) { mutableStateOf(file.doc?.pdfMode ?: PdfMode.TEXT) }
+    var rangeInput by remember(file.path, file.doc?.rangeSpec) {
+        mutableStateOf(
+            file.doc?.rangeSpec?.ifBlank {
+                if (file.doc.totalUnits > 0) "1-${file.doc.totalUnits}" else ""
+            }.orEmpty(),
+        )
+    }
+    LaunchedEffect(file.path, file.doc, file.text) {
         result = withContext(Dispatchers.IO) {
             try {
-                val checked = inspectPicked(file)
-                if (checked.mime.startsWith("image/")) {
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(file.path, bounds)
-                    var sample = 1
-                    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1024) sample *= 2
-                    val bitmap = checkNotNull(BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })) { "无法解码图片" }
-                    Preview(image = bitmap.asImageBitmap())
-                } else Preview(text = checkNotNull(checked.text))
-            } catch (e: CancellationException) { throw e
-            } catch (e: Exception) { Preview(error = "预览失败：${e.message}") }
+                val checked = if (file.doc != null) file else inspectPicked(file)
+                val meta = checked.doc
+                when {
+                    checked.mime.startsWith("image/") -> Preview(image = decodeSampled(checked.path))
+                    meta?.kind == "pdf" -> {
+                        val previewImage = when {
+                            meta.pdfMode == PdfMode.IMAGES && meta.renderedImages.isNotEmpty() -> decodeSampled(meta.renderedImages.first())
+                            checked.text.isNullOrBlank() && meta.totalUnits > 0 ->
+                                renderPdfPagePreview(File(checked.path), meta.selectedUnits.firstOrNull() ?: 1).asImageBitmap()
+                            else -> null
+                        }
+                        Preview(image = previewImage, text = checked.text.orEmpty(), doc = meta)
+                    }
+                    meta?.kind == "docx" -> Preview(text = checked.text.orEmpty(), doc = meta)
+                    else -> Preview(text = checkNotNull(checked.text))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Preview(error = "预览失败：${e.message}")
+            }
         }
     }
     AlertDialog(
@@ -53,10 +94,88 @@ internal fun AttachmentPreview(file: PendingFile, onClose: () -> Unit) {
             when {
                 preview == null -> Text("正在读取…")
                 preview.error.isNotEmpty() -> Text(preview.error)
+                preview.doc != null -> {
+                    val meta = preview.doc
+                    Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                        if (meta.kind == "pdf") {
+                            val textInfo = formatRanges(meta.textPages).ifEmpty { "无" }
+                            val scanInfo = formatRanges(meta.scannedPages).ifEmpty { "无" }
+                            Text(
+                                "PDF 共 ${meta.totalUnits} 页｜有文字页：$textInfo｜扫描/无文字页：$scanInfo",
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(bottom = 6.dp),
+                            )
+                        } else {
+                            Text(
+                                "DOCX 共 ${meta.totalUnits} 段｜当前范围：${meta.rangeSpec.ifEmpty { "未选" }}",
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(bottom = 6.dp),
+                            )
+                        }
+                        if (meta.blockingReason.isNotEmpty()) {
+                            Text(meta.blockingReason, color = Color(0xFFB3261E), fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
+                        }
+                        if (meta.notes.isNotEmpty()) {
+                            Text(meta.notes.joinToString("\n"), color = Color.Gray, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                        }
+                        if (editable && onConfigure != null && meta.totalUnits > 0) {
+                            if (meta.kind == "pdf") {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    PdfMode.entries.forEach { mode ->
+                                        FilterChip(
+                                            selected = selectedMode == mode,
+                                            onClick = { selectedMode = mode },
+                                            label = { Text(mode.label) },
+                                            enabled = !busy,
+                                        )
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = rangeInput,
+                                onValueChange = { rangeInput = it },
+                                label = { Text(if (meta.kind == "pdf") "页码范围（如 1-3 或 1,3）" else "段落范围（如 1-50）") },
+                                singleLine = true,
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                            )
+                            Button(
+                                onClick = { onConfigure(selectedMode, rangeInput) },
+                                enabled = !busy && rangeInput.isNotBlank(),
+                                modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
+                            ) {
+                                Text(if (busy) "处理中…" else "应用处理")
+                            }
+                        }
+                        if (preview.image != null) {
+                            val pageCaption = if (meta.pdfMode == PdfMode.IMAGES && meta.renderedImages.size > 1) {
+                                "预览第 ${meta.selectedUnits.firstOrNull() ?: 1} 页（共导出 ${meta.renderedImages.size} 张图片）"
+                            } else {
+                                "页面预览（第 ${meta.selectedUnits.firstOrNull() ?: 1} 页）"
+                            }
+                            Text(pageCaption, fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(bottom = 4.dp))
+                            Image(preview.image, file.name, Modifier.fillMaxWidth().heightIn(max = 280.dp))
+                        }
+                        if (preview.text.isNotEmpty()) {
+                            SelectionContainer {
+                                Text(preview.text, modifier = Modifier.padding(top = 4.dp))
+                            }
+                        }
+                    }
+                }
                 preview.image != null -> Image(preview.image, file.name, Modifier.fillMaxWidth().heightIn(max = 420.dp))
                 else -> SelectionContainer { Text(preview.text, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) }
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
     )
+}
+
+private fun decodeSampled(path: String): ImageBitmap {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1024) sample *= 2
+    val bitmap = checkNotNull(BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })) { "无法解码图片" }
+    return bitmap.asImageBitmap()
 }

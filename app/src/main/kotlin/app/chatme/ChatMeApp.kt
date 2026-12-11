@@ -5,6 +5,7 @@ import app.chatme.data.AppDb
 import app.chatme.net.Api
 import app.chatme.secure.Keys
 import app.chatme.data.recoverStorage
+import app.chatme.ui.ensurePdfBoxInit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,6 +22,7 @@ class ChatMeApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        ensurePdfBoxInit(this)
         db = AppDb.open(this)
         keys = Keys(this)
         storageReady = CoroutineScope(SupervisorJob() + Dispatchers.IO).async {

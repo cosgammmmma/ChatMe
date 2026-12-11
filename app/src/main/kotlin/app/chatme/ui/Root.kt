@@ -72,6 +72,7 @@ fun Root(app: ChatMeApp) {
                 { picking = true },
                 vm::importFiles,
                 vm::removeAttachment,
+                vm::configureDocument,
                 { vm.send(confirmed = true) },
             )
         }
