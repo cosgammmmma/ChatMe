@@ -32,16 +32,17 @@ class MigrationTest {
                 db.execSQL("INSERT INTO attachments VALUES ('a','msg','c','附件.txt','text/plain','/test',1)")
             }
             helper.runMigrationsAndValidate(
-                name, 8, true,
-                AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8,
+                name, 9, true,
+                AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9,
             ).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
-                .addMigrations(AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8).build()
+                .addMigrations(AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9).build()
             try {
                 assertEquals("default", db.chat().conversation("c")!!.effort)
                 assertEquals("m", db.chat().conversation("c")!!.modelId)
                 val profile = db.models().get("m")!!
                 assertTrue(profile.isProfile)
+                assertNull(profile.visionModelId)
                 val target = profile.resolveTarget(null, db.models().forProvider("migration-provider"))!!
                 assertFalse(target.isProfile)
                 assertEquals("model", target.remoteId)

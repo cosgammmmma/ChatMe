@@ -12,8 +12,8 @@ android {
         applicationId = "app.chatme"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.5.0-ui.2"
+        versionCode = 10
+        versionName = "1.5.0-ui.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }

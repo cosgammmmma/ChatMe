@@ -40,6 +40,7 @@ data class ModelEntity(
     @ColumnInfo(defaultValue = "''") val avatar: String = "",
     @ColumnInfo(defaultValue = "'[]'") val tiers: List<ModelTier> = emptyList(),
     val defaultTierId: String? = null,
+    val visionModelId: String? = null,
 )
 
 @Entity(tableName = "conversations")

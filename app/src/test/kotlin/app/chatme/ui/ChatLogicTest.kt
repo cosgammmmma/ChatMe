@@ -29,6 +29,15 @@ class ChatLogicTest {
         assertEquals(listOf("default", "custom"), reasoningEfforts(known.copy(efforts = "custom,default"), official))
     }
 
+    @Test fun missingVisionOverrideBlocksOnlyImageRequestsAndNeverUsesAnotherProvider() {
+        val profile = model.copy(id = "profile", isProfile = true, visionModelId = "vision")
+        val vision = model.copy(id = "v", remoteId = "vision", vision = "YES")
+        val catalog = listOf(model, vision.copy(removed = true), vision.copy(providerId = "other"))
+        assertNull(profile.resolveTarget(null, catalog, hasImages = true))
+        assertEquals(model, profile.resolveTarget(null, catalog))
+        assertEquals(model, profile.copy(visionModelId = null).resolveTarget(null, catalog, hasImages = true))
+    }
+
     @Test fun routesUseStableTierIdsAndNeverBorrowAnotherProvidersModel() {
         val route = ModelTier("t", "改名后的档位", "other")
         val profile = model.copy(isProfile = true, tiers = listOf(route), defaultTierId = route.id)

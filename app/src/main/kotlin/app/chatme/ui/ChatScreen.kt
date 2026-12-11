@@ -174,9 +174,8 @@ fun ChatScreen(
                                     enabled = canMutateHistory,
                                     onClick = {
                                         val userPrefix = state.messages.takeWhile { it.id != message.id }
-                                        val ids = ChatViewModel.includedHistory(userPrefix).map { it.id }.toSet()
-                                        val needsConfirm = state.targetModel?.vision == "UNKNOWN" &&
-                                            state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") }
+                                        val needsConfirm = state.targetFor(true)?.vision == "UNKNOWN" &&
+                                            historyHasImages(userPrefix, state.attachments)
                                         if (needsConfirm) {
                                             pendingVisionAction = PendingVisionAction.Regenerate(message.id)
                                         } else {
@@ -246,6 +245,11 @@ fun ChatScreen(
                     }
                 }
             }
+            if (model?.visionModelId != null && state.hasImages) {
+                Text("本轮识图 · " + (state.targetModel?.remoteId ?: "模型不可用"),
+                    Modifier.padding(start = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = colors.surface.chatFill(),
                 contentColor = colors.onSurface,
                 border = BorderStroke(1.dp, colors.outlineVariant)) {
@@ -275,9 +279,7 @@ fun ChatScreen(
                         } else {
                             Button(
                                 onClick = {
-                                    val ids = ChatViewModel.includedHistory(state.messages).map { it.id }.toSet()
-                                    val needsConfirmation = state.targetModel?.vision == "UNKNOWN" &&
-                                        (state.pending.any { it.attachedImages().isNotEmpty() } || state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") })
+                                    val needsConfirmation = state.hasImages && state.targetModel?.vision == "UNKNOWN"
                                     if (needsConfirmation) pendingVisionAction = PendingVisionAction.Send else onSend()
                                 },
                                 Modifier.padding(start = 8.dp),
@@ -296,7 +298,10 @@ fun ChatScreen(
         AlertDialog(
             onDismissRequest = { pendingVisionAction = null },
             title = { Text("确认附件限制") },
-            text = { Text("本次请求包含当前或历史图片，但模型看图能力未确认，可能拒绝图片；不会自动切换模型。确认后继续发送？") },
+            text = {
+                val target = state.targetFor(true)?.remoteId ?: "当前模型"
+                Text("本次请求包含图片。供应商未声明 $target 的识图能力，接口可能拒绝请求。继续发送？")
+            },
             confirmButton = {
                 TextButton(onClick = {
                     pendingVisionAction = null
@@ -339,9 +344,8 @@ fun ChatScreen(
                         val submitted = editText
                         editingMessage = null
                         val ancestorPrefix = state.messages.takeWhile { it.id != message.id }
-                        val ids = ChatViewModel.includedHistory(ancestorPrefix).map { it.id }.toSet() + message.id
-                        val needsConfirm = state.targetModel?.vision == "UNKNOWN" &&
-                            state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") }
+                        val needsConfirm = state.targetFor(true)?.vision == "UNKNOWN" &&
+                            historyHasImages(ancestorPrefix + message, state.attachments)
                         if (needsConfirm) {
                             pendingVisionAction = PendingVisionAction.Edit(message.id, submitted)
                         } else {

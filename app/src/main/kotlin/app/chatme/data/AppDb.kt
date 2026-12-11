@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AttachmentEntity::class,
         PromptEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 @androidx.room.TypeConverters(TierConverter::class)
@@ -35,6 +35,12 @@ abstract class AppDb : RoomDatabase() {
 
         val DEFAULT_PROMPTS = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) = insertSystemPrompt(db)
+        }
+
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE models ADD COLUMN visionModelId TEXT")
+            }
         }
 
         val MIGRATION_7_8 = object : Migration(7, 8) {
@@ -108,6 +114,6 @@ abstract class AppDb : RoomDatabase() {
             context.applicationContext,
             AppDb::class.java,
             "chatme.db",
-        ).addCallback(DEFAULT_PROMPTS).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
+        ).addCallback(DEFAULT_PROMPTS).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build()
     }
 }

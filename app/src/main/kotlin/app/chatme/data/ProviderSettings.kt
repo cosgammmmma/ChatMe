@@ -1,6 +1,7 @@
 package app.chatme.data
 
 import androidx.room.withTransaction
+import app.chatme.core.ListedModel
 import app.chatme.net.modelsUrl
 import app.chatme.secure.Keys
 import kotlinx.coroutines.Dispatchers
@@ -46,30 +47,73 @@ internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, input: Pro
     providerWrites.withLock {
         withContext(Dispatchers.IO + NonCancellable) {
             val old = id?.let { db.providers().get(it) ?: error("供应商已删除") }
-            val providerId = old?.id ?: UUID.randomUUID().toString()
-            val oldKey = keys.get(providerId)
-            val now = System.currentTimeMillis()
-            val row = ProviderEntity(providerId, input.name, input.url, "openai", old?.createdAt ?: now, now, (old?.revision ?: 0) + 1)
-            // Keystore and Room cannot share a transaction; restore the key if the DB write fails.
-            try {
-                keys.put(providerId, input.key)
-                db.withTransaction {
-                    db.providers().upsert(row)
-                    if (old != null && old.baseUrl != row.baseUrl) db.models().markMissing(providerId, emptyList(), now)
-                    saveModels(row)
-                }
-            } catch (e: Exception) {
-                try {
-                    if (oldKey == null) keys.delete(providerId) else keys.put(providerId, oldKey)
-                } catch (rollback: Exception) {
-                    e.addSuppressed(rollback)
-                    throw IllegalStateException("保存失败且密钥回滚失败，请重新配置此供应商", e)
-                }
-                throw e
-            }
-            row
+            writeProvider(db, keys, old, input, saveModels)
         }
     }
+
+/** A configured model owns its connection. A saved provider can supply initial settings for a new one. */
+internal suspend fun saveConfiguredModel(
+    db: AppDb, keys: Keys, source: ProviderEntity?, editingId: String?, input: ProviderInput,
+    listed: List<ListedModel>?, makeProfile: (String) -> ModelEntity,
+): ProviderEntity = providerWrites.withLock {
+    withContext(Dispatchers.IO + NonCancellable) {
+        if (source != null) require(db.providers().get(source.id) == source) { "连接已更改，请重新打开模型设置" }
+        val original = editingId?.let { id ->
+            db.models().get(id)?.takeIf { it.providerId == source?.id } ?: error("模型配置已更改，请重新打开")
+        }
+        val rows = source?.let { db.models().forProvider(it.id) }.orEmpty()
+        val reuse = original != null && rows.none { it.isProfile && it.id != original.id } &&
+            !db.chat().usesOtherModel(original.providerId, original.id)
+        writeProvider(db, keys, source.takeIf { reuse }, input) { connection ->
+            val profile = makeProfile(connection.id)
+            require(profile.providerId == connection.id && (editingId == null || profile.id == editingId))
+            val endpointChanged = reuse && source?.baseUrl != input.url
+            if (endpointChanged) db.models().clearCatalog(connection.id)
+            if (!reuse && source != null && source.baseUrl == input.url && listed == null &&
+                (original != null || keys.get(source.id) == input.key)) {
+                val catalog = rows.filterNot { it.isProfile }.map {
+                    it.copy(id = UUID.randomUUID().toString(), providerId = connection.id)
+                }
+                db.models().upsert(catalog)
+            }
+            if (listed != null) mergeModels(db, connection.id, listed, connection.updatedAt)
+            if (!reuse && original != null) {
+                // A promoted catalog entry keeps its ID in history. Keep an entry for the old connection's routes.
+                if (!original.isProfile) db.models().upsert(listOf(original.copy(id = UUID.randomUUID().toString())))
+                db.chat().moveModelSelection(original.providerId, original.id, connection.id)
+            }
+            saveModelProfile(db, profile, editing = reuse && (original?.isProfile == true || !endpointChanged))
+        }
+    }
+}
+
+// Caller serializes key and Room writes under providerWrites.
+private suspend fun writeProvider(
+    db: AppDb, keys: Keys, old: ProviderEntity?, input: ProviderInput, saveModels: suspend (ProviderEntity) -> Unit,
+): ProviderEntity {
+    val providerId = old?.id ?: UUID.randomUUID().toString()
+    val oldKey = keys.get(providerId)
+    val now = System.currentTimeMillis()
+    val row = ProviderEntity(providerId, input.name, input.url, "openai", old?.createdAt ?: now, now, (old?.revision ?: 0) + 1)
+    // Keystore and Room cannot share a transaction; restore the key if the DB write fails.
+    try {
+        keys.put(providerId, input.key)
+        db.withTransaction {
+            db.providers().upsert(row)
+            if (old != null && old.baseUrl != row.baseUrl) db.models().markMissing(providerId, emptyList(), now)
+            saveModels(row)
+        }
+    } catch (e: Exception) {
+        try {
+            if (oldKey == null) keys.delete(providerId) else keys.put(providerId, oldKey)
+        } catch (rollback: Exception) {
+            e.addSuppressed(rollback)
+            throw IllegalStateException("保存失败且密钥回滚失败，请重新配置此供应商", e)
+        }
+        throw e
+    }
+    return row
+}
 
 internal suspend fun saveModelProfile(db: AppDb, profile: ModelEntity, editing: Boolean) = db.withTransaction {
     val models = db.models().forProvider(profile.providerId)
@@ -80,6 +124,11 @@ internal suspend fun saveModelProfile(db: AppDb, profile: ModelEntity, editing: 
     require(base?.removed != true) { "基础模型已不可用，请重新获取模型或选择其他模型" }
     val available = catalog.filterNot { it.removed }.map { it.remoteId }.toSet() + profile.remoteId
     require(profile.tiers.all { it.remoteId in available }) { "绑定的模型已不可用，请重新获取并选择" }
+    profile.visionModelId?.let { id ->
+        val vision = catalog.find { it.remoteId == id && !it.removed }
+        require(vision != null) { "识图模型已不可用，请重新选择或改为跟随当前模型" }
+        require(vision.vision != "NO") { "所选识图模型仅支持文字，请重新选择" }
+    }
     // Older chats can point directly to a catalog row. Keep its ID for the editable
     // profile and retain an independent catalog row for refresh and routing.
     if (original != null && !original.isProfile) {

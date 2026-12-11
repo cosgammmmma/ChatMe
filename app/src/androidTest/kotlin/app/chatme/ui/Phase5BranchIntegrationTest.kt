@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.chatme.data.ProviderInput
+import app.chatme.data.saveConfiguredModel
+import app.chatme.secure.Keys
 import app.chatme.data.AppDb
 import app.chatme.data.ConversationEntity
 import app.chatme.data.ModelEntity
@@ -65,8 +68,8 @@ class Phase5BranchIntegrationTest {
         createVm()
     }
 
-    private suspend fun createVm() = withContext(Dispatchers.Main) {
-        vm = ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" })
+    private suspend fun createVm(keyFor: (String) -> String? = { "test-key" }) = withContext(Dispatchers.Main) {
+        vm = ChatViewModel(db, api, keyFor, { "" }, pickedDir, { "" })
         store.put("chat", vm)
     }
 
@@ -113,6 +116,92 @@ class Phase5BranchIntegrationTest {
         verify("编辑回复") { vm.editMessage(vm.state.value.messages.first().id, "新问题") }
         verify("重试回复") { vm.regenerate(vm.state.value.messages.last().id) }
         assertEquals(listOf("新问题", "重试回复"), vm.currentBranchExport("c1").messages.map { it.text })
+    }
+
+    @Test
+    fun imageOverrideUsesOnlyImagesIncludedInEachRequest(): Unit = runBlocking {
+        val tier = app.chatme.data.ModelTier("pro", "高", textOnlyModel.remoteId)
+        val profile = textOnlyModel.copy(id = "profile", tiers = listOf(tier), defaultTierId = tier.id,
+            visionModelId = visionModel.remoteId)
+        db.models().upsert(listOf(textOnlyModel.copy(efforts = "high")))
+        app.chatme.data.saveModelProfile(db, profile, editing = false)
+        withContext(Dispatchers.Main) { vm.open("c1") }
+        waitFor { it.conversationId == "c1" && !it.loading }
+        withContext(Dispatchers.Main) { vm.pickModel("p", profile.id) }
+        waitFor { it.tierId == tier.id && !it.loading }
+        withContext(Dispatchers.Main) { vm.pickEffort("high") }
+        waitFor { it.effort == "high" && !it.loading }
+
+        suspend fun verify(reply: String, images: Boolean, action: () -> Unit) {
+            server.enqueue(sse(reply))
+            withContext(Dispatchers.Main) { action() }
+            val state = waitFor { !it.sending && it.messages.lastOrNull()?.text == reply }
+            val body = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
+            val expected = if (images) visionModel.remoteId else textOnlyModel.remoteId
+            assertEquals(expected, body.getString("model"))
+            assertEquals(expected, state.messages.last().actualModelId)
+            assertEquals(images, body.getJSONArray("messages").toString().contains("image_url"))
+            if (images) assertFalse(body.has("reasoning_effort")) else assertEquals("high", body.getString("reasoning_effort"))
+            assertEquals(tier.id, state.tierId)
+        }
+        verify("文本回答", false) { vm.editDraft("纯文字"); vm.send() }
+        val originalReply = vm.state.value.messages.last().id
+        val file = createImageFile("vision")
+        withContext(Dispatchers.Main) { vm.attach("c1", PendingFile("图.png", "image/png", file.path)) }
+        val pending = waitFor { it.pending.isNotEmpty() && !it.importing }
+        assertEquals(visionModel.remoteId, pending.targetModel?.remoteId)
+        assertEquals("default", pending.displayedEffort)
+        verify("图片回答", true) { vm.send() }
+        val imageQuestion = vm.state.value.messages.last { it.role == "user" }.id
+        verify("历史图片回答", true) { vm.editDraft("上一张图里有什么"); vm.send() }
+        verify("编辑图片回答", true) { vm.editMessage(imageQuestion, "仔细看看") }
+        verify("重新识图", true) { vm.regenerate(vm.state.value.messages.last().id) }
+        verify("重新回答纯文字", false) { vm.regenerate(originalReply) }
+        assertEquals("high", vm.state.value.displayedEffort)
+    }
+
+    @Test
+    fun editingSharedConnectionKeepsActiveAndReopenedChatsOnTheirOwnKeys(): Unit = runBlocking {
+        val keys = Keys(context)
+        val source = db.providers().get("p")!!
+        val a = visionModel.copy(id = "a", isProfile = true, visionModelId = visionModel.remoteId)
+        val b = textOnlyModel.copy(id = "b", isProfile = true)
+        db.models().upsert(listOf(a, b))
+        db.chat().upsertConversation(ConversationEntity("a-chat", "A", source.id, a.id, 1, 1))
+        db.chat().upsertConversation(ConversationEntity("b-chat", "B", source.id, b.id, 1, 1))
+        keys.put(source.id, "key-b")
+        var newConnection: String? = null
+        try {
+            withContext(Dispatchers.Main) { store.clear(); store = ViewModelStore() }
+            createVm(keys::get)
+            withContext(Dispatchers.Main) { vm.open("a-chat") }
+            waitFor { it.model?.id == a.id && !it.loading && !it.recovering }
+            val saved = saveConfiguredModel(db, keys, source, a.id, ProviderInput.parse(source.name, source.baseUrl, "key-a"), null) {
+                a.copy(providerId = it)
+            }
+            newConnection = saved.id
+            assertNotEquals(source.id, saved.id)
+            val active = waitFor { it.model?.id == a.id && it.providerId == saved.id }
+            assertEquals(visionModel.remoteId, active.targetFor(true)?.remoteId)
+            assertEquals(saved.id, db.chat().conversation("a-chat")!!.providerId)
+            assertEquals(source.id, db.chat().conversation("b-chat")!!.providerId)
+            suspend fun sendAndCheck(reply: String, key: String) {
+                server.enqueue(sse(reply))
+                withContext(Dispatchers.Main) { vm.editDraft("hello"); vm.send() }
+                waitFor { !it.sending && it.messages.lastOrNull()?.text == reply }
+                assertEquals("Bearer $key", server.takeRequest(5, TimeUnit.SECONDS)!!.getHeader("Authorization"))
+            }
+            sendAndCheck("first", "key-a")
+            withContext(Dispatchers.Main) { vm.open("b-chat") }
+            waitFor { it.model?.id == b.id && !it.loading }
+            sendAndCheck("second", "key-b")
+            withContext(Dispatchers.Main) { vm.open("a-chat") }
+            waitFor { it.model?.id == a.id && !it.loading }
+            sendAndCheck("third", "key-a")
+        } finally {
+            newConnection?.let(keys::delete)
+            keys.delete(source.id)
+        }
     }
 
     private fun createImageFile(name: String): File {

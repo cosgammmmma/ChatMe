@@ -70,7 +70,7 @@ internal fun ReasoningEffortButton(state: ChatState, modifier: Modifier, onChoos
     val enabled = target != null && !state.loading
     val current = when {
         target == null -> "模型不可用"
-        state.effort in choices -> effortLabel(state.effort)
+        state.displayedEffort in choices -> effortLabel(state.displayedEffort)
         else -> "重新选择"
     }
     TextButton(onClick = { open = true }, modifier = modifier, enabled = enabled,
@@ -96,7 +96,7 @@ internal fun ReasoningEffortButton(state: ChatState, modifier: Modifier, onChoos
                 LazyVerticalGrid(GridCells.Adaptive(136.dp), Modifier.selectableGroup(),
                     verticalArrangement = Arrangement.spacedBy(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(choices, key = { it }, span = { GridItemSpan(if (it == "default") maxLineSpan else 1) }) { effort ->
-                        val selected = state.effort == effort
+                        val selected = state.displayedEffort == effort
                         Surface(shape = MaterialTheme.shapes.medium,
                             color = if (selected) colors.primaryContainer else colors.surfaceContainerLow,
                             border = BorderStroke(1.dp, if (selected) colors.primary else colors.outlineVariant)) {

@@ -32,6 +32,9 @@ interface ModelDao {
     @Query("SELECT * FROM models ORDER BY removed, displayName")
     fun observeAll(): Flow<List<ModelEntity>>
 
+    @Query("DELETE FROM models WHERE providerId = :providerId AND isProfile = 0")
+    suspend fun clearCatalog(providerId: String)
+
     @Query("DELETE FROM models WHERE providerId = :providerId")
     suspend fun deleteForProvider(providerId: String)
     @Query("SELECT * FROM models WHERE providerId = :providerId ORDER BY removed, displayName")
@@ -52,6 +55,12 @@ interface ModelDao {
 
 @Dao
 interface ChatDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM conversations WHERE providerId = :providerId AND modelId != :modelId)")
+    suspend fun usesOtherModel(providerId: String, modelId: String): Boolean
+
+    @Query("UPDATE conversations SET providerId = :newProviderId WHERE providerId = :oldProviderId AND modelId = :modelId")
+    suspend fun moveModelSelection(oldProviderId: String, modelId: String, newProviderId: String)
+
     @Query("UPDATE conversations SET draftText = :text, updatedAt = :now WHERE id = :id")
     suspend fun updateDraft(id: String, text: String, now: Long)
 

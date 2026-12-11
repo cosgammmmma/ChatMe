@@ -106,6 +106,59 @@ class Phase2DataTest {
         assertEquals("m", db.chat().conversation("c")!!.modelId)
     }
 
+    @Test fun copyingAConnectionKeepsKeysEndpointsAndCatalogsIndependent() = runBlocking {
+        val source = db.providers().get(id)!!
+        keys.put(id, "first-key")
+        val listed = ListedModel("shared", "Demo", Cap.YES, 8192, null)
+        mergeModels(db, id, listOf(listed), 1)
+        val base = db.models().forProvider(id).single()
+        val first = base.copy(id = "first", isProfile = true)
+        saveModelProfile(db, first, editing = false)
+        val second = first.copy(id = "second", displayName = "Second")
+        val copied = saveConfiguredModel(db, keys, source, null,
+            ProviderInput.parse(source.name, source.baseUrl, "first-key"), null) { second.copy(providerId = it) }
+        try {
+            assertNotEquals(id, copied.id)
+            val copyCatalog = db.models().forProvider(copied.id)
+            assertEquals("YES", copyCatalog.single { it.isProfile }.resolveTarget(null, copyCatalog)?.vision)
+            val otherUrl = "https://second.example/v1"
+            val updated = saveConfiguredModel(db, keys, copied, second.id,
+                ProviderInput.parse(source.name, otherUrl, "second-key"), null) { second.copy(providerId = it) }
+            assertEquals(copied.id, updated.id)
+            assertEquals(source, db.providers().get(id))
+            assertEquals(source to "first-key", providerCredentials(db, id, keys::get))
+            assertEquals(updated to "second-key", providerCredentials(db, updated.id, keys::get))
+            assertTrue(db.models().get(second.id)!!.manualBase)
+            assertEquals("YES", db.models().get(base.id)!!.vision)
+            deleteProvider(db, keys, updated.id)
+            assertEquals("first-key", keys.get(id))
+            assertNull(keys.get(updated.id))
+        } finally { keys.delete(copied.id) }
+    }
+
+    @Test fun failedLegacySplitRollsBackBothHistoryAndNewCredential() = runBlocking {
+        val source = db.providers().get(id)!!
+        keys.put(id, "shared-key")
+        val a = ModelEntity("a", id, "model", "A", "UNKNOWN", "unknown", null, null, removed = false,
+            updatedAt = 1, isProfile = true, manualBase = true)
+        db.models().upsert(listOf(a, a.copy(id = "b")))
+        db.chat().upsertConversation(ConversationEntity("c", "history", id, a.id, 1, 1))
+        var destination: String? = null
+        try {
+            saveConfiguredModel(db, keys, source, a.id, ProviderInput.parse(source.name, source.baseUrl, "new-key"), null) {
+                destination = it
+                a.copy(providerId = it, visionModelId = "absent")
+            }
+            fail("Unavailable route should abort the save")
+        } catch (e: IllegalArgumentException) { assertTrue(e.message.orEmpty().contains("识图模型")) }
+        assertNotNull(destination)
+        assertNull(keys.get(destination!!))
+        assertEquals(listOf(source), db.providers().all())
+        assertEquals(id, db.chat().conversation("c")!!.providerId)
+        assertEquals(a, db.models().get("a"))
+        assertEquals("shared-key", keys.get(id))
+    }
+
     @Test fun databaseWriteFailureRestoresOldKeyAndConfiguration() = runBlocking {
         keys.put(id, "old-key")
         db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_provider BEFORE INSERT ON providers BEGIN SELECT RAISE(ABORT, 'test failure'); END")

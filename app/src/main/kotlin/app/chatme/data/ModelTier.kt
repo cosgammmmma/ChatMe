@@ -24,10 +24,14 @@ class TierConverter {
 internal fun ModelEntity.activeTier(id: String?) = tiers.firstOrNull { it.id == (id ?: defaultTierId) }
 
 /** Resolve only against the selected provider's catalog. A removed tier never falls through to a different model. */
-internal fun ModelEntity.resolveTarget(tierId: String?, catalog: List<ModelEntity>): ModelEntity? {
+internal fun ModelEntity.resolveTarget(tierId: String?, catalog: List<ModelEntity>, hasImages: Boolean = false): ModelEntity? {
     if (removed) return null
     if (!isProfile) return this
-    val target = if (tiers.isEmpty()) remoteId else activeTier(tierId)?.remoteId ?: return null
+    val target = when {
+        hasImages && visionModelId != null -> visionModelId
+        tiers.isEmpty() -> remoteId
+        else -> activeTier(tierId)?.remoteId ?: return null
+    }
     val entry = catalog.firstOrNull { !it.isProfile && it.providerId == providerId && it.remoteId == target }
     if (entry != null) return entry.takeUnless { it.removed }
     return takeIf { manualBase && target == remoteId }

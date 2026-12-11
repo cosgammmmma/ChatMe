@@ -18,9 +18,7 @@ import app.chatme.ChatMeApp
 import app.chatme.core.ListedModel
 import app.chatme.data.*
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.UUID
 
 private val vendors = listOf(
@@ -78,7 +76,11 @@ internal fun ModelSettingsScreen(app: ChatMeApp, editModelId: String?, onClose: 
         }
         if (editModelId == null) {
             Text("供应商", style = MaterialTheme.typography.labelLarge)
-            ChoiceMenu(existing?.name ?: preset?.first ?: "选择供应商", providers.orEmpty().map { it.id to "已保存 · ${it.name}" } +
+            val savedChoices = providers.orEmpty().map { service ->
+                val names = models.orEmpty().filter { it.isProfile && it.providerId == service.id }.joinToString("、") { it.displayName }
+                service.id to listOf("已保存", service.name, names.ifEmpty { service.baseUrl }).joinToString(" · ")
+            }
+            ChoiceMenu(savedChoices.find { it.first == source }?.second ?: preset?.first ?: "选择供应商", savedChoices +
                 vendors.map { it.first to it.first }, !busy) { source = it }
         } else if (editing == null || existing == null) {
             Text("此模型或供应商已不存在，请返回列表。")
@@ -103,12 +105,13 @@ private fun ModelForm(app: ChatMeApp, provider: ProviderEntity?, preset: Pair<St
     var remoteId by remember { mutableStateOf(profile?.remoteId.orEmpty()) }
     var alias by remember { mutableStateOf(profile?.displayName) }
     var avatar by remember { mutableStateOf(profile?.avatar.orEmpty()) }
-    var fetched by remember(url, secret) { mutableStateOf<List<ListedModel>?>(null) }
+    var fetched by remember(url, secret, provider?.revision) { mutableStateOf<List<ListedModel>?>(null) }
     val cached = if (url.trimEnd('/') == provider?.baseUrl && secret.isEmpty()) catalog.filterNot { it.removed } else emptyList()
     val choices = fetched?.map { it.id to it.displayName } ?: cached.map { it.remoteId to it.displayName }
     val defaultName = choices.find { it.first == remoteId }?.second ?: remoteId.ifBlank { providerName }
     var advanced by remember { mutableStateOf(false) }
     var tiers by remember { mutableStateOf(profile?.tiers.orEmpty()) }
+    var visionModelId by remember { mutableStateOf(profile?.visionModelId) }
     var defaultTier by remember { mutableStateOf(profile?.defaultTierId) }
     var notice by remember { mutableStateOf("") }
     var confirmation by remember { mutableStateOf("") }
@@ -125,7 +128,9 @@ private fun ModelForm(app: ChatMeApp, provider: ProviderEntity?, preset: Pair<St
     suspend fun input(): ProviderInput {
         val token = secret.ifBlank {
             require(provider != null && url.trim().trimEnd('/') == provider.baseUrl) { "请为此接口填写 API 密钥" }
-            withContext(Dispatchers.IO) { app.keys.get(provider.id) } ?: error("原密钥不可用，请重新填写")
+            val (current, savedKey) = providerCredentials(app.db, provider.id, app.keys::get)
+            require(current == provider) { "连接已更改，请重新打开模型设置" }
+            savedKey
         }
         return ProviderInput.parse(providerName, url, token)
     }
@@ -140,10 +145,10 @@ private fun ModelForm(app: ChatMeApp, provider: ProviderEntity?, preset: Pair<St
         label = { Text("模型名称") }, placeholder = { Text(defaultName) })
     OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !busy,
         label = { Text("接口地址") }, placeholder = { Text("https://example.com/v1") },
-        supportingText = if (provider != null) { { Text("同一供应商的模型共用接口地址和密钥") } } else null)
+        supportingText = { Text("接口地址和密钥仅用于此模型配置") })
     OutlinedTextField(secret, { secret = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !busy,
         label = { Text("API 密钥") }, visualTransformation = PasswordVisualTransformation(),
-        placeholder = { Text(if (provider != null) "留空沿用此地址的密钥" else "输入密钥") })
+        placeholder = { Text(if (profile != null) "留空保留此模型的密钥" else if (provider != null) "留空复制所选连接的密钥" else "输入密钥") })
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ModelAvatar(avatar, providerName, 38.dp)
         TextButton(onClick = { picture.launch("image/*") }, enabled = !busy) { Text("更换头像") }
@@ -172,6 +177,18 @@ private fun ModelForm(app: ChatMeApp, provider: ProviderEntity?, preset: Pair<St
         TierEditor(tiers, defaultTier, choices.map { it.first }, remoteId, !busy,
             { updated -> tiers = updated; if (updated.none { it.id == defaultTier }) defaultTier = updated.firstOrNull()?.id },
             { defaultTier = it })
+        HorizontalDivider()
+        Text("识图模型", style = MaterialTheme.typography.titleSmall)
+        Text("本轮或历史消息含图片时，使用所选模型回答整轮问题。", style = MaterialTheme.typography.bodySmall)
+        val visionOptions = fetched?.map { it.id to it.vision.name } ?: cached.map { it.remoteId to it.vision }
+        val options = listOf("" to "跟随当前模型") + visionOptions.filter { it.second != "NO" }.map { (id, capability) ->
+            id to if (capability == "YES") id else "$id（识图能力待确认）"
+        }
+        val selected = visionModelId.orEmpty()
+        ChoiceMenu(options.find { it.first == selected }?.second ?: "$selected（当前列表不可用）", options, !busy) {
+            visionModelId = it.ifEmpty { null }
+        }
+        if (options.size == 1) Text("点「获取模型」刷新此供应商的可选模型。", style = MaterialTheme.typography.bodySmall)
     }
     if (notice.isNotEmpty()) Text(notice)
     Button(enabled = !busy && remoteId.isNotBlank() && url.isNotBlank(), onClick = { work {
@@ -183,13 +200,10 @@ private fun ModelForm(app: ChatMeApp, provider: ProviderEntity?, preset: Pair<St
         require(routes.all { it.name.isNotEmpty() && it.remoteId.isNotBlank() }) { "请为每个档位填写名称并选择模型" }
         require(routes.map { it.name }.distinct().size == routes.size) { "档位名称不能重复" }
         val modelId = profile?.id ?: UUID.randomUUID().toString()
-        val fresh = fetched
-        val saved = saveProvider(app.db, app.keys, provider?.id, config) { savedProvider ->
-            val now = System.currentTimeMillis()
-            if (fresh != null) mergeModels(app.db, savedProvider.id, fresh, now)
-            saveModelProfile(app.db, ModelEntity(modelId, savedProvider.id, target, name,
-                "UNKNOWN", "unknown", null, null, removed = false, updatedAt = now,
-                avatar = avatar, tiers = routes, defaultTierId = defaultTier), editing = profile != null)
+        val saved = saveConfiguredModel(app.db, app.keys, provider, profile?.id, config, fetched) { connectionId ->
+            ModelEntity(modelId, connectionId, target, name,
+                "UNKNOWN", "unknown", null, null, removed = false, updatedAt = System.currentTimeMillis(),
+                avatar = avatar, tiers = routes, defaultTierId = defaultTier, visionModelId = visionModelId)
         }
         onSaved(saved.id, modelId)
     } }) { Text(if (busy) "处理中…" else if (profile != null) "保存修改" else "保存并使用") }

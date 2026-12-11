@@ -709,7 +709,7 @@ internal suspend fun inspectPdf(
                     rangeSpec = selectedSpec,
                     selectedUnits = selected,
                     pdfMode = PdfMode.IMAGES,
-                    notes = listOf("已将第 $selectedSpec 页转为 ${created.size} 张图片；发送受模型看图能力与 4 张/12 MiB 上限约束，不会自动切模型"),
+                    notes = listOf("已将第 $selectedSpec 页转为 ${created.size} 张图片；将按识图模型设置发送，整轮最多 4 张、共 12 MiB"),
                     renderedImages = created,
                     ready = true,
                 ),
