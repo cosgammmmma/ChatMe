@@ -1,6 +1,7 @@
 package app.chatme.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,41 +24,63 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 @Composable
 fun ChatScreen(
     state: ChatState,
     modifier: Modifier = Modifier,
-    onSend: (String) -> Unit,
+    onSend: () -> Unit,
+    onDraft: (String) -> Unit,
     onStop: () -> Unit,
     onPickModel: () -> Unit,
-    onAttach: (String) -> Unit,
+    onAttach: (String, PendingFile) -> Unit,
+    onAttachError: (String, String) -> Unit,
 ) {
-    var draft by rememberSaveable { mutableStateOf("") }
     val context = LocalContext.current
-    val images = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        uris.forEach { uri -> onAttach(context.contentResolver.queryName(uri)) }
+    var imageSession by remember { mutableStateOf(state.sessionKey) }
+    var fileSession by remember { mutableStateOf(state.sessionKey) }
+    val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        uris.forEach { uri ->
+            try {
+                onAttach(imageSession, copyPicked(context, uri, image = true))
+            } catch (e: Exception) {
+                onAttachError(imageSession, e.message ?: "图片没读到")
+            }
+        }
     }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        uris.forEach { uri -> onAttach(context.contentResolver.queryName(uri)) }
+        uris.forEach { uri ->
+            try {
+                onAttach(fileSession, copyPicked(context, uri, image = false))
+            } catch (e: Exception) {
+                onAttachError(fileSession, e.message ?: "文件没读到")
+            }
+        }
     }
     Column(modifier.fillMaxSize().imePadding()) {
         val model = state.model
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-            TextButton(onClick = onPickModel) {
-                Text(model?.displayName ?: "选择模型")
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+            if (state.providerName.isNotBlank()) {
+                Text(state.providerName, color = Color.Gray, fontSize = 12.sp)
             }
-            if (model != null) {
-                AssistChip(
-                    onClick = {},
-                    label = { Text(visionLabel(model.vision)) },
-                    modifier = Modifier.padding(start = 8.dp),
-                )
+            Row {
+                TextButton(onClick = onPickModel, enabled = !state.loading) {
+                    Text(model?.displayName ?: "选择模型")
+                }
+                if (model != null) {
+                    AssistChip(
+                        onClick = {},
+                        label = { Text(visionLabel(model.vision)) },
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
             }
         }
         if (state.notice.isNotBlank()) {
@@ -76,16 +99,24 @@ fun ChatScreen(
             }
         }
         if (state.pending.isNotEmpty()) {
-            Text(state.pending.joinToString("、"), Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            Text(state.pending.joinToString("、") { it.name }, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
         Row(Modifier.padding(horizontal = 4.dp)) {
-            IconButton(onClick = { images.launch("image/*") }) { Icon(Icons.Default.Image, "加载图片") }
-            IconButton(onClick = { files.launch(arrayOf("*/*")) }) { Icon(Icons.Default.AttachFile, "加载文件") }
+            IconButton(enabled = !state.loading, onClick = {
+                imageSession = state.sessionKey
+                images.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }) {
+                Icon(Icons.Default.Image, "加载图片")
+            }
+            IconButton(enabled = !state.loading, onClick = {
+                fileSession = state.sessionKey
+                files.launch(arrayOf("*/*"))
+            }) { Icon(Icons.Default.AttachFile, "加载文件") }
         }
         Row(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
             OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it },
+                value = state.draft,
+                onValueChange = onDraft,
                 modifier = Modifier.weight(1f),
                 placeholder = { Text("给 meme 发消息") },
                 maxLines = 6,
@@ -94,12 +125,9 @@ fun ChatScreen(
                 Button(onClick = onStop, Modifier.padding(start = 8.dp)) { Text("停止") }
             } else {
                 Button(
-                    onClick = {
-                        onSend(draft)
-                        draft = ""
-                    },
+                    onClick = onSend,
                     Modifier.padding(start = 8.dp),
-                    enabled = draft.isNotBlank(),
+                    enabled = state.draft.isNotBlank() && !state.loading,
                 ) { Text("发送") }
             }
         }
@@ -110,12 +138,4 @@ private fun visionLabel(vision: String) = when (vision) {
     "YES" -> "可看图"
     "NO" -> "仅文字"
     else -> "看图未确认"
-}
-
-private fun android.content.ContentResolver.queryName(uri: android.net.Uri): String {
-    val cursor = query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-    cursor?.use {
-        if (it.moveToFirst()) return it.getString(0)
-    }
-    return uri.lastPathSegment ?: "未命名"
 }

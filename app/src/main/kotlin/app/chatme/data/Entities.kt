@@ -3,6 +3,7 @@ package app.chatme.data
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import androidx.room.ColumnInfo
 
 /** Stable string ids so a later sync can address the same row. No cloud code here. */
 @Entity(tableName = "providers")
@@ -43,6 +44,7 @@ data class ConversationEntity(
     val modelId: String?,
     val createdAt: Long,
     val updatedAt: Long,
+    @ColumnInfo(defaultValue = "'default'") val effort: String = "default",
 )
 
 @Entity(

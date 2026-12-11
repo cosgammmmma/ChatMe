@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -13,8 +15,8 @@ import androidx.room.RoomDatabase
         MessageEntity::class,
         AttachmentEntity::class,
     ],
-    version = 2,
-    exportSchema = false,
+    version = 3,
+    exportSchema = true,
 )
 abstract class AppDb : RoomDatabase() {
     abstract fun providers(): ProviderDao
@@ -22,10 +24,16 @@ abstract class AppDb : RoomDatabase() {
     abstract fun chat(): ChatDao
 
     companion object {
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conversations ADD COLUMN effort TEXT NOT NULL DEFAULT 'default'")
+            }
+        }
+
         fun open(context: Context): AppDb = Room.databaseBuilder(
             context.applicationContext,
             AppDb::class.java,
             "chatme.db",
-        ).fallbackToDestructiveMigration().build()
+        ).addMigrations(MIGRATION_2_3).build()
     }
 }

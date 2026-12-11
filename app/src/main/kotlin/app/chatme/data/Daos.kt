@@ -56,6 +56,12 @@ interface ChatDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertConversation(row: ConversationEntity)
 
+    @Query("UPDATE conversations SET providerId = :providerId, modelId = :modelId, effort = :effort, updatedAt = :now WHERE id = :id")
+    suspend fun updateSelection(id: String, providerId: String?, modelId: String?, effort: String, now: Long)
+
+    @Query("UPDATE conversations SET updatedAt = :now WHERE id = :id")
+    suspend fun touch(id: String, now: Long)
+
     @Query("DELETE FROM conversations WHERE id = :id")
     suspend fun deleteConversation(id: String)
 

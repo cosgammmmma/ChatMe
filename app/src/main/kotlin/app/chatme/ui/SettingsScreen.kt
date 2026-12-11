@@ -58,9 +58,6 @@ fun SettingsScreen(app: ChatMeApp, onClose: () -> Unit) {
     val thirdParty = name == "第三方供应商"
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         TextButton(onClick = onClose) { Text("返回") }
-        providers.forEach { provider ->
-            Text("${provider.name}  ${provider.baseUrl}", Modifier.padding(vertical = 8.dp))
-        }
         ExposedDropdownMenuBox(open, { open = it }, Modifier.fillMaxWidth().padding(top = 8.dp)) {
             OutlinedTextField(
                 name,

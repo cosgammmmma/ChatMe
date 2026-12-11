@@ -16,6 +16,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,14 +36,16 @@ fun HistoryDrawer(
     conversations: List<ConversationEntity>,
     onDismiss: () -> Unit,
     onOpen: (String) -> Unit,
-    onNew: () -> Unit,
+    onNew: (String) -> Unit,
     onDelete: (String) -> Unit,
 ) {
     var pending by remember { mutableStateOf<String?>(null) }
+    var naming by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Button(onClick = onNew, Modifier.padding(16.dp)) {
+        Button(onClick = { name = ""; naming = true }, Modifier.padding(16.dp)) {
             Icon(Icons.Default.Add, null)
-            Text("新对话")
+            Text("新建对话")
         }
         LazyColumn {
             items(conversations, key = { it.id }) { row ->
@@ -55,6 +58,22 @@ fun HistoryDrawer(
                 }
             }
         }
+    }
+    if (naming) {
+        AlertDialog(
+            onDismissRequest = { naming = false },
+            title = { Text("新建对话") },
+            text = {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it },
+                    label = { Text("对话名称") }, singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank(), onClick = { onNew(name.trim()); naming = false }) { Text("创建") }
+            },
+            dismissButton = { TextButton(onClick = { naming = false }) { Text("取消") } },
+        )
     }
     if (pending != null) {
         AlertDialog(

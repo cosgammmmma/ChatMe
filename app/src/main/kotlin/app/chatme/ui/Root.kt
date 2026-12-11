@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -25,7 +27,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
@@ -34,7 +35,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.chatme.ChatMeApp
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -44,7 +44,6 @@ fun Root(app: ChatMeApp) {
     var history by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     val drawerOffset by animateDpAsState(if (settings) 0.dp else 360.dp, label = "settings")
     Box(Modifier.fillMaxSize()) {
         Scaffold(
@@ -55,13 +54,25 @@ fun Root(app: ChatMeApp) {
                         IconButton(onClick = { history = true }) { Icon(Icons.Default.Menu, "历史") }
                     },
                     actions = {
-                        TextButton(onClick = { vm.cycleEffort() }) { Text(state.effort) }
+                        TextButton(onClick = { vm.cycleEffort() }, enabled = !state.loading) { Text(state.effort) }
                         IconButton(onClick = { settings = true }) { Icon(Icons.Default.Add, "添加服务") }
+                        FilledTonalIconButton(onClick = { vm.newChat() }, enabled = !state.loading) {
+                            Icon(Icons.AutoMirrored.Filled.Chat, "快速新建对话")
+                        }
                     },
                 )
             },
         ) { padding ->
-            ChatScreen(state, Modifier.padding(padding), vm::send, vm::stop, { picking = true }, vm::attach)
+            ChatScreen(
+                state,
+                Modifier.padding(padding),
+                vm::send,
+                vm::editDraft,
+                vm::stop,
+                { picking = true },
+                vm::attach,
+                vm::notice,
+            )
         }
         if (settings || drawerOffset < 360.dp) {
             if (settings) {
@@ -92,22 +103,18 @@ fun Root(app: ChatMeApp) {
             onDismiss = { history = false },
             onOpen = { id ->
                 history = false
-                scope.launch { vm.open(id) }
+                vm.open(id)
             },
-            onNew = {
+            onNew = { name ->
                 history = false
-                vm.newChat()
+                vm.newChat(name)
             },
             onDelete = vm::deleteChat,
         )
     }
     if (picking) {
-        ModelPicker(app, onClose = { picking = false }) { providerId, modelId ->
-            val provider = state.providers.firstOrNull { it.id == providerId } ?: return@ModelPicker
-            scope.launch {
-                val model = app.db.models().get(modelId) ?: return@launch
-                vm.pickModel(provider, model)
-            }
+        Box(Modifier.fillMaxSize().zIndex(3f)) {
+            ModelPicker(app, onClose = { picking = false }, onPick = vm::pickModel)
         }
     }
 }
