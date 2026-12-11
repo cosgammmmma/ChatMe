@@ -26,14 +26,14 @@ data class ChatImage(val path: String, val mime: String)
 data class ChatTurn(val role: String, val text: String, val images: List<ChatImage> = emptyList())
 
 class Api(private val http: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()) {
+    .connectTimeout(20, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build()) {
     private val modelsHttp = http.newBuilder().callTimeout(if (http.callTimeoutMillis == 0) 30_000L else minOf(http.callTimeoutMillis.toLong(), 30_000L), TimeUnit.MILLISECONDS)
         .readTimeout(20, TimeUnit.SECONDS).build()
 
     suspend fun listModels(baseUrl: String, apiKey: String): List<ListedModel> = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(modelsUrl(baseUrl)).header("Authorization", "Bearer $apiKey").build()
         receive(modelsHttp, request) { response, _ ->
-            if (!response.isSuccessful) throw IOException("获取模型失败 ${response.code}")
+            if (!response.isSuccessful) throw IOException(formatHttpError("获取模型失败", response))
             val source = response.body?.source() ?: throw IOException("模型列表为空")
             if (source.request(2L * 1024 * 1024 + 1)) throw IOException("模型列表超过 2 MiB")
             parseModelList(source.readUtf8())
@@ -78,7 +78,7 @@ class Api(private val http: OkHttpClient = OkHttpClient.Builder()
             .post(payload.toRequestBody("application/json".toMediaType())).build()
         val delivery = Any()
         receive(http, request, delivery) { response, active ->
-            if (!response.isSuccessful) throw IOException("对话失败 ${response.code}")
+            if (!response.isSuccessful) throw IOException(formatHttpError("对话失败", response))
             if (response.body?.contentType()?.let { "${it.type}/${it.subtype}" } != "text/event-stream") {
                 throw IOException("接口没有返回 text/event-stream")
             }
@@ -168,14 +168,22 @@ private fun jsonString(value: String): String = buildString {
 internal data class Delta(val text: String, val reasoning: String, val finished: Boolean)
 internal fun parseDelta(json: String): Delta {
     val root = Json.parse(json) as? Json.Obj ?: error("对话数据不是 JSON 对象")
-    root.map["error"]?.let { throw IOException("服务返回流式错误") }
-    val choices = root.map["choices"] as? Json.Arr ?: error("对话数据缺少 choices")
+    val errorNode = root.map["error"]
+    if (errorNode != null && errorNode != Json.Null) {
+        val detail = extractErrorNode(errorNode)
+        throw IOException(if (detail.isNullOrBlank()) "服务返回流式错误" else "服务返回流式错误：$detail")
+    }
+    val choicesNode = root.map["choices"]
+    if (choicesNode == null || choicesNode == Json.Null) return Delta("", "", false)
+    val choices = choicesNode as? Json.Arr ?: error("对话数据 choices 格式错误")
     val choice = choices.items.firstOrNull()?.let { it as? Json.Obj ?: error("choice 不是对象") }
         ?: return Delta("", "", false)
     val reason = choice.map["finish_reason"]
     val finished = reason != null && reason != Json.Null
     if (finished) require(reason is Json.Str && reason.value.isNotBlank()) { "完成原因无效" }
-    val delta = choice.map["delta"] as? Json.Obj ?: error("对话数据缺少 delta")
+    val deltaNode = choice.map["delta"]
+    if (deltaNode == null || deltaNode == Json.Null) return Delta("", "", finished)
+    val delta = deltaNode as? Json.Obj ?: error("对话数据 delta 格式错误")
     val text = when (val content = delta.map["content"]) {
         null, Json.Null -> ""
         is Json.Str -> content.value
@@ -197,6 +205,46 @@ internal fun parseDelta(json: String): Delta {
         else -> ""
     }
     return Delta(text, reasoning, finished)
+}
+
+internal fun extractErrorMessage(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val fromJson = try {
+        val obj = Json.parse(trimmed) as? Json.Obj
+        obj?.let { extractErrorNode(it.map["error"]) ?: (it.map["message"] as? Json.Str)?.value }
+    } catch (_: Exception) {
+        null
+    }
+    val candidate = fromJson ?: trimmed.takeUnless { it.startsWith("<") } ?: return null
+    return candidate
+        .map { if (it.code < 32) ' ' else it }
+        .joinToString("")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(200)
+        .ifEmpty { null }
+}
+
+private fun extractErrorNode(node: Json?): String? = when (node) {
+    is Json.Str -> node.value.trim().ifEmpty { null }
+    is Json.Obj -> (node.map["message"] as? Json.Str)?.value?.trim()?.ifEmpty { null }
+        ?: (node.map["type"] as? Json.Str)?.value?.trim()?.ifEmpty { null }
+    else -> null
+}
+
+private fun formatHttpError(prefix: String, response: Response): String {
+    val detail = try {
+        response.body?.source()?.let { source ->
+            source.request(16 * 1024)
+            val chars = CharArray(4096)
+            val count = source.buffer.clone().inputStream().bufferedReader(Charsets.UTF_8).use { it.read(chars) }
+            if (count > 0) extractErrorMessage(String(chars, 0, count)) else null
+        }
+    } catch (_: Exception) {
+        null
+    }
+    return if (detail.isNullOrBlank()) "$prefix ${response.code}" else "$prefix ${response.code}：$detail"
 }
 
 internal fun deltaText(json: String): String = parseDelta(json).text

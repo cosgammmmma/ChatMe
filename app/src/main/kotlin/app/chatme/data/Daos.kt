@@ -40,11 +40,23 @@ interface ModelDao {
     @Query("SELECT * FROM models WHERE id = :id")
     suspend fun get(id: String): ModelEntity?
 
+    @Query("SELECT * FROM models WHERE providerId = :providerId AND remoteId = :remoteId LIMIT 1")
+    suspend fun byRemoteId(providerId: String, remoteId: String): ModelEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(rows: List<ModelEntity>)
 
-    @Query("UPDATE models SET removed = 1, updatedAt = :now WHERE providerId = :providerId AND remoteId NOT IN (:keep)")
-    suspend fun markMissing(providerId: String, keep: List<String>, now: Long)
+    @Query("UPDATE models SET hidden = :hidden, updatedAt = :now WHERE id = :id")
+    suspend fun setHidden(id: String, hidden: Boolean, now: Long)
+
+    @Query("DELETE FROM models WHERE id = :id")
+    suspend fun deleteModel(id: String)
+
+    @Query("UPDATE models SET removed = 1, updatedAt = :now WHERE providerId = :providerId AND manual = 0")
+    suspend fun markAllMissing(providerId: String, now: Long)
+
+    @Query("UPDATE models SET removed = 1, updatedAt = :now WHERE providerId = :providerId AND manual = 0 AND remoteId IN (:remoteIds)")
+    suspend fun markMissingByRemoteIds(providerId: String, remoteIds: List<String>, now: Long)
 }
 
 @Dao
@@ -112,6 +124,23 @@ interface ChatDao {
     @Query("UPDATE conversations SET providerId = :providerId, modelId = :modelId, effort = :effort, updatedAt = :now WHERE id = :id")
     suspend fun updateSelection(id: String, providerId: String?, modelId: String?, effort: String, now: Long)
 
+    @Query("UPDATE conversations SET providerId = :providerId, modelId = :modelId, effort = :effort, routeModeId = :routeModeId, routeCaseId = :routeCaseId, updatedAt = :now WHERE id = :id")
+    suspend fun updateSelectionWithRoute(
+        id: String,
+        providerId: String?,
+        modelId: String?,
+        effort: String,
+        routeModeId: String?,
+        routeCaseId: String?,
+        now: Long,
+    )
+
+    @Query("UPDATE conversations SET title = :title, updatedAt = :now WHERE id = :id")
+    suspend fun updateTitle(id: String, title: String, now: Long)
+
+    @Query("UPDATE conversations SET systemPrompt = :systemPrompt, updatedAt = :now WHERE id = :id")
+    suspend fun updateSystemPrompt(id: String, systemPrompt: String, now: Long)
+
     @Query("UPDATE conversations SET updatedAt = :now WHERE id = :id")
     suspend fun touch(id: String, now: Long)
 
@@ -145,14 +174,56 @@ interface ChatDao {
     @Query("UPDATE messages SET active = 1 WHERE conversationId = :conversationId AND id IN (:ids)")
     suspend fun activateMessages(conversationId: String, ids: List<String>)
 
-    @Query("UPDATE messages SET active = 0 WHERE conversationId = :conversationId AND parentId IS :parentId AND role = :role")
-    suspend fun deactivateSiblings(conversationId: String, parentId: String?, role: String)
-
     @Query("SELECT * FROM attachments WHERE conversationId = :id")
     suspend fun attachments(id: String): List<AttachmentEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAttachment(row: AttachmentEntity)
+}
+
+@Dao
+interface SettingsDao {
+    @Query("SELECT value FROM app_settings WHERE `key` = :key")
+    fun observe(key: String): Flow<String?>
+
+    @Query("SELECT value FROM app_settings WHERE `key` = :key")
+    suspend fun get(key: String): String?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(row: AppSettingEntity)
+}
+
+@Dao
+interface RouteDao {
+    @Query("SELECT * FROM route_modes ORDER BY createdAt")
+    fun observeModes(): Flow<List<RouteModeEntity>>
+
+    @Query("SELECT * FROM route_modes ORDER BY createdAt")
+    suspend fun allModes(): List<RouteModeEntity>
+
+    @Query("SELECT * FROM route_modes WHERE id = :id")
+    suspend fun getMode(id: String): RouteModeEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMode(row: RouteModeEntity)
+
+    @Query("DELETE FROM route_modes WHERE id = :id")
+    suspend fun deleteMode(id: String)
+
+    @Query("SELECT * FROM route_cases ORDER BY modeId, position")
+    fun observeAllCases(): Flow<List<RouteCaseEntity>>
+
+    @Query("SELECT * FROM route_cases WHERE modeId = :modeId ORDER BY position")
+    suspend fun casesForMode(modeId: String): List<RouteCaseEntity>
+
+    @Query("SELECT * FROM route_cases WHERE id = :id")
+    suspend fun getCase(id: String): RouteCaseEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCases(rows: List<RouteCaseEntity>)
+
+    @Query("DELETE FROM route_cases WHERE modeId = :modeId")
+    suspend fun deleteCasesForMode(modeId: String)
 }
 
 data class ConversationSearchHit(

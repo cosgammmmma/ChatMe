@@ -14,16 +14,34 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ConversationEntity::class,
         MessageEntity::class,
         AttachmentEntity::class,
+        AppSettingEntity::class,
+        RouteModeEntity::class,
+        RouteCaseEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class AppDb : RoomDatabase() {
     abstract fun providers(): ProviderDao
     abstract fun models(): ModelDao
     abstract fun chat(): ChatDao
+    abstract fun settings(): SettingsDao
+    abstract fun routes(): RouteDao
 
     companion object {
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE models ADD COLUMN manual INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE models ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN systemPrompt TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN routeModeId TEXT")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN routeCaseId TEXT")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `app_settings` (`key` TEXT NOT NULL, `value` TEXT NOT NULL, PRIMARY KEY(`key`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `route_modes` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `route_cases` (`id` TEXT NOT NULL, `modeId` TEXT NOT NULL, `position` INTEGER NOT NULL, `caseName` TEXT NOT NULL, `providerId` TEXT NOT NULL, `modelId` TEXT NOT NULL, `effort` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_route_cases_modeId` ON `route_cases` (`modeId`)")
+            }
+        }
         val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE conversations ADD COLUMN currentLeafId TEXT")
@@ -68,6 +86,6 @@ abstract class AppDb : RoomDatabase() {
             context.applicationContext,
             AppDb::class.java,
             "chatme.db",
-        ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
+        ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
     }
 }

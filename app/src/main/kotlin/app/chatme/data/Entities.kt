@@ -35,6 +35,8 @@ data class ModelEntity(
     val efforts: String = "",
     val removed: Boolean,
     val updatedAt: Long,
+    @ColumnInfo(defaultValue = "0") val manual: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val hidden: Boolean = false,
 )
 
 @Entity(tableName = "conversations")
@@ -48,6 +50,9 @@ data class ConversationEntity(
     @ColumnInfo(defaultValue = "'default'") val effort: String = "default",
     @ColumnInfo(defaultValue = "''") val draftText: String = "",
     val currentLeafId: String? = null,
+    @ColumnInfo(defaultValue = "''") val systemPrompt: String = "",
+    val routeModeId: String? = null,
+    val routeCaseId: String? = null,
 )
 
 @Entity(
@@ -75,4 +80,32 @@ data class AttachmentEntity(
     val mime: String,
     val localPath: String,
     val createdAt: Long,
+)
+
+@Entity(tableName = "app_settings")
+data class AppSettingEntity(
+    @PrimaryKey val key: String,
+    val value: String,
+)
+
+@Entity(tableName = "route_modes")
+data class RouteModeEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+@Entity(
+    tableName = "route_cases",
+    indices = [Index("modeId")],
+)
+data class RouteCaseEntity(
+    @PrimaryKey val id: String,
+    val modeId: String,
+    val position: Int,
+    val caseName: String,
+    val providerId: String,
+    val modelId: String,
+    val effort: String,
 )

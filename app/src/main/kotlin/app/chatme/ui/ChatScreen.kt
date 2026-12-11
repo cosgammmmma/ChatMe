@@ -76,6 +76,7 @@ fun ChatScreen(
     onRegenerate: (String, Boolean) -> Unit = { _, _ -> },
     onSwitchBranch: (String) -> Unit = {},
     onDeleteMessage: (String) -> Unit = {},
+    onUpdateSystemPrompt: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     var imageSession by remember { mutableStateOf(state.sessionKey) }
@@ -84,6 +85,8 @@ fun ChatScreen(
     var editingMessage by remember(state.sessionKey) { mutableStateOf<MessageEntity?>(null) }
     var editText by remember(state.sessionKey) { mutableStateOf("") }
     var deletingMessage by remember(state.sessionKey) { mutableStateOf<MessageEntity?>(null) }
+    var editingPrompt by remember(state.sessionKey) { mutableStateOf(false) }
+    var promptDraft by remember(state.sessionKey) { mutableStateOf("") }
     var previewPendingPath by remember(state.sessionKey) { mutableStateOf<String?>(null) }
     var previewHistory by remember(state.sessionKey) { mutableStateOf<PendingFile?>(null) }
     val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_FILES)) { uris ->
@@ -95,20 +98,42 @@ fun ChatScreen(
     val canMutateHistory = !state.sending && !state.loading && !state.recovering && !state.importing
     Column(modifier.fillMaxSize().imePadding()) {
         val model = state.model
+        val routeMode = state.routeMode
+        val routeCase = state.routeCase
         Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-            if (state.providerName.isNotBlank()) {
+            if (state.routeModeId != null) {
+                val targetSummary = if (routeCase != null && model != null) {
+                    "情况：${routeCase.caseName} → ${state.providerName.ifBlank { "未知服务" }} / ${model.displayName} (${state.effort})"
+                } else {
+                    "自定义模式 · 当前情况未就绪"
+                }
+                Text(targetSummary, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            } else if (state.providerName.isNotBlank()) {
                 Text(state.providerName, color = Color.Gray, fontSize = 12.sp)
             }
-            Row {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onPickModel, enabled = !state.loading) {
-                    Text(model?.displayName ?: "选择模型")
+                    Text(
+                        if (state.routeModeId != null) "模式：${routeMode?.name ?: "已删除"}"
+                        else model?.displayName ?: "选择模型",
+                    )
                 }
                 if (model != null) {
                     AssistChip(
                         onClick = {},
                         label = { Text(visionLabel(model.vision)) },
-                        modifier = Modifier.padding(start = 8.dp),
+                        modifier = Modifier.padding(start = 4.dp),
                     )
+                }
+                TextButton(
+                    onClick = {
+                        promptDraft = state.systemPrompt
+                        editingPrompt = true
+                    },
+                    enabled = !state.loading,
+                    modifier = Modifier.padding(start = 4.dp),
+                ) {
+                    Text(if (state.systemPrompt.isNotBlank()) "提示词*" else "提示词")
                 }
             }
         }
@@ -412,6 +437,46 @@ fun ChatScreen(
         }
     }
     previewHistory?.let { AttachmentPreview(it) { previewHistory = null } }
+    if (editingPrompt) {
+        AlertDialog(
+            onDismissRequest = { editingPrompt = false },
+            title = { Text("本对话背景提示词") },
+            text = {
+                Column {
+                    val hint = if (state.globalSystemPrompt.isNotBlank()) {
+                        "留空则继承全局提示词：${state.globalSystemPrompt.take(48)}" +
+                            if (state.globalSystemPrompt.length > 48) "…" else ""
+                    } else {
+                        "留空则使用全局/默认背景提示词。"
+                    }
+                    Text(
+                        hint,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    OutlinedTextField(
+                        value = promptDraft,
+                        onValueChange = { promptDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("例如：你是一位严谨的技术顾问，回答直接给结论。") },
+                        minLines = 3,
+                        maxLines = 8,
+                    )
+                    if (promptDraft.isNotEmpty()) {
+                        TextButton(onClick = { promptDraft = "" }) { Text("清空（跟随全局）") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onUpdateSystemPrompt(promptDraft)
+                    editingPrompt = false
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { editingPrompt = false }) { Text("取消") } },
+        )
+    }
 }
 
 private fun pendingLabel(file: PendingFile): String {

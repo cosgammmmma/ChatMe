@@ -38,21 +38,25 @@ suspend fun mergeModels(db: AppDb, providerId: String, listed: List<ListedModel>
     val existing = db.models().forProvider(providerId).associateBy { it.remoteId }
     val rows = listed.map { remote ->
         val old = existing[remote.id]
-        val keepManual = old?.visionSource == "manual"
+        val keepManual = old?.manual == true || old?.visionSource == "manual"
         ModelEntity(
             id = old?.id ?: UUID.randomUUID().toString(),
             providerId = providerId,
             remoteId = remote.id,
-            displayName = remote.displayName,
+            displayName = if (keepManual) old.displayName else remote.displayName,
             vision = if (keepManual) old.vision else remote.vision.name,
             visionSource = if (keepManual) "manual" else if (remote.vision == Cap.UNKNOWN) "unknown" else "remote",
             contextWindow = remote.contextWindow ?: old?.contextWindow,
             maxOutput = remote.maxOutput ?: old?.maxOutput,
-            efforts = remote.efforts?.let { if (it.isEmpty()) "default" else it.joinToString(",") } ?: old?.efforts.orEmpty(),
+            efforts = if (keepManual) old.efforts else (remote.efforts?.let { if (it.isEmpty()) "default" else it.joinToString(",") } ?: old?.efforts.orEmpty()),
             removed = false,
             updatedAt = now,
+            manual = old?.manual == true,
+            hidden = old?.hidden == true,
         )
     }
     db.models().upsert(rows)
-    db.models().markMissing(providerId, listed.map { it.id }, now)
+    val keep = listed.mapTo(HashSet(listed.size)) { it.id }
+    val missing = existing.values.filter { !it.manual && it.remoteId !in keep }.map { it.remoteId }
+    missing.chunked(500).forEach { chunk -> db.models().markMissingByRemoteIds(providerId, chunk, now) }
 }

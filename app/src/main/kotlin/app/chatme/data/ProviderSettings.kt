@@ -53,7 +53,7 @@ internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, input: Pro
                 keys.put(providerId, input.key)
                 db.withTransaction {
                     db.providers().upsert(row)
-                    if (old != null && old.baseUrl != row.baseUrl) db.models().markMissing(providerId, emptyList(), now)
+                    if (old != null && old.baseUrl != row.baseUrl) db.models().markAllMissing(providerId, now)
                 }
             } catch (e: Exception) {
                 try {

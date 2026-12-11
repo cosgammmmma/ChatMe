@@ -27,8 +27,11 @@ fun parseModelList(json: String): List<ListedModel> {
         val obj = item as? Json.Obj ?: error("模型条目不是对象")
         val id = (obj.map["id"] as? Json.Str)?.value?.trim() ?: error("模型缺少 id")
         require(id.isNotEmpty() && ids.add(id)) { "模型 id 为空或重复" }
-        val name = obj.map["name"]?.let { (it as? Json.Str)?.value ?: error("模型名称不是文字") }
-            ?.trim()?.ifEmpty { id } ?: id
+        val name = when (val raw = obj.map["name"]) {
+            null, Json.Null -> id
+            is Json.Str -> raw.value.trim().ifEmpty { id }
+            else -> error("模型名称不是文字")
+        }
         val inputs = stringList(obj.map["input_modalities"])
         val vision = when {
             inputs == null -> Cap.UNKNOWN
@@ -47,7 +50,7 @@ fun parseModelList(json: String): List<ListedModel> {
 }
 
 private fun stringList(node: Json?): List<String>? {
-    if (node == null) return null
+    if (node == null || node is Json.Null) return null
     val arr = node as? Json.Arr ?: error("模型能力字段不是数组")
     return arr.items.map {
         val value = (it as? Json.Str)?.value ?: error("模型能力不是文字")
@@ -57,7 +60,7 @@ private fun stringList(node: Json?): List<String>? {
 }
 
 private fun positiveInt(node: Json?): Int? {
-    if (node == null) return null
+    if (node == null || node is Json.Null) return null
     val value = (node as? Json.Num)?.value ?: error("模型长度限制不是数字")
     require(value.isFinite() && value > 0 && value <= Int.MAX_VALUE && value % 1 == 0.0) { "模型长度限制无效" }
     return value.toInt()

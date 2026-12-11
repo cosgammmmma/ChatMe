@@ -32,15 +32,26 @@ class MigrationTest {
                 db.execSQL("INSERT INTO attachments VALUES ('a','msg','c','附件.txt','text/plain','/test',1)")
             }
             helper.runMigrationsAndValidate(
-                name, 7, true,
-                AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7,
+                name, 8, true,
+                AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5,
+                AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8,
             ).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
-                .addMigrations(AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7).build()
+                .addMigrations(
+                    AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5,
+                    AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8,
+                ).build()
             try {
-                assertEquals("default", db.chat().conversation("c")!!.effort)
-                assertEquals("m", db.chat().conversation("c")!!.modelId)
-                assertEquals("msg", db.chat().conversation("c")!!.currentLeafId)
+                val conv = db.chat().conversation("c")!!
+                assertEquals("default", conv.effort)
+                assertEquals("m", conv.modelId)
+                assertEquals("msg", conv.currentLeafId)
+                assertEquals("", conv.systemPrompt)
+                assertNull(conv.routeModeId)
+                assertNull(conv.routeCaseId)
+                val migratedModel = db.models().get("m")!!
+                assertFalse(migratedModel.manual)
+                assertFalse(migratedModel.hidden)
                 assertEquals("保留正文", db.chat().messages("c").single().text)
                 assertEquals("complete", db.chat().messages("c").single().status)
                 assertEquals("", db.chat().messages("c").single().reasoning)
@@ -148,6 +159,48 @@ class MigrationTest {
                     assertTrue(it.moveToFirst())
                     assertEquals("思考1", it.getString(0))
                 }
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
+    @Test
+    fun v7MigrationAddsPhase2ColumnsAndTablesWithoutLosingData() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "migration-v7-v8"
+        context.deleteDatabase(name)
+        try {
+            helper.createDatabase(name, 7).use { db ->
+                db.execSQL("INSERT INTO providers VALUES ('p1','DeepSeek','https://api.deepseek.com','openai',1,1,2)")
+                db.execSQL("INSERT INTO models VALUES ('m1','p1','deepseek-flash','DeepSeek Flash','NO','remote',NULL,NULL,'low,high',0,1)")
+                db.execSQL("INSERT INTO conversations VALUES ('c1','旧标题','p1','m1',1,10,'high','草稿','u1')")
+                db.execSQL("INSERT INTO messages VALUES ('u1','c1',NULL,'user','你好',1,1,'complete','')")
+            }
+            helper.runMigrationsAndValidate(name, 8, true, AppDb.MIGRATION_7_8).close()
+            val db = Room.databaseBuilder(context, AppDb::class.java, name)
+                .addMigrations(AppDb.MIGRATION_7_8).build()
+            try {
+                val model = db.models().get("m1")!!
+                assertFalse(model.manual)
+                assertFalse(model.hidden)
+                val conv = db.chat().conversation("c1")!!
+                assertEquals("旧标题", conv.title)
+                assertEquals("草稿", conv.draftText)
+                assertEquals("", conv.systemPrompt)
+                assertNull(conv.routeModeId)
+                assertNull(conv.routeCaseId)
+                // Verify new tables are writable after migration.
+                saveGlobalSystemPrompt(db, "全局中文提示词")
+                assertEquals("全局中文提示词", db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT))
+                val (mode, cases) = saveRouteMode(
+                    db,
+                    null,
+                    RouteModeInput.parse("实验", listOf(RouteCaseInput(null, "low", "p1", "m1", "high"))),
+                )
+                assertEquals("实验", db.routes().getMode(mode.id)!!.name)
+                assertEquals(1, db.routes().casesForMode(mode.id).size)
+                assertEquals(cases.single().id, db.routes().casesForMode(mode.id).single().id)
+            } finally {
+                db.close()
             }
         } finally { context.deleteDatabase(name) }
     }

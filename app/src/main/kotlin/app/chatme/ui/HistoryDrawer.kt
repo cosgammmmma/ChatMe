@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,9 +48,12 @@ fun HistoryDrawer(
     onDismiss: () -> Unit,
     onOpen: (String) -> Unit,
     onNew: (String) -> Unit,
+    onRename: (String, String) -> Unit = { _, _ -> },
     onDelete: (String) -> Unit,
 ) {
     var pending by remember { mutableStateOf<String?>(null) }
+    var renaming by remember { mutableStateOf<ConversationSearchHit?>(null) }
+    var renameText by remember { mutableStateOf("") }
     var naming by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
@@ -111,6 +115,10 @@ fun HistoryDrawer(
                             )
                         }
                     }
+                    IconButton(onClick = {
+                        renaming = row
+                        renameText = row.title
+                    }) { Icon(Icons.Default.Edit, "重命名") }
                     IconButton(onClick = { pending = row.id }) { Icon(Icons.Default.Delete, "删除") }
                 }
             }
@@ -130,6 +138,31 @@ fun HistoryDrawer(
                 TextButton(enabled = name.isNotBlank(), onClick = { onNew(name.trim()); naming = false }) { Text("创建") }
             },
             dismissButton = { TextButton(onClick = { naming = false }) { Text("取消") } },
+        )
+    }
+    renaming?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("重命名对话") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("对话标题") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameText.isNotBlank(),
+                    onClick = {
+                        onRename(target.id, renameText.trim())
+                        renaming = null
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("取消") } },
         )
     }
     if (pending != null) {

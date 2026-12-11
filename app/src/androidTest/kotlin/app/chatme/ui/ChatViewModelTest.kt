@@ -8,6 +8,11 @@ import app.chatme.data.AppDb
 import app.chatme.data.ConversationEntity
 import app.chatme.data.ModelEntity
 import app.chatme.data.ProviderEntity
+import app.chatme.data.RouteCaseInput
+import app.chatme.data.RouteModeInput
+import app.chatme.data.deleteRouteMode
+import app.chatme.data.saveGlobalSystemPrompt
+import app.chatme.data.saveRouteMode
 import app.chatme.net.Api
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -535,5 +540,176 @@ class ChatViewModelTest {
         withContext(Dispatchers.Main) { vm.send(confirmed = true) }
         assertTrue(vm.state.value.notice.contains("不能发送图片"))
         assertEquals(0, server.requestCount)
+    }
+
+    @Test fun pickModelResetsIncompatibleEffortToTargetDefault() = runBlocking {
+        val defaultOnly = model1.copy(id = "m3", remoteId = "model-default", displayName = "仅默认档", efforts = "")
+        db.models().upsert(listOf(defaultOnly))
+        open("a")
+        assertEquals("high", vm.state.value.effort)
+        withContext(Dispatchers.Main) { vm.pickModel("p", "m3") }
+        waitFor { it.model?.id == "m3" }
+        assertEquals("default", vm.state.value.effort)
+        assertEquals("", vm.state.value.notice)
+        assertEquals("default", db.chat().conversation("a")!!.effort)
+    }
+
+    @Test fun renameConversationPersistsAcrossReloadAndWorksOnPersistedDraft() = runBlocking {
+        open("a")
+        withContext(Dispatchers.Main) { vm.renameConversation("a", "  项目复盘  ") }
+        waitFor { it.conversationTitle == "项目复盘" }
+        assertEquals("项目复盘", db.chat().conversation("a")!!.title)
+        open("b")
+        open("a")
+        assertEquals("项目复盘", vm.state.value.conversationTitle)
+
+        // Rename on a brand-new conversation that already wrote a draft row
+        withContext(Dispatchers.Main) { vm.newChat(); vm.editDraft("草稿内容") }
+        val draftId = vm.state.value.sessionKey
+        withTimeout(5000) { while (db.chat().conversation(draftId)?.draftText != "草稿内容") delay(10) }
+        withContext(Dispatchers.Main) { vm.renameConversation(null, "草稿自定义标题") }
+        waitFor { it.conversationTitle == "草稿自定义标题" }
+        withTimeout(5000) { while (db.chat().conversation(draftId)?.title != "草稿自定义标题") delay(10) }
+        assertEquals("草稿自定义标题", db.chat().conversation(draftId)!!.title)
+    }
+
+    @Test fun systemPromptPrioritySendsConversationOverGlobalOverDefault() = runBlocking {
+        open("a")
+        // 1. Default prompt when neither global nor conversation prompt is set
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.editDraft("一"); vm.send() }
+        waitFor { !it.sending && it.messages.size == 2 }
+        val req1 = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertEquals("你是 meme，当前模型是 模型一。", req1.getJSONArray("messages").getJSONObject(0).getString("content"))
+
+        // 2. Global prompt applies when conversation prompt is empty
+        saveGlobalSystemPrompt(db, "全局助手指令")
+        waitFor { it.globalSystemPrompt == "全局助手指令" }
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.editDraft("二"); vm.send() }
+        waitFor { !it.sending && it.messages.size == 4 }
+        val req2 = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertEquals("全局助手指令", req2.getJSONArray("messages").getJSONObject(0).getString("content"))
+
+        // 3. Per-conversation prompt overrides global prompt and survives reopen
+        withContext(Dispatchers.Main) { vm.updateSystemPrompt("仅限本对话的专业指令") }
+        waitFor { it.systemPrompt == "仅限本对话的专业指令" }
+        open("b")
+        open("a")
+        assertEquals("仅限本对话的专业指令", vm.state.value.systemPrompt)
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.editDraft("三"); vm.send() }
+        waitFor { !it.sending && it.messages.size == 6 }
+        val req3 = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertEquals("仅限本对话的专业指令", req3.getJSONArray("messages").getJSONObject(0).getString("content"))
+    }
+
+    @Test fun customRouteModeCyclesCasesAcrossProvidersAndRoutesRequests() = runBlocking {
+        // Set up 4 distinct providers pointing to different path prefixes on the same MockWebServer
+        val pDeepseek = ProviderEntity("p-ds", "deepseek", server.url("/ds/v1").toString(), "openai", 1, 1)
+        val pGpt = ProviderEntity("p-gpt", "gpt", server.url("/gpt/v1").toString(), "openai", 2, 2)
+        val pGemini = ProviderEntity("p-gem", "gemini", server.url("/gem/v1").toString(), "openai", 3, 3)
+        val pThird = ProviderEntity("p-3rd", "第三方供应商", server.url("/third/v1").toString(), "openai", 4, 4)
+        db.providers().upsert(pDeepseek)
+        db.providers().upsert(pGpt)
+        db.providers().upsert(pGemini)
+        db.providers().upsert(pThird)
+
+        val mDs = ModelEntity("m-ds", "p-ds", "deepseek-flash", "deepseek flash", "NO", "manual", null, null, "low,high", false, 1, manual = true)
+        val mGpt = ModelEntity("m-gpt", "p-gpt", "gpt6.1sol", "gpt6.1sol", "YES", "manual", null, null, "low,high", false, 1, manual = true)
+        val mGem = ModelEntity("m-gem", "p-gem", "gemini-4-neon", "gemini-4-neon", "YES", "manual", null, null, "low,max", false, 1, manual = true)
+        val mThird = ModelEntity("m-3rd", "p-3rd", "gemini-4-carbon", "gemini-4-carbon", "YES", "manual", null, null, "", false, 1, manual = true)
+        db.models().upsert(listOf(mDs, mGpt, mGem, mThird))
+
+        val (mode, cases) = saveRouteMode(
+            db,
+            null,
+            RouteModeInput.parse(
+                "实验",
+                listOf(
+                    RouteCaseInput(null, "low", "p-ds", "m-ds", "high"),
+                    RouteCaseInput(null, "medium", "p-gpt", "m-gpt", "high"),
+                    RouteCaseInput(null, "high", "p-gem", "m-gem", "max"),
+                    RouteCaseInput(null, "max", "p-3rd", "m-3rd", "default"),
+                ),
+            ),
+        )
+
+        open("a")
+        withContext(Dispatchers.Main) { vm.pickRouteMode(mode.id) }
+        waitFor { it.routeModeId == mode.id && it.routeCaseId == cases[0].id }
+        assertEquals("low", vm.state.value.activeGearLabel)
+        assertEquals("deepseek", vm.state.value.providerName)
+        assertEquals("m-ds", vm.state.value.model!!.id)
+        assertEquals("high", vm.state.value.effort)
+
+        // Send under "low" -> hits /ds/v1 with deepseek-flash + high
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.editDraft("问1"); vm.send() }
+        waitFor { !it.sending && it.messages.size == 2 }
+        val r1 = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertTrue(r1.path!!.startsWith("/ds/v1"))
+        val p1 = JSONObject(r1.body.readUtf8())
+        assertEquals("deepseek-flash", p1.getString("model"))
+        assertEquals("high", p1.getString("reasoning_effort"))
+
+        // Cycle twice: low -> medium -> high (gemini-4-neon, max)
+        withContext(Dispatchers.Main) { vm.cycleEffort() }
+        waitFor { it.routeCaseId == cases[1].id }
+        assertEquals("medium", vm.state.value.activeGearLabel)
+        assertEquals("m-gpt", vm.state.value.model!!.id)
+
+        withContext(Dispatchers.Main) { vm.cycleEffort() }
+        waitFor { it.routeCaseId == cases[2].id }
+        assertEquals("high", vm.state.value.activeGearLabel)
+        assertEquals("m-gem", vm.state.value.model!!.id)
+        assertEquals("max", vm.state.value.effort)
+
+        // Reopen conversation in fresh ViewModel -> restores mode and "high" case
+        withContext(Dispatchers.Main) { store.clear(); store = ViewModelStore() }
+        createVm()
+        open("a")
+        assertEquals(mode.id, vm.state.value.routeModeId)
+        assertEquals(cases[2].id, vm.state.value.routeCaseId)
+        assertEquals("high", vm.state.value.activeGearLabel)
+        assertEquals("m-gem", vm.state.value.model!!.id)
+
+        // Cycle to "max" (第三方供应商 / gemini-4-carbon / default) and send
+        withContext(Dispatchers.Main) { vm.cycleEffort() }
+        waitFor { it.routeCaseId == cases[3].id }
+        assertEquals("max", vm.state.value.activeGearLabel)
+        assertEquals("第三方供应商", vm.state.value.providerName)
+        assertEquals("default", vm.state.value.effort)
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.editDraft("问2"); vm.send() }
+        waitFor { !it.sending && it.messages.size == 4 }
+        val r2 = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertTrue(r2.path!!.startsWith("/third/v1"))
+        val p2 = JSONObject(r2.body.readUtf8())
+        assertEquals("gemini-4-carbon", p2.getString("model"))
+        assertFalse(p2.has("reasoning_effort"))
+
+        // Switching back to a regular model clears routeModeId
+        withContext(Dispatchers.Main) { vm.pickModel("p", "m1") }
+        waitFor { it.routeModeId == null && it.model?.id == "m1" }
+        assertNull(db.chat().conversation("a")!!.routeModeId)
+        assertNull(db.chat().conversation("a")!!.routeCaseId)
+    }
+
+    @Test fun deletedRouteModeBlocksSendWithoutSilentFallback() = runBlocking {
+        val (mode, _) = saveRouteMode(
+            db,
+            null,
+            RouteModeInput.parse("临时模式", listOf(RouteCaseInput(null, "fast", "p", "m1", "low"))),
+        )
+        open("a")
+        withContext(Dispatchers.Main) { vm.pickRouteMode(mode.id) }
+        waitFor { it.routeModeId == mode.id }
+        deleteRouteMode(db, mode.id)
+        waitFor { it.notice.contains("自定义模式已删除") }
+        withContext(Dispatchers.Main) { vm.editDraft("不应静默发送"); vm.send() }
+        assertEquals("不应静默发送", vm.state.value.draft)
+        assertEquals(0, server.requestCount)
+        assertEquals(mode.id, db.chat().conversation("a")!!.routeModeId)
     }
 }

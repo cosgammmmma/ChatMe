@@ -165,4 +165,108 @@ class Phase2DataTest {
         keys.put(id, "replacement")
         assertEquals("replacement", keys.get(id))
     }
+
+    @Test fun keysResetIsIdempotentWhenPrefsFileDoesNotExist() = runBlocking {
+        keys.reset()
+        keys.reset()
+        keys.put(id, "after-reset")
+        assertEquals("after-reset", keys.get(id))
+    }
+
+    @Test fun mergeModelsHandlesLargeCatalogAboveSqliteVariableLimit() = runBlocking {
+        val initial = (1..1100).map { ListedModel("m-$it", "Model $it", Cap.UNKNOWN, null, null) }
+        mergeModels(db, id, initial, 1)
+        assertEquals(1100, db.models().forProvider(id).count { !it.removed })
+        val kept = (1..1050).map { ListedModel("m-$it", "Model $it", Cap.UNKNOWN, null, null) }
+        mergeModels(db, id, kept, 2)
+        val after = db.models().forProvider(id)
+        assertEquals(1050, after.count { !it.removed })
+        assertEquals(50, after.count { it.removed })
+    }
+
+    @Test fun manualModelsSurviveRefreshAndSupportEditHideAndDelete() = runBlocking {
+        mergeModels(db, id, listOf(ListedModel("remote-a", "Remote A", Cap.UNKNOWN, null, null, listOf("low", "high"))), 1)
+        val remoteModel = db.models().forProvider(id).single()
+        // Manually add a model not listed by remote API
+        val manual = saveManualModel(db, id, null, ManualModelInput.parse("custom-model", "我的模型", "YES", "low,max"))
+        assertTrue(manual.manual)
+        assertEquals("YES", manual.vision)
+        assertEquals("manual", manual.visionSource)
+        // Manually edit synced remote model (displayName, vision, efforts) and hide it
+        val editedRemote = saveManualModel(db, id, remoteModel.id, ManualModelInput.parse("remote-a", "自定义远端名", "NO", "high"))
+        assertFalse(editedRemote.manual)
+        setModelHidden(db, editedRemote.id, true)
+        // Refresh returns remote-a with different metadata and does NOT return custom-model
+        mergeModels(db, id, listOf(ListedModel("remote-a", "Server Renamed", Cap.YES, null, null, listOf("low", "medium"))), 2)
+        val manualAfter = db.models().get(manual.id)!!
+        assertFalse(manualAfter.removed)
+        assertTrue(manualAfter.manual)
+        assertEquals("我的模型", manualAfter.displayName)
+        val remoteAfter = db.models().get(remoteModel.id)!!
+        assertFalse(remoteAfter.removed)
+        assertTrue(remoteAfter.hidden)
+        assertEquals("自定义远端名", remoteAfter.displayName)
+        assertEquals("NO", remoteAfter.vision)
+        assertEquals("high", remoteAfter.efforts)
+        // Active remote model cannot be hard-deleted, only hidden; manual model can be deleted
+        try {
+            deleteManualModel(db, remoteAfter.id)
+            fail("active synced model must not be hard-deleted")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("隐藏"))
+        }
+        deleteManualModel(db, manualAfter.id)
+        assertNull(db.models().get(manualAfter.id))
+    }
+
+    @Test fun globalPromptAndRouteModesPersistValidateAndPreserveCaseIds() = runBlocking {
+        assertEquals("全局中文设定", saveGlobalSystemPrompt(db, "  全局中文设定  "))
+        assertEquals("全局中文设定", db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT))
+        val m1 = saveManualModel(db, id, null, ManualModelInput.parse("deepseek-flash", "deepseek flash", "NO", "none,low,high,max"))
+        val m2 = saveManualModel(db, id, null, ManualModelInput.parse("gemini-4-carbon", "gemini-4-carbon", "YES", ""))
+        val (mode, initialCases) = saveRouteMode(
+            db,
+            null,
+            RouteModeInput.parse(
+                "实验",
+                listOf(
+                    RouteCaseInput(null, "low", id, m1.id, "high"),
+                    RouteCaseInput(null, "max", id, m2.id, "default"),
+                ),
+            ),
+        )
+        assertEquals(2, initialCases.size)
+        val firstCaseId = initialCases[0].id
+        // Update mode preserving existing case id while reordering/adding
+        val (_, updatedCases) = saveRouteMode(
+            db,
+            mode.id,
+            RouteModeInput.parse(
+                "实验V2",
+                listOf(
+                    RouteCaseInput(firstCaseId, "low", id, m1.id, "max"),
+                    RouteCaseInput(null, "medium", id, m2.id, "default"),
+                ),
+            ),
+        )
+        assertEquals("实验V2", db.routes().getMode(mode.id)!!.name)
+        assertEquals(firstCaseId, updatedCases[0].id)
+        assertEquals("max", updatedCases[0].effort)
+        // Invalid effort must fail atomically without clobbering existing mode
+        try {
+            saveRouteMode(
+                db,
+                mode.id,
+                RouteModeInput.parse("破坏更新", listOf(RouteCaseInput(null, "bad", id, m2.id, "ultra"))),
+            )
+            fail("invalid effort should fail")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("支持范围"))
+        }
+        assertEquals("实验V2", db.routes().getMode(mode.id)!!.name)
+        assertEquals(2, db.routes().casesForMode(mode.id).size)
+        deleteRouteMode(db, mode.id)
+        assertNull(db.routes().getMode(mode.id))
+        assertTrue(db.routes().casesForMode(mode.id).isEmpty())
+    }
 }

@@ -179,4 +179,51 @@ class ApiTest {
             assertEquals(listOf("最终答案"), answerPieces)
         }
     }
+
+    @Test
+    fun parseDeltaToleratesUsageOnlyMissingDeltaAndNullError() {
+        assertEquals(Delta("", "", false), parseDelta("""{"id":"cmpl-1","usage":{"total_tokens":12}}"""))
+        assertEquals(Delta("ok", "", false), parseDelta("""{"error":null,"choices":[{"delta":{"content":"ok"}}]}"""))
+        assertEquals(Delta("", "", true), parseDelta("""{"choices":[{"index":0,"finish_reason":"stop"}]}"""))
+        try {
+            parseDelta("""{"error":{"message":"rate limit exceeded"}}""")
+            fail("non-null error must fail")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("rate limit exceeded"))
+        }
+    }
+
+    @Test
+    fun httpErrorsSurfaceServerMessageAndStreamReadTimeoutFails() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":{"message":"quota exceeded"}}"""))
+            try {
+                Api().streamChat(server.url("/v1").toString(), "test", "model", listOf(ChatTurn("user", "hi"))) {}
+                fail("429 must fail")
+            } catch (e: IOException) {
+                assertTrue(e.message!!.contains("429"))
+                assertTrue(e.message!!.contains("quota exceeded"))
+            }
+
+            server.enqueue(MockResponse().setResponseCode(502).setBody("<html><body>Bad Gateway</body></html>"))
+            try {
+                Api().listModels(server.url("/v1").toString(), "test")
+                fail("502 must fail")
+            } catch (e: IOException) {
+                assertTrue(e.message!!.contains("502"))
+                assertFalse(e.message!!.contains("<html>"))
+            }
+
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            val shortTimeoutClient = OkHttpClient.Builder().readTimeout(200, TimeUnit.MILLISECONDS).build()
+            try {
+                withTimeout(3000) {
+                    Api(shortTimeoutClient).streamChat(server.url("/v1").toString(), "test", "model", listOf(ChatTurn("user", "hi"))) {}
+                }
+                fail("stalled stream must time out")
+            } catch (e: IOException) {
+                assertNotNull(e.message)
+            }
+        }
+    }
 }

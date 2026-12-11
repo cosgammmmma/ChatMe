@@ -37,6 +37,22 @@ class CoreTest {
     }
 
     @Test
+    fun modelListToleratesExplicitJsonNullOptionalFields() {
+        val json = """
+            {"object":"list","data":[
+              {"id":"gpt-4o","name":null,"input_modalities":null,"context_window":null,"max_output_tokens":null,"reasoning_efforts":null}
+            ]}
+        """.trimIndent()
+        val model = parseModelList(json).single()
+        assertEquals("gpt-4o", model.id)
+        assertEquals("gpt-4o", model.displayName)
+        assertEquals(Cap.UNKNOWN, model.vision)
+        assertEquals(null, model.contextWindow)
+        assertEquals(null, model.maxOutput)
+        assertEquals(null, model.efforts)
+    }
+
+    @Test
     fun deeplyNestedJsonIsRejectedBeforeStackOverflow() {
         assertFailsWith<IllegalArgumentException> { Json.parse("[".repeat(70) + "0" + "]".repeat(70)) }
         assertFailsWith<IllegalArgumentException> { Json.parse("\"raw\nnewline\"") }

@@ -3,6 +3,9 @@ package app.chatme.ui
 import app.chatme.data.MessageEntity
 import app.chatme.data.ModelEntity
 import app.chatme.data.AttachmentEntity
+import app.chatme.data.ProviderEntity
+import app.chatme.data.RouteCaseEntity
+import app.chatme.data.RouteModeEntity
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -48,5 +51,35 @@ class ChatLogicTest {
         assertTrue(turns.last().images.isEmpty())
         val retry = ChatViewModel.requestHistory(model, listOf(u, r.copy(status = "failed")), "retry", emptyList(), listOf(attachment))
         assertTrue(retry.flatMap { it.images }.isEmpty())
+    }
+
+    @Test fun systemPromptPriorityConversationOverGlobalOverDefault() {
+        assertEquals(
+            "本对话设定",
+            ChatViewModel.resolveSystemPrompt(model, "  本对话设定 ", "全局设定"),
+        )
+        assertEquals(
+            "全局设定",
+            ChatViewModel.resolveSystemPrompt(model, "   ", " 全局设定 "),
+        )
+        assertEquals(
+            "你是 meme，当前模型是 Model。",
+            ChatViewModel.resolveSystemPrompt(model, "", " "),
+        )
+        val turns = ChatViewModel.requestHistory(model, emptyList(), "hi", emptyList(), systemPrompt = "自定义系统词")
+        assertEquals("system", turns.first().role)
+        assertEquals("自定义系统词", turns.first().text)
+    }
+
+    @Test fun resolveSelectionIssueHandlesRouteModeEdgeCases() {
+        val provider = ProviderEntity("p", "DeepSeek", "https://api.deepseek.com", "openai", 1, 1)
+        val mode = RouteModeEntity("mode1", "实验", 1, 1)
+        val rc = RouteCaseEntity("case1", "mode1", 0, "low", "p", "m", "high")
+        assertEquals("", ChatViewModel.resolveSelectionIssue("mode1", "case1", mode, rc, provider, model, "high"))
+        assertTrue(ChatViewModel.resolveSelectionIssue("mode1", "case1", null, rc, provider, model, "high").contains("自定义模式已删除"))
+        assertTrue(ChatViewModel.resolveSelectionIssue("mode1", "case1", mode, null, provider, model, "high").contains("路由情况已不存在"))
+        assertTrue(ChatViewModel.resolveSelectionIssue("mode1", "case1", mode, rc, null, model, "high").contains("供应商已删除"))
+        assertTrue(ChatViewModel.resolveSelectionIssue("mode1", "case1", mode, rc, provider, model.copy(removed = true), "high").contains("路由情况「low」"))
+        assertTrue(ChatViewModel.resolveSelectionIssue("mode1", "case1", mode, rc, provider, model, "max").contains("重新选择档位"))
     }
 }
