@@ -3,6 +3,7 @@ package app.chatme
 import android.app.Application
 import app.chatme.data.AppDb
 import app.chatme.net.Api
+import app.chatme.ui.Appearance
 import app.chatme.secure.Keys
 import app.chatme.data.recoverStorage
 import app.chatme.ui.ensurePdfBoxInit
@@ -15,6 +16,7 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 
 class ChatMeApp : Application() {
+    internal val appearance by lazy { Appearance(this) }
     lateinit var db: AppDb
     lateinit var keys: Keys
     val api = Api()

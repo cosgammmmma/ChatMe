@@ -1,44 +1,27 @@
 package app.chatme.ui
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.foundation.layout.Box
-import androidx.compose.material3.MenuAnchorType
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
 import app.chatme.ChatMeApp
-import app.chatme.data.ProviderEntity
-import app.chatme.data.refreshOne
-import app.chatme.data.ProviderInput
-import app.chatme.data.saveProvider
-import app.chatme.data.deleteProvider
-import app.chatme.data.resetKeys
+import app.chatme.core.ListedModel
+import app.chatme.data.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
 
 private val vendors = listOf(
     "DeepSeek" to "https://api.deepseek.com",
@@ -51,145 +34,173 @@ private val vendors = listOf(
     "腾讯混元" to "https://api.hunyuan.cloud.tencent.com/v1",
     "OpenAI" to "https://api.openai.com/v1",
     "Gemini" to "https://generativelanguage.googleapis.com/v1beta/openai",
-    "xAI" to "https://api.x.ai/v1",
+    "Grok（xAI）" to "https://api.x.ai/v1",
+    "Claude（Anthropic）" to "https://api.anthropic.com/v1",
     "Mistral" to "https://api.mistral.ai/v1",
     "第三方供应商" to "",
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(app: ChatMeApp, onClose: () -> Unit) {
-    val providers by app.db.providers().observe().collectAsState(emptyList())
-    var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    var key by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
+internal fun ChoiceMenu(label: String, options: List<Pair<String, String>>, enabled: Boolean = true,
+    modifier: Modifier = Modifier, onChoose: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    var manage by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf<ProviderEntity?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
-    var resetting by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val thirdParty = name == "第三方供应商"
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        TextButton(onClick = onClose) { Text("返回") }
-        Box {
-            TextButton(enabled = !busy, onClick = { manage = true }) { Text(selected?.name?.let { "管理：$it" } ?: "添加新服务 / 管理已有服务") }
-            DropdownMenu(manage, { manage = false }) {
-                DropdownMenuItem(text = { Text("添加新服务") }, onClick = {
-                    selected = null; name = ""; url = ""; key = ""; manage = false
-                })
-                providers.forEach { provider ->
-                    DropdownMenuItem(text = { Text(provider.name) }, onClick = {
-                        selected = provider; name = provider.name; url = provider.baseUrl; key = ""; manage = false
-                    })
-                }
+    Box(modifier) {
+        OutlinedButton(onClick = { open = true }, enabled = enabled && options.isNotEmpty()) {
+            Text(label, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.heightIn(max = 360.dp)) {
+            options.forEach { (id, text) ->
+                DropdownMenuItem(text = { Text(text) }, onClick = { open = false; onChoose(id) })
             }
         }
-        ExposedDropdownMenuBox(open, { open = it }, Modifier.fillMaxWidth().padding(top = 8.dp)) {
-            OutlinedTextField(
-                name,
-                {},
-                Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = !busy && selected == null).fillMaxWidth(),
-                readOnly = true,
-                enabled = !busy && selected == null,
-                label = { Text("名称") },
-                placeholder = { Text("供应商") },
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) },
-            )
-            ExposedDropdownMenu(open, { open = false }) {
-                vendors.forEach { (label, preset) ->
-                    DropdownMenuItem(
-                        text = { Text(label) },
-                        onClick = {
-                            name = label
-                            url = preset
-                            open = false
-                        },
-                    )
-                }
-            }
-        }
-        OutlinedTextField(
-            url,
-            { url = it },
-            Modifier.fillMaxWidth(),
-            readOnly = !thirdParty && selected == null,
-            enabled = !busy,
-            label = { Text("接口地址") },
-            placeholder = { Text(if (thirdParty) "在最后加上/v1" else "输入网址") },
-        )
-        OutlinedTextField(
-            key,
-            { key = it },
-            Modifier.fillMaxWidth(),
-            label = { Text("API 密钥") },
-            placeholder = { Text("请输入") },
-            visualTransformation = PasswordVisualTransformation(),
-            singleLine = true,
-            enabled = !busy,
-        )
-        if (selected != null) Text("密钥留空表示保留原密钥；修改接口地址前请确认接收方。")
-        Button(
-            onClick = {
-                busy = true
-                scope.launch {
-                    try {
-                        val secret = if (key.isBlank() && selected != null) {
-                            withContext(Dispatchers.IO) { app.keys.get(selected!!.id) } ?: error("原密钥不可用，请重新填写")
-                        } else key
-                        val input = ProviderInput.parse(name, url, secret)
-                        val saved = saveProvider(app.db, app.keys, selected?.id, input)
-                        selected = saved
-                        key = ""
-                        val result = refreshOne(app.db, app.keys, app.api, saved)
-                        note = if (result.ok) result.detail else "已保存，但${result.detail}"
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        note = "保存未完成：${e.message}。密钥不可读时可重置密钥存储，聊天记录不受影响。"
-                    } finally { busy = false }
-                }
-            },
-            enabled = !busy && name.isNotBlank() && url.isNotBlank() && (key.isNotBlank() || selected != null),
-            modifier = Modifier.padding(top = 8.dp),
-        ) { Text(if (busy) "处理中…" else "保存服务") }
-        if (selected != null) TextButton(enabled = !busy, onClick = { deleting = true }) { Text("删除此服务（保留历史）") }
-        TextButton(enabled = !busy, onClick = { resetting = true }) { Text("密钥不可读？重置密钥存储") }
-        if (note.isNotBlank()) Text(note, Modifier.padding(top = 8.dp))
     }
-    if (deleting) AlertDialog(
-        onDismissRequest = { deleting = false }, title = { Text("删除供应商？") },
-        text = { Text("删除配置和密钥，保留聊天及原选择；不会自动改用其他供应商。") },
+}
+
+@Composable
+internal fun ModelSettingsScreen(app: ChatMeApp, editModelId: String?, onClose: () -> Unit, onSaved: (String, String) -> Unit) {
+    val providers by remember(app) { app.db.providers().observe() }.collectAsState(initial = null)
+    val models by remember(app) { app.db.models().observeAll() }.collectAsState(initial = null)
+    var source by rememberSaveable { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    BackHandler(enabled = busy) { }
+    val editing = models?.find { it.id == editModelId }
+    val existing = providers?.find { it.id == (editing?.providerId ?: source) }
+    val preset = vendors.find { it.first == source }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (editModelId == null) "添加模型" else "编辑模型", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = onClose, enabled = !busy) { Text(if (editModelId == null) "返回设置" else "返回列表") }
+        }
+        if (providers == null || models == null) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            return@Column
+        }
+        if (editModelId == null) {
+            Text("供应商", style = MaterialTheme.typography.labelLarge)
+            ChoiceMenu(existing?.name ?: preset?.first ?: "选择供应商", providers.orEmpty().map { it.id to "已保存 · ${it.name}" } +
+                vendors.map { it.first to it.first }, !busy) { source = it }
+        } else if (editing == null || existing == null) {
+            Text("此模型或供应商已不存在，请返回列表。")
+            return@Column
+        }
+        if (existing != null || preset != null) key(source, editModelId) {
+            ModelForm(app, existing, preset, editing, models.orEmpty().filter { it.providerId == existing?.id && !it.isProfile },
+                busy, { busy = it }, onSaved, { if (editModelId == null) source = "" else onClose() })
+        }
+    }
+}
+
+@Composable
+private fun ModelForm(app: ChatMeApp, provider: ProviderEntity?, preset: Pair<String, String>?, profile: ModelEntity?,
+    catalog: List<ModelEntity>, busy: Boolean, setBusy: (Boolean) -> Unit, onSaved: (String, String) -> Unit,
+    onDeleted: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var providerName by remember { mutableStateOf(provider?.name ?: preset?.first.orEmpty()) }
+    var url by remember { mutableStateOf(provider?.baseUrl ?: preset?.second.orEmpty()) }
+    var secret by remember { mutableStateOf("") }
+    var remoteId by remember { mutableStateOf(profile?.remoteId.orEmpty()) }
+    var alias by remember { mutableStateOf(profile?.displayName) }
+    var avatar by remember { mutableStateOf(profile?.avatar.orEmpty()) }
+    var fetched by remember(url, secret) { mutableStateOf<List<ListedModel>?>(null) }
+    val cached = if (url.trimEnd('/') == provider?.baseUrl && secret.isEmpty()) catalog.filterNot { it.removed } else emptyList()
+    val choices = fetched?.map { it.id to it.displayName } ?: cached.map { it.remoteId to it.displayName }
+    val defaultName = choices.find { it.first == remoteId }?.second ?: remoteId.ifBlank { providerName }
+    var advanced by remember { mutableStateOf(false) }
+    var tiers by remember { mutableStateOf(profile?.tiers.orEmpty()) }
+    var defaultTier by remember { mutableStateOf(profile?.defaultTierId) }
+    var notice by remember { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf("") }
+    fun work(block: suspend () -> Unit) {
+        if (busy) return
+        setBusy(true); notice = ""
+        scope.launch {
+            try { block() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { notice = e.message ?: "操作失败，请重试" }
+            finally { setBusy(false) }
+        }
+    }
+    suspend fun input(): ProviderInput {
+        val token = secret.ifBlank {
+            require(provider != null && url.trim().trimEnd('/') == provider.baseUrl) { "请为此接口填写 API 密钥" }
+            withContext(Dispatchers.IO) { app.keys.get(provider.id) } ?: error("原密钥不可用，请重新填写")
+        }
+        return ProviderInput.parse(providerName, url, token)
+    }
+    val picture = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) work { avatar = readAvatar(context, uri) }
+    }
+    if (preset?.first == "第三方供应商" || provider != null) {
+        OutlinedTextField(providerName, { providerName = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !busy,
+            label = { Text("供应商名称") })
+    }
+    OutlinedTextField(alias ?: defaultName, { alias = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !busy,
+        label = { Text("模型名称") }, placeholder = { Text(defaultName) })
+    OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !busy,
+        label = { Text("接口地址") }, placeholder = { Text("https://example.com/v1") },
+        supportingText = if (provider != null) { { Text("同一供应商的模型共用接口地址和密钥") } } else null)
+    OutlinedTextField(secret, { secret = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !busy,
+        label = { Text("API 密钥") }, visualTransformation = PasswordVisualTransformation(),
+        placeholder = { Text(if (provider != null) "留空沿用此地址的密钥" else "输入密钥") })
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ModelAvatar(avatar, providerName, 38.dp)
+        TextButton(onClick = { picture.launch("image/*") }, enabled = !busy) { Text("更换头像") }
+        if (avatar.isNotEmpty()) TextButton(onClick = { avatar = "" }, enabled = !busy) { Text("恢复默认") }
+    }
+    OutlinedButton(onClick = { work {
+        val config = input()
+        val result = app.api.listModels(config.url, config.key)
+        fetched = result
+        if (remoteId.isEmpty() && result.size == 1) remoteId = result.single().id
+        notice = if (result.isEmpty()) "接口返回空列表，可在高级设置填写模型 ID" else "已获取 ${result.size} 个模型"
+    } }, enabled = !busy && url.isNotBlank() && (secret.isNotBlank() || provider?.baseUrl == url.trim().trimEnd('/'))) { Text("获取模型") }
+    if (choices.isNotEmpty()) ChoiceMenu(remoteId.ifEmpty { "选择实际模型" },
+        choices.map { (id, name) -> id to if (id == name) id else "$name · $id" }, !busy) { remoteId = it }
+    TextButton(onClick = { advanced = !advanced }, enabled = !busy) { Text(if (advanced) "收起高级设置" else "高级设置") }
+    if (advanced) {
+        OutlinedTextField(remoteId, { remoteId = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !busy,
+            label = { Text("实际模型 ID") })
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("系统强度（模型路由）", Modifier.weight(1f))
+            Switch(checked = tiers.isNotEmpty(), enabled = !busy, onCheckedChange = { enable ->
+                tiers = if (enable) listOf("低","中","高").map { ModelTier(UUID.randomUUID().toString(), it, "") } else emptyList()
+                defaultTier = tiers.firstOrNull()?.id
+            })
+        }
+        TierEditor(tiers, defaultTier, choices.map { it.first }, remoteId, !busy,
+            { updated -> tiers = updated; if (updated.none { it.id == defaultTier }) defaultTier = updated.firstOrNull()?.id },
+            { defaultTier = it })
+    }
+    if (notice.isNotEmpty()) Text(notice)
+    Button(enabled = !busy && remoteId.isNotBlank() && url.isNotBlank(), onClick = { work {
+        val config = input()
+        val target = remoteId.trim()
+        val name = alias.orEmpty().trim().ifEmpty { defaultName.trim() }
+        require(name.isNotBlank() && target.none { it.isISOControl() }) { "请填写有效的模型名称和 ID" }
+        val routes = tiers.map { it.copy(name = it.name.trim()) }
+        require(routes.all { it.name.isNotEmpty() && it.remoteId.isNotBlank() }) { "请为每个档位填写名称并选择模型" }
+        require(routes.map { it.name }.distinct().size == routes.size) { "档位名称不能重复" }
+        val modelId = profile?.id ?: UUID.randomUUID().toString()
+        val fresh = fetched
+        val saved = saveProvider(app.db, app.keys, provider?.id, config) { savedProvider ->
+            val now = System.currentTimeMillis()
+            if (fresh != null) mergeModels(app.db, savedProvider.id, fresh, now)
+            saveModelProfile(app.db, ModelEntity(modelId, savedProvider.id, target, name,
+                "UNKNOWN", "unknown", null, null, removed = false, updatedAt = now,
+                avatar = avatar, tiers = routes, defaultTierId = defaultTier), editing = profile != null)
+        }
+        onSaved(saved.id, modelId)
+    } }) { Text(if (busy) "处理中…" else if (profile != null) "保存修改" else "保存并使用") }
+    if (provider != null && profile == null) TextButton(onClick = { confirmation = "删除供应商" }, enabled = !busy) { Text("删除此供应商") }
+    TextButton(onClick = { confirmation = "重置全部密钥" }, enabled = !busy) { Text("密钥不可读？重置密钥") }
+    if (confirmation.isNotEmpty()) AlertDialog(onDismissRequest = { confirmation = "" },
+        title = { Text(confirmation) },
+        text = { Text(if (confirmation == "删除供应商") "删除此服务及模型配置，保留聊天历史。" else "所有供应商都需要重新填写密钥，聊天记录会保留。") },
         confirmButton = { TextButton(onClick = {
-            val id = checkNotNull(selected).id
-            deleting = false; busy = true
-            scope.launch {
-                try {
-                    deleteProvider(app.db, app.keys, id)
-                    selected = null; name = ""; url = ""; key = ""; note = "服务已删除，历史保留"
-                } catch (e: CancellationException) { throw e
-                } catch (e: Exception) { note = "删除失败：${e.message}"
-                } finally { busy = false }
-            }
-        }) { Text("删除") } },
-        dismissButton = { TextButton(onClick = { deleting = false }) { Text("取消") } },
-    )
-    if (resetting) AlertDialog(
-        onDismissRequest = { resetting = false }, title = { Text("重置全部 API 密钥？") },
-        text = { Text("仅清除本机密钥，所有供应商都需要重新填写。聊天记录和附件不会删除。") },
-        confirmButton = { TextButton(onClick = {
-            resetting = false; busy = true
-            scope.launch {
-                try {
-                    resetKeys(app.keys)
-                    key = ""; note = "密钥存储已重置，请逐个重新填写"
-                } catch (e: CancellationException) { throw e
-                } catch (e: Exception) { note = "重置失败：${e.message}"
-                } finally { busy = false }
-            }
-        }) { Text("重置密钥") } },
-        dismissButton = { TextButton(onClick = { resetting = false }) { Text("取消") } },
-    )
+            val remove = confirmation == "删除供应商"; confirmation = ""
+            work { if (remove && provider != null) { deleteProvider(app.db, app.keys, provider.id); onDeleted() }
+                else { resetKeys(app.keys); notice = "密钥已重置" } }
+        }) { Text("确认") } }, dismissButton = { TextButton(onClick = { confirmation = "" }) { Text("取消") } })
 }

@@ -40,7 +40,9 @@ internal suspend fun resetKeys(keys: Keys) = providerWrites.withLock {
     withContext(Dispatchers.IO + NonCancellable) { keys.reset() }
 }
 
-internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, input: ProviderInput): ProviderEntity =
+internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, input: ProviderInput,
+    saveModels: suspend (ProviderEntity) -> Unit = {},
+): ProviderEntity =
     providerWrites.withLock {
         withContext(Dispatchers.IO + NonCancellable) {
             val old = id?.let { db.providers().get(it) ?: error("供应商已删除") }
@@ -54,6 +56,7 @@ internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, input: Pro
                 db.withTransaction {
                     db.providers().upsert(row)
                     if (old != null && old.baseUrl != row.baseUrl) db.models().markMissing(providerId, emptyList(), now)
+                    saveModels(row)
                 }
             } catch (e: Exception) {
                 try {
@@ -67,6 +70,23 @@ internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, input: Pro
             row
         }
     }
+
+internal suspend fun saveModelProfile(db: AppDb, profile: ModelEntity, editing: Boolean) = db.withTransaction {
+    val models = db.models().forProvider(profile.providerId)
+    val original = models.find { it.id == profile.id }
+    if (editing) requireNotNull(original) { "模型已不存在，请返回列表" }
+    val catalog = models.filterNot { it.isProfile }
+    val base = catalog.find { it.remoteId == profile.remoteId }
+    require(base?.removed != true) { "基础模型已不可用，请重新获取模型或选择其他模型" }
+    val available = catalog.filterNot { it.removed }.map { it.remoteId }.toSet() + profile.remoteId
+    require(profile.tiers.all { it.remoteId in available }) { "绑定的模型已不可用，请重新获取并选择" }
+    // Older chats can point directly to a catalog row. Keep its ID for the editable
+    // profile and retain an independent catalog row for refresh and routing.
+    if (original != null && !original.isProfile) {
+        db.models().upsert(listOf(original.copy(id = UUID.randomUUID().toString())))
+    }
+    db.models().upsert(listOf(profile.copy(isProfile = true, manualBase = base == null)))
+}
 
 internal suspend fun deleteProvider(db: AppDb, keys: Keys, id: String) = providerWrites.withLock {
     withContext(Dispatchers.IO + NonCancellable) {

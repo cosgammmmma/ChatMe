@@ -26,6 +26,9 @@ interface ProviderDao {
 
 @Dao
 interface ModelDao {
+    @Query("SELECT * FROM models WHERE isProfile = 1 AND removed = 0 ORDER BY displayName COLLATE NOCASE, id")
+    fun observeConfigured(): Flow<List<ModelEntity>>
+
     @Query("SELECT * FROM models ORDER BY removed, displayName")
     fun observeAll(): Flow<List<ModelEntity>>
 
@@ -43,7 +46,7 @@ interface ModelDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(rows: List<ModelEntity>)
 
-    @Query("UPDATE models SET removed = 1, updatedAt = :now WHERE providerId = :providerId AND remoteId NOT IN (:keep)")
+    @Query("UPDATE models SET removed = 1, updatedAt = :now WHERE providerId = :providerId AND isProfile = 0 AND remoteId NOT IN (:keep)")
     suspend fun markMissing(providerId: String, keep: List<String>, now: Long)
 }
 
@@ -109,11 +112,14 @@ interface ChatDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertConversation(row: ConversationEntity)
 
-    @Query("UPDATE conversations SET providerId = :providerId, modelId = :modelId, effort = :effort, updatedAt = :now WHERE id = :id")
-    suspend fun updateSelection(id: String, providerId: String?, modelId: String?, effort: String, now: Long)
+    @Query("UPDATE conversations SET providerId = :providerId, modelId = :modelId, effort = :effort, tierId = :tierId, updatedAt = :now WHERE id = :id")
+    suspend fun updateSelection(id: String, providerId: String?, modelId: String?, effort: String, now: Long, tierId: String?)
 
-    @Query("UPDATE conversations SET updatedAt = :now WHERE id = :id")
-    suspend fun touch(id: String, now: Long)
+    @Query("UPDATE conversations SET title = :title WHERE id = :id")
+    suspend fun rename(id: String, title: String): Int
+
+    @Query("UPDATE conversations SET title = :title, updatedAt = :now WHERE id = :id")
+    suspend fun recordTurn(id: String, title: String, now: Long)
 
     @Query("UPDATE conversations SET currentLeafId = :leafId, updatedAt = :now WHERE id = :id")
     suspend fun updateCurrentLeaf(id: String, leafId: String?, now: Long)

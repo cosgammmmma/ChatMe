@@ -35,6 +35,11 @@ data class ModelEntity(
     val efforts: String = "",
     val removed: Boolean,
     val updatedAt: Long,
+    @ColumnInfo(defaultValue = "0") val isProfile: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val manualBase: Boolean = false,
+    @ColumnInfo(defaultValue = "''") val avatar: String = "",
+    @ColumnInfo(defaultValue = "'[]'") val tiers: List<ModelTier> = emptyList(),
+    val defaultTierId: String? = null,
 )
 
 @Entity(tableName = "conversations")
@@ -48,6 +53,7 @@ data class ConversationEntity(
     @ColumnInfo(defaultValue = "'default'") val effort: String = "default",
     @ColumnInfo(defaultValue = "''") val draftText: String = "",
     val currentLeafId: String? = null,
+    val tierId: String? = null,
 )
 
 @Entity(
@@ -64,6 +70,7 @@ data class MessageEntity(
     val active: Boolean,
     @ColumnInfo(defaultValue = "'complete'") val status: String = "complete",
     @ColumnInfo(defaultValue = "''") val reasoning: String = "",
+    val actualModelId: String? = null,
 )
 
 @Entity(tableName = "attachments")

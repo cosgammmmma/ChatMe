@@ -198,7 +198,7 @@ class DocumentIntegrationTest {
 
     @Test
     fun viewModelEndToEndDocxAndScannedPdfImagesFollowVisionRulesAndCleanUp() = runBlocking {
-        val db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).build()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).addCallback(AppDb.DEFAULT_PROMPTS).build()
         val store = ViewModelStore()
         val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
         val serverCerts = HandshakeCertificates.Builder().heldCertificate(cert).build()

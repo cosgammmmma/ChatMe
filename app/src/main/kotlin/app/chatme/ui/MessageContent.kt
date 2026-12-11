@@ -110,46 +110,39 @@ internal fun ReasoningCard(
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
-    Surface(
-        modifier = modifier.fillMaxWidth().padding(bottom = 6.dp),
-        shape = RoundedCornerShape(8.dp),
-        color = containerColor,
-    ) {
-        Column(Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+    Column(modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = if (streaming) "思考过程（思考中…）" else "思考过程（${reasoning.length} 字符）",
+                color = mutedColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = if (expanded) "收起思考过程" else "展开思考过程",
+                tint = mutedColor,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        if (expanded) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            SelectionContainer {
                 Text(
-                    text = if (streaming) "思考过程（思考中…）" else "思考过程（${reasoning.length} 字符）",
+                    text = reasoning,
                     color = mutedColor,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    modifier = Modifier.padding(vertical = 8.dp),
                 )
-                Icon(
-                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (expanded) "收起思考过程" else "展开思考过程",
-                    tint = mutedColor,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            if (expanded) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                SelectionContainer {
-                    Text(
-                        text = reasoning,
-                        color = mutedColor,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    )
-                }
             }
         }
     }
@@ -210,7 +203,7 @@ private fun MdBlockView(block: MdBlock, onCopyCode: (String) -> Unit) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f).chatFill(), RoundedCornerShape(4.dp))
                     .padding(start = 8.dp, top = 6.dp, end = 8.dp, bottom = 6.dp),
             ) {
                 Box(
@@ -285,7 +278,7 @@ private fun CodeBlockCard(
             highlighted = styled
         }
     }
-    val bgColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+    val bgColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f).chatFill()
     val borderColor = MaterialTheme.colorScheme.outlineVariant
     Column(
         Modifier
@@ -297,7 +290,7 @@ private fun CodeBlockCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .background(MaterialTheme.colorScheme.surfaceVariant.chatFill())
                 .padding(horizontal = 10.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -353,7 +346,7 @@ private fun BlockMathView(latex: String) {
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(6.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f).chatFill())
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
@@ -369,7 +362,7 @@ private fun BlockMathView(latex: String) {
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(6.dp))
-                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f))
+                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f).chatFill())
                     .padding(10.dp),
             ) {
                 Text(
@@ -405,7 +398,7 @@ private fun InlineFlowText(inlines: List<MdInline>, style: TextStyle) {
     val density = LocalDensity.current
     val textColor = MaterialTheme.colorScheme.onSurface
     val colorArgb = textColor.toArgb()
-    val codeBg = MaterialTheme.colorScheme.surfaceVariant
+    val codeBg = MaterialTheme.colorScheme.surfaceVariant.chatFill()
     val linkColor = MaterialTheme.colorScheme.primary
     val fontSize: TextUnit = if (style.fontSize == TextUnit.Unspecified) 15.sp else style.fontSize
     val fontSizePx = with(density) { fontSize.toPx() }
@@ -536,7 +529,7 @@ private fun AnnotatedString.Builder.appendInlines(
                 if (id != null && parsedMath[item.latex] is MathRenderResult.Ready) {
                     appendInlineContent(id, "\$${item.latex}\$")
                 } else {
-                    pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg.copy(alpha = 0.6f)))
+                    pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg.copy(alpha = codeBg.alpha * 0.6f)))
                     append("\$${item.latex}\$")
                     pop()
                 }
@@ -549,7 +542,7 @@ private fun AnnotatedString.Builder.appendInlines(
 @Composable
 private fun TableView(table: MdBlock.Table) {
     val borderColor = MaterialTheme.colorScheme.outlineVariant
-    val headerBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+    val headerBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f).chatFill()
     val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0)
     if (colCount == 0) return
     Column(

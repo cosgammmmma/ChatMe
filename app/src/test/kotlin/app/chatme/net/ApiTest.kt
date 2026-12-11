@@ -17,10 +17,71 @@ import okhttp3.mockwebserver.SocketPolicy
 
 class ApiTest {
     @Test
+    fun officialPresetsFetchModelsAndStreamChat() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                val localUrl = server.url("/").newBuilder().encodedPath(request.url.encodedPath)
+                    .encodedQuery(request.url.encodedQuery).build()
+                chain.proceed(request.newBuilder().url(localUrl).build())
+            }.build()
+            val api = Api(client)
+            for ((host, model) in listOf("api.x.ai" to "grok-test", "api.anthropic.com" to "claude-test")) {
+                val claude = host == "api.anthropic.com"
+                server.enqueue(MockResponse().setBody(if (claude)
+                    """{"data":[{"id":"claude-test","display_name":"Claude Test","capabilities":{"effort":{"supported":true,"low":{"supported":true},"high":{"supported":false}}}}],"has_more":true,"last_id":"claude-test"}"""
+                    else """{"data":[{"id":"grok-test"}]}"""))
+                if (claude) server.enqueue(MockResponse().setBody("""{"data":[{"id":"second"}],"has_more":false}"""))
+                val url = "https://$host/v1"
+                val listed = api.listModels(url, "test-key")
+                val first = server.takeRequest()
+                assertEquals("Bearer test-key", first.getHeader("Authorization"))
+                assertEquals(model, listed.first().id)
+                if (claude) {
+                    assertEquals(listOf("low"), listed.first().efforts)
+                    assertEquals("Claude Test", listed.first().displayName)
+                    assertEquals("second", listed.last().id)
+                    assertEquals("2026-10-21", first.getHeader("anthropic-version"))
+                    assertEquals("claude-test", server.takeRequest().requestUrl!!.queryParameter("after_id"))
+                } else {
+                    assertEquals("/v1/models", first.path)
+                    assertNull(first.getHeader("anthropic-version"))
+                }
+                server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n"))
+                assertEquals("OK", api.streamChat(url, "test-key", model, listOf(ChatTurn("user", "你好"))) {})
+                val chat = server.takeRequest()
+                assertEquals("/v1/chat/completions", chat.path)
+                assertEquals("Bearer test-key", chat.getHeader("Authorization"))
+                assertTrue(chat.body.readUtf8().contains("\"model\":\"$model\""))
+                if (claude) {
+                    server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                        "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"summary\"}}\n\n" +
+                            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n" +
+                            "data: {\"type\":\"message_stop\"}\n\n"))
+                    val turns = listOf(ChatTurn("system", "identity"), ChatTurn("user", "hello"))
+                    val summaries = mutableListOf<String>()
+                    assertEquals("OK", api.streamChat(url, "test-key", model, turns, "low", onReasoningDelta = { summaries.add(it) }) {})
+                    assertEquals(listOf("summary"), summaries)
+                    val native = server.takeRequest()
+                    assertEquals("/v1/messages", native.path)
+                    assertEquals("Bearer test-key", native.getHeader("Authorization"))
+                    val body = native.body.readUtf8()
+                    assertTrue(body.contains("\"output_config\":{\"effort\":\"low\"}"))
+                    assertTrue(body.contains("\"system\":\"identity\""))
+                    assertFalse(body.contains("\"role\":\"system\""))
+                }
+            }
+        }
+    }
+
+    @Test
     fun chunksAllowWhitespaceAndReadOnlyDeltaContent() {
         assertEquals("你好\n", deltaText("""{ "choices" : [{ "delta" : { "content" : "你好\n" }}] }"""))
         assertEquals("", deltaText("""{"choices":[{"delta":{"role":"assistant"}}]}"""))
         assertEquals("", deltaText("""{"choices":[],"usage":{"content":"not a reply"}}"""))
+        assertEquals("OK", deltaText("""{"choices":[{"delta":{"content":[{"type":"thinking"},{"type":"text","text":"OK"}]}}]}"""))
     }
 
     @Test

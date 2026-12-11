@@ -21,13 +21,17 @@ data class ListedModel(
  */
 fun parseModelList(json: String): List<ListedModel> {
     val root = Json.parse(json) as? Json.Obj ?: error("模型列表不是 JSON 对象")
+    return parseModelList(root)
+}
+
+fun parseModelList(root: Json.Obj, anthropic: Boolean = false): List<ListedModel> {
     val data = root.map["data"] as? Json.Arr ?: error("模型列表缺少 data")
     val ids = HashSet<String>()
     return data.items.map { item ->
         val obj = item as? Json.Obj ?: error("模型条目不是对象")
         val id = (obj.map["id"] as? Json.Str)?.value?.trim() ?: error("模型缺少 id")
         require(id.isNotEmpty() && ids.add(id)) { "模型 id 为空或重复" }
-        val name = obj.map["name"]?.let { (it as? Json.Str)?.value ?: error("模型名称不是文字") }
+        val name = (obj.map["name"] ?: obj.map["display_name"])?.let { (it as? Json.Str)?.value ?: error("模型名称不是文字") }
             ?.trim()?.ifEmpty { id } ?: id
         val inputs = stringList(obj.map["input_modalities"])
         val vision = when {
@@ -41,8 +45,17 @@ fun parseModelList(json: String): List<ListedModel> {
             vision = vision,
             contextWindow = positiveInt(obj.map["context_window"]),
             maxOutput = positiveInt(obj.map["max_output_tokens"]),
-            efforts = stringList(obj.map["reasoning_efforts"]),
+            efforts = if (anthropic) anthropicEfforts(obj) else stringList(obj.map["reasoning_efforts"]),
         )
+    }
+}
+
+private fun anthropicEfforts(model: Json.Obj): List<String>? {
+    val caps = model.map["capabilities"] as? Json.Obj ?: return null
+    val effort = caps.map["effort"] as? Json.Obj ?: return null
+    if (effort.map["supported"] == Json.Bool(false)) return emptyList()
+    return listOf("low", "medium", "high", "xhigh", "max").filter { level ->
+        (effort.map[level] as? Json.Obj)?.map?.get("supported") == Json.Bool(true)
     }
 }
 

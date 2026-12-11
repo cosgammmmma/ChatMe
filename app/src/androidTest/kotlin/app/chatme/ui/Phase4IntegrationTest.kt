@@ -55,7 +55,7 @@ class Phase4IntegrationTest {
     @Before
     fun setup() = runBlocking {
         pickedDir = File(context.cacheDir, "phase4-picked-${UUID.randomUUID()}").apply { check(mkdirs()) }
-        db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).build()
+        db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).addCallback(AppDb.DEFAULT_PROMPTS).build()
         val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
         val serverCerts = HandshakeCertificates.Builder().heldCertificate(cert).build()
         val clientCerts = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
