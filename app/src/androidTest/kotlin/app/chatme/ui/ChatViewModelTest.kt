@@ -4,6 +4,10 @@ import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.chatme.data.ModelTier
+import app.chatme.data.PromptEntity
+import app.chatme.data.SYSTEM_PROMPT_ID
+import app.chatme.data.mergeModels
 import app.chatme.data.AppDb
 import app.chatme.data.ConversationEntity
 import app.chatme.data.ModelEntity
@@ -45,7 +49,7 @@ class ChatViewModelTest {
     fun setup() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         pickedDir = File(context.cacheDir, "test-picked-${UUID.randomUUID()}").apply { check(mkdirs()) }
-        db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).build()
+        db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).addCallback(AppDb.DEFAULT_PROMPTS).build()
         val certificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
         val serverCertificates = HandshakeCertificates.Builder().heldCertificate(certificate).build()
         val clientCertificates = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
@@ -91,13 +95,86 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun compiledPromptsReachTheNextRequestAcrossChatsAndCanAllBeDisabled() = runBlocking {
+        suspend fun sendAndReadSystem(text: String): List<String> {
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody("data: [DONE]\n\n"))
+            withContext(Dispatchers.Main) { vm.editDraft(text); vm.send() }
+            val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+            val messages = JSONObject(request.body.readUtf8()).getJSONArray("messages")
+            waitFor { !it.sending && it.messages.lastOrNull()?.role == "assistant" }
+            return (0 until messages.length()).map { messages.getJSONObject(it) }
+                .filter { it.getString("role") == "system" }.map { it.getString("content") }
+        }
+        val prompts = db.prompts()
+        open("a")
+        assertEquals(listOf("你是 meme，当前模型是 模型一。"), sendAndReadSystem("first"))
+        prompts.edit(SYSTEM_PROMPT_ID, "角色", "你好，{模型显示名称}")
+        val style = prompts.insert(PromptEntity(name = "风格", body = "一行\n两行"))
+        val unused = prompts.insert(PromptEntity(name = "备用", body = "备用内容"))
+        prompts.setEnabled(unused, false)
+        open("b")
+        assertEquals(listOf("你好，模型二\n\n一行\n两行"), sendAndReadSystem("second"))
+        prompts.delete(style)
+        prompts.setEnabled(SYSTEM_PROMPT_ID, false)
+        assertEquals(emptyList<String>(), sendAndReadSystem("third"))
+    }
+
+    @Test
+    fun customTierRoutesRequestsPreservesHistoryAndBlocksMissingTargets() = runBlocking {
+        val low = ModelTier("fast", "低", model1.remoteId)
+        val high = ModelTier("deep", "高", model2.remoteId)
+        val profile = model1.copy(id = "assistant", displayName = "日常助手", isProfile = true,
+            tiers = listOf(low, high), defaultTierId = low.id)
+        db.models().upsert(listOf(profile, model2.copy(efforts = "default")))
+        open("a")
+        withContext(Dispatchers.Main) { vm.pickModel("p", profile.id) }
+        waitFor { it.tierId == low.id && it.targetModel?.id == model1.id }
+
+        suspend fun sendAndCheck(remoteId: String, effort: String? = null) {
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+            withContext(Dispatchers.Main) { vm.editDraft("测试"); vm.send() }
+            waitFor { !it.sending && it.messages.lastOrNull()?.actualModelId == remoteId }
+            val json = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
+            assertEquals(remoteId, json.getString("model"))
+            if (effort == null) assertFalse(json.has("reasoning_effort"))
+            else assertEquals(effort, json.getString("reasoning_effort"))
+        }
+        assertEquals("default", vm.state.value.effort)
+        assertEquals(listOf("default", "low", "high"), vm.state.value.availableEfforts)
+        withContext(Dispatchers.Main) { vm.pickEffort("high") }
+        waitFor { !it.loading && it.effort == "high" }
+        open("b")
+        open("a")
+        assertEquals(low.id, vm.state.value.tierId)
+        assertEquals("high", vm.state.value.effort)
+        sendAndCheck(model1.remoteId, "high")
+        withContext(Dispatchers.Main) { vm.pickTier(high.id) }
+        waitFor { it.tierId == high.id }
+        open("b")
+        open("a")
+        assertEquals(high.id, vm.state.value.tierId)
+        assertEquals(listOf("default"), vm.state.value.availableEfforts)
+        assertEquals("default", vm.state.value.effort)
+        sendAndCheck(model2.remoteId)
+        assertEquals(listOf(model1.remoteId, model2.remoteId),
+            db.chat().messages("a").filter { it.role == "assistant" }.map { it.actualModelId })
+        mergeModels(db, "p", emptyList(), 20)
+        waitFor { it.model?.id == profile.id && it.targetModel == null }
+        assertEquals("日常助手", vm.state.value.model!!.displayName)
+        withContext(Dispatchers.Main) { vm.editDraft("保留输入"); vm.send() }
+        assertTrue(vm.state.value.notice.contains("不可用"))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
     fun selectionsPersistImmediatelyAndRestoreInFreshViewModel() = runBlocking {
         open("a")
         assertEquals("high", vm.state.value.effort)
         withContext(Dispatchers.Main) { vm.pickModel("p", "m2") }
         waitFor { it.model?.id == "m2" }
         assertEquals("high", vm.state.value.effort)
-        withContext(Dispatchers.Main) { vm.cycleEffort() }
+        withContext(Dispatchers.Main) { vm.pickEffort("low") }
         waitFor { it.effort == "low" }
         assertEquals("m2", db.chat().conversation("a")!!.modelId)
         assertEquals("low", db.chat().conversation("a")!!.effort)
@@ -178,7 +255,7 @@ class ChatViewModelTest {
         waitFor { it.conversationId == "b" && !it.loading }
         open("a")
         assertEquals("m2", vm.state.value.model!!.id)
-        withContext(Dispatchers.Main) { vm.cycleEffort(); vm.open("b") }
+        withContext(Dispatchers.Main) { vm.pickEffort("low"); vm.open("b") }
         waitFor { it.conversationId == "b" && !it.loading }
         open("a")
         assertEquals("low", vm.state.value.effort)
@@ -225,6 +302,30 @@ class ChatViewModelTest {
         open("a")
         assertEquals("旧草稿", vm.state.value.draft)
         assertEquals(1, vm.state.value.pending.size)
+    }
+
+    @Test
+    fun savedDraftUsesFirstSentSentenceAndRenameSurvivesLaterTurnsAndReopen() = runBlocking {
+        open("a")
+        withContext(Dispatchers.Main) { vm.newChat(); vm.editDraft("最初的草稿") }
+        val id = vm.state.value.sessionKey
+        withTimeout(5000) { while (db.chat().conversation(id)?.draftText != "最初的草稿") delay(10) }
+        assertEquals("", db.chat().conversation(id)!!.title)
+        suspend fun send(text: String) {
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+            withContext(Dispatchers.Main) { vm.editDraft(text); vm.send() }
+            waitFor { !it.sending && it.messages.any { msg -> msg.text == text } }
+        }
+        send("周末去海边吗？想带上画板。")
+        assertEquals("周末去海边吗？", db.chat().conversation(id)!!.title)
+        assertEquals("周末去海边吗？", vm.state.value.conversationTitle)
+        withContext(Dispatchers.Main) { vm.renameChat(id, "  海边速写计划  ") }
+        assertEquals("海边速写计划", vm.state.value.conversationTitle)
+        send("再帮我列个清单。")
+        open("b")
+        open(id)
+        assertEquals("海边速写计划", vm.state.value.conversationTitle)
+        assertEquals("周末去海边吗？想带上画板。", vm.state.value.messages.first().text)
     }
 
     @Test

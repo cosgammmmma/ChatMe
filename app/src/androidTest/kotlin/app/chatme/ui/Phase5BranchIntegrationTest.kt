@@ -46,7 +46,7 @@ class Phase5BranchIntegrationTest {
     @Before
     fun setup(): Unit = runBlocking {
         pickedDir = File(context.cacheDir, "phase5-picked-${UUID.randomUUID()}").apply { check(mkdirs()) }
-        db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).build()
+        db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).addCallback(AppDb.DEFAULT_PROMPTS).build()
         val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
         val serverCerts = HandshakeCertificates.Builder().heldCertificate(cert).build()
         val clientCerts = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
@@ -85,6 +85,35 @@ class Phase5BranchIntegrationTest {
     private fun sse(content: String) = MockResponse()
         .setHeader("Content-Type", "text/event-stream")
         .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"$content\"}}]}\n\ndata: [DONE]\n\n")
+
+    @Test
+    fun routedEditsAndRetriesUseTheSelectedModelEffortAndPrompt(): Unit = runBlocking {
+        val route = app.chatme.data.ModelTier("deep", "深入", textOnlyModel.remoteId)
+        val profile = visionModel.copy(id = "profile", isProfile = true, tiers = listOf(route), defaultTierId = route.id)
+        db.models().upsert(listOf(profile, textOnlyModel.copy(efforts = "low,high")))
+        db.prompts().edit(app.chatme.data.SYSTEM_PROMPT_ID, "角色", "使用{模型显示名称}")
+        withContext(Dispatchers.Main) { vm.open("c1") }
+        waitFor { it.conversationId == "c1" && !it.loading }
+        withContext(Dispatchers.Main) { vm.pickModel("p", profile.id) }
+        waitFor { it.tierId == route.id && !it.loading }
+        withContext(Dispatchers.Main) { vm.pickEffort("high") }
+        waitFor { it.effort == "high" && !it.loading }
+
+        suspend fun verify(reply: String, action: () -> Unit) {
+            server.enqueue(sse(reply))
+            withContext(Dispatchers.Main) { action() }
+            val state = waitFor { !it.sending && it.messages.lastOrNull()?.text == reply }
+            val body = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
+            assertEquals(textOnlyModel.remoteId, body.getString("model"))
+            assertEquals("high", body.getString("reasoning_effort"))
+            assertEquals("使用纯文字模型", body.getJSONArray("messages").getJSONObject(0).getString("content"))
+            assertEquals(textOnlyModel.remoteId, state.messages.last().actualModelId)
+        }
+        verify("原回复") { vm.editDraft("原问题"); vm.send() }
+        verify("编辑回复") { vm.editMessage(vm.state.value.messages.first().id, "新问题") }
+        verify("重试回复") { vm.regenerate(vm.state.value.messages.last().id) }
+        assertEquals(listOf("新问题", "重试回复"), vm.currentBranchExport("c1").messages.map { it.text })
+    }
 
     private fun createImageFile(name: String): File {
         val file = File(pickedDir, "$name-${UUID.randomUUID()}.png")

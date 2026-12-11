@@ -32,14 +32,20 @@ class MigrationTest {
                 db.execSQL("INSERT INTO attachments VALUES ('a','msg','c','附件.txt','text/plain','/test',1)")
             }
             helper.runMigrationsAndValidate(
-                name, 7, true,
-                AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7,
+                name, 8, true,
+                AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8,
             ).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
-                .addMigrations(AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7).build()
+                .addMigrations(AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8).build()
             try {
                 assertEquals("default", db.chat().conversation("c")!!.effort)
                 assertEquals("m", db.chat().conversation("c")!!.modelId)
+                val profile = db.models().get("m")!!
+                assertTrue(profile.isProfile)
+                val target = profile.resolveTarget(null, db.models().forProvider("migration-provider"))!!
+                assertFalse(target.isProfile)
+                assertEquals("model", target.remoteId)
+                assertEquals(DEFAULT_SYSTEM_TEXT, db.prompts().all().single().body)
                 assertEquals("msg", db.chat().conversation("c")!!.currentLeafId)
                 assertEquals("保留正文", db.chat().messages("c").single().text)
                 assertEquals("complete", db.chat().messages("c").single().status)
@@ -115,6 +121,31 @@ class MigrationTest {
                 db.query("SELECT draftText FROM conversations WHERE id='c'").use {
                     assertTrue(it.moveToFirst())
                     assertEquals("草稿内容", it.getString(0))
+                }
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
+    @Test
+    fun officialV7UpgradeKeepsSelectedBranchAndDraft() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "migration-v15-profiles"
+        try {
+            helper.createDatabase(name, 7).use { db ->
+                db.execSQL("INSERT INTO conversations VALUES ('c','自定义标题',NULL,NULL,1,3,'high','草稿','chosen')")
+                db.execSQL("INSERT INTO messages VALUES ('u','c',NULL,'user','问题',1,1,'complete','')")
+                db.execSQL("INSERT INTO messages VALUES ('chosen','c','u','assistant','选中的回答',2,1,'complete','摘要')")
+                db.execSQL("INSERT INTO messages VALUES ('other','c','u','assistant','较新的回答',3,0,'complete','')")
+            }
+            helper.runMigrationsAndValidate(name, 8, true, AppDb.MIGRATION_7_8).use { db ->
+                db.query("SELECT currentLeafId, draftText, title, effort FROM conversations").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals(listOf("chosen", "草稿", "自定义标题", "high"), (0..3).map(it::getString))
+                }
+                db.query("SELECT reasoning, actualModelId FROM messages WHERE id='chosen'").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("摘要", it.getString(0))
+                    assertTrue(it.isNull(1))
                 }
             }
         } finally { context.deleteDatabase(name) }

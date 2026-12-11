@@ -33,7 +33,7 @@ class BranchTreeTest {
         assertEquals(listOf("u1", "r1b", "u2b", "r2b"), pathB.map { it.id })
 
         // Even with stale active=false on pathB and active=true on r1a, requestHistoryForPath uses pathB strictly
-        val turns = ChatViewModel.requestHistoryForPath(model, pathB)
+        val turns = ChatViewModel.requestHistoryForPath(model.displayName, pathB)
         assertEquals(listOf("system", "user", "assistant", "user", "assistant"), turns.map { it.role })
         assertTrue(turns.none { it.text.contains("回答1A") })
         assertEquals("回答2B", turns.last().text)

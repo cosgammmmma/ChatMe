@@ -35,7 +35,7 @@ suspend fun refreshOne(db: AppDb, keys: Keys, api: Api, provider: ProviderEntity
 }
 
 suspend fun mergeModels(db: AppDb, providerId: String, listed: List<ListedModel>, now: Long) = db.withTransaction {
-    val existing = db.models().forProvider(providerId).associateBy { it.remoteId }
+    val existing = db.models().forProvider(providerId).filterNot { it.isProfile }.associateBy { it.remoteId }
     val rows = listed.map { remote ->
         val old = existing[remote.id]
         val keepManual = old?.visionSource == "manual"

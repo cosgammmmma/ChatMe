@@ -4,6 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
+import app.chatme.data.resolveTarget
+import app.chatme.data.reasoningEfforts
+import app.chatme.data.compilePrompts
 import app.chatme.ChatMeApp
 import app.chatme.data.AppDb
 import app.chatme.data.AttachmentEntity
@@ -72,9 +75,14 @@ data class ChatState(
     val recovering: Boolean = true,
     val importing: Boolean = false,
     val attachments: List<AttachmentEntity> = emptyList(),
+    val tierId: String? = null,
     val currentLeafId: String? = null,
     val branches: Map<String, BranchInfo> = emptyMap(),
-)
+) {
+    val targetModel: ModelEntity? get() = model?.resolveTarget(tierId, models)
+    internal val providerUrl: String? get() = providers.find { it.id == providerId }?.baseUrl
+    val availableEfforts: List<String> get() = reasoningEfforts(targetModel, providerUrl)
+}
 
 class ChatViewModel internal constructor(
     private val db: AppDb,
@@ -117,7 +125,8 @@ class ChatViewModel internal constructor(
                 _state.update { state ->
                     val selected = state.model?.let { old -> models.firstOrNull { it.id == old.id } }
                     state.copy(model = selected, models = models.filter { it.providerId == state.providerId },
-                        notice = if (state.model != selected) selectionIssue(selected, state.effort) else state.notice)
+                        notice = if (selected != state.model || (selected != null && selected.resolveTarget(state.tierId, models) != state.targetModel))
+                            routingIssue(selected, state.effort, state.tierId, models, state.providerUrl) else state.notice)
                 }
             }
         }
@@ -150,8 +159,8 @@ class ChatViewModel internal constructor(
             if (db.chat().conversation(session) == null && (input.text.isNotEmpty() || input.files.isNotEmpty())) {
                 val now = System.currentTimeMillis()
                 db.chat().upsertConversation(ConversationEntity(session,
-                    selection.conversationTitle.ifBlank { input.text.take(24).ifBlank { input.files.firstOrNull()?.name?.take(24) ?: "草稿" } },
-                    selection.providerId, selection.model?.id, now, now, selection.effort))
+                    selection.conversationTitle,
+                    selection.providerId, selection.model?.id, now, now, selection.effort, tierId = selection.tierId))
             }
             db.chat().updateDraft(session, input.text, System.currentTimeMillis())
             db.chat().clearDraftAttachments(session)
@@ -185,11 +194,11 @@ class ChatViewModel internal constructor(
             ChatState(
                 conversations = it.conversations, providers = it.providers,
                 providerId = it.providerId, providerName = it.providerName,
-                model = it.model, models = it.models, effort = it.effort,
+                model = it.model, models = it.models, effort = it.effort, tierId = it.tierId,
                 conversationTitle = name, loading = name.isNotEmpty(),
                 recovering = it.recovering,
                 importing = it.importing,
-                notice = if (it.model != null) selectionIssue(it.model, it.effort) else "",
+                notice = if (it.model != null) routingIssue(it.model, it.effort, it.tierId, it.models, it.providerUrl) else "",
             )
         }
         if (name.isEmpty()) return
@@ -200,7 +209,7 @@ class ChatViewModel internal constructor(
                     val now = System.currentTimeMillis()
                     db.chat().upsertConversation(ConversationEntity(
                         snapshot.sessionKey, name, snapshot.providerId, snapshot.model?.id,
-                        now, now, snapshot.effort,
+                        now, now, snapshot.effort, tierId = snapshot.tierId,
                     ))
                     updateSession(snapshot.sessionKey) { it.copy(conversationId = snapshot.sessionKey, loading = false) }
                 }
@@ -263,14 +272,16 @@ class ChatViewModel internal constructor(
                         it.copy(
                             conversationTitle = conversation.title, messages = path,
                             providerId = conversation.providerId, providerName = provider?.name.orEmpty(),
-                            model = model, models = models, effort = conversation.effort,
-                            loading = false, notice = selectionIssue(model, conversation.effort),
+                            model = model, models = models, effort = conversation.effort, tierId = conversation.tierId,
+                            loading = false,
+                            notice = attachmentError.ifEmpty {
+                                routingIssue(model, conversation.effort, conversation.tierId, models, provider?.baseUrl)
+                            },
                             draft = restored.text, pending = restored.files,
                             attachments = branchAttachments(path, attachments),
                             currentLeafId = leafId, branches = branches,
                         )
                     }
-                    if (attachmentError.isNotEmpty()) notice(id, attachmentError)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -280,10 +291,24 @@ class ChatViewModel internal constructor(
         }
     }
 
-    fun pickModel(providerId: String, modelId: String) {
+    fun pickModel(providerId: String, modelId: String) = selectModel(providerId, modelId, null)
+
+    fun pickTier(tierId: String) {
+        val model = _state.value.model ?: return
+        selectModel(model.providerId, model.id, tierId)
+    }
+
+    fun pickEffort(effort: String) {
+        val state = _state.value
+        val model = state.model ?: return
+        selectModel(model.providerId, model.id, state.tierId, effort)
+    }
+
+    private fun selectModel(providerId: String, modelId: String, requestedTier: String?, requestedEffort: String? = null) {
         val snapshot = _state.value
-        if (snapshot.loading) return
+        if (snapshot.loading || snapshot.sending) return
         val session = snapshot.sessionKey
+        updateSession(session) { it.copy(loading = true) }
         viewModelScope.launch {
             try {
                 writes.withLock {
@@ -291,49 +316,34 @@ class ChatViewModel internal constructor(
                     val model = db.models().get(modelId) ?: error("模型已不存在")
                     require(model.providerId == provider.id) { "模型不属于该供应商" }
                     val models = db.models().forProvider(provider.id)
-                    val effort = if (snapshot.model == null) gearsOf(model).first() else snapshot.effort
+                    val tierId = requestedTier ?: model.defaultTierId
+                    require(requestedTier == null || model.tiers.any { it.id == requestedTier }) { "该档位已删除，请重新选择" }
+                    val target = model.resolveTarget(tierId, models)
+                    val available = reasoningEfforts(target, provider.baseUrl)
+                    val effort = when {
+                        requestedEffort != null -> {
+                            require(target != null && requestedEffort in available) { "该思考强度已不可用，请重新选择档位" }
+                            requestedEffort
+                        }
+                        model.isProfile && snapshot.model?.id != model.id -> "default"
+                        snapshot.effort in available -> snapshot.effort
+                        else -> "default"
+                    }
                     val conversationId = snapshot.conversationId ?: _state.value
                         .takeIf { it.sessionKey == session }?.conversationId
                     if (db.chat().conversation(conversationId ?: session) != null) {
-                        db.chat().updateSelection(conversationId ?: session, provider.id, model.id, effort, System.currentTimeMillis())
+                        db.chat().updateSelection(conversationId ?: session, provider.id, model.id, effort, System.currentTimeMillis(), tierId)
                     }
                     updateSession(session) {
                         it.copy(providerId = provider.id, providerName = provider.name, model = model,
-                            models = models, effort = effort, notice = selectionIssue(model, effort))
+                            models = models, effort = effort, tierId = tierId, loading = false, notice = routingIssue(model, effort, tierId, models, provider.baseUrl))
                     }
-                    saveInput(session, _state.value.takeIf { it.sessionKey == session } ?: snapshot)
+                    saveInput(session, snapshot.copy(providerId = provider.id, model = model, effort = effort, tierId = tierId))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                updateSession(session) { it.copy(notice = "保存模型失败：${e.message}") }
-            }
-        }
-    }
-
-    fun cycleEffort() {
-        val snapshot = _state.value
-        if (snapshot.loading || snapshot.model == null) return
-        val session = snapshot.sessionKey
-        viewModelScope.launch {
-            try {
-                writes.withLock {
-                    val active = _state.value.takeIf { it.sessionKey == session }
-                    val id = snapshot.conversationId ?: active?.conversationId ?: snapshot.sessionKey.takeIf { db.chat().conversation(it) != null }
-                    val saved = id?.let { db.chat().conversation(it) }
-                    val model = saved?.modelId?.let { db.models().get(it) } ?: active?.model ?: snapshot.model
-                    val effort = saved?.effort ?: active?.effort ?: snapshot.effort
-                    val gears = gearsOf(model)
-                    val next = gears[(gears.indexOf(effort) + 1).mod(gears.size)]
-                    id?.let {
-                        db.chat().updateSelection(it, model.providerId, model.id, next, System.currentTimeMillis())
-                    }
-                    updateSession(session) { it.copy(effort = next, notice = selectionIssue(model, next)) }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                updateSession(session) { it.copy(notice = "保存档位失败：${e.message}") }
+                updateSession(session) { it.copy(loading = false, notice = "保存模型失败：${e.message}") }
             }
         }
     }
@@ -541,6 +551,15 @@ class ChatViewModel internal constructor(
         updateSession(session) { it.copy(notice = message) }
     }
 
+    suspend fun renameChat(id: String, title: String) {
+        val name = title.trim()
+        require(name.isNotEmpty()) { "请输入对话标题" }
+        writes.withLock {
+            check(db.chat().rename(id, name) == 1) { "对话已不存在" }
+            updateSession(id) { it.copy(conversationTitle = name) }
+        }
+    }
+
     fun searchHistory(query: String): Flow<List<ConversationSearchHit>> {
         val normalized = normalizeSearchQuery(query)
         return if (normalized.isEmpty()) {
@@ -681,12 +700,12 @@ class ChatViewModel internal constructor(
         val id = snapshot.conversationId ?: return
         if (snapshot.recovering || snapshot.importing || snapshot.loading || snapshot.sending || sendJob?.isCompleted == false) return
         val model = snapshot.model
-        val issue = selectionIssue(model, snapshot.effort)
+        val issue = routingIssue(model, snapshot.effort, snapshot.tierId, snapshot.models, snapshot.providerUrl)
         if (issue.isNotEmpty()) {
             notice(snapshot.sessionKey, issue)
             return
         }
-        checkNotNull(model)
+        val targetModel = checkNotNull(snapshot.targetModel)
         val providerId = checkNotNull(snapshot.providerId)
         val trimmed = newText.trim()
         val origMsg = snapshot.messages.firstOrNull { it.id == messageId && it.role == "user" } ?: return
@@ -698,11 +717,11 @@ class ChatViewModel internal constructor(
         val ancestorPrefix = snapshot.messages.takeWhile { it.id != origMsg.id }
         val preCheckIds = includedHistory(ancestorPrefix).map { it.id }.toSet() + origMsg.id
         val preImages = snapshot.attachments.any { it.mime.startsWith("image/") && it.messageId in preCheckIds }
-        if (preImages && model.vision == "NO") {
+        if (preImages && targetModel.vision == "NO") {
             notice(snapshot.sessionKey, "当前模型仅支持文字，不能发送图片；请自行选择其他模型")
             return
         }
-        if (!confirmed && preImages && model.vision == "UNKNOWN") {
+        if (!confirmed && preImages && targetModel.vision == "UNKNOWN") {
             notice(snapshot.sessionKey, "请先确认附件限制后发送")
             return
         }
@@ -716,13 +735,8 @@ class ChatViewModel internal constructor(
             val fullReasoning = StringBuffer()
             try {
                 val (provider, key) = providerCredentials(db, providerId, keyFor)
-                val currentModel = db.models().get(model.id)
-                val currentIssue = selectionIssue(currentModel, snapshot.effort)
-                if (currentIssue.isNotEmpty()) {
-                    updateSession(snapshot.sessionKey) { it.copy(model = currentModel) }
-                    error(currentIssue)
-                }
-                checkNotNull(currentModel)
+                val currentModel = checkedTarget(snapshot, provider)
+                val prompt = compilePrompts(db.prompts().all(), currentModel.displayName)
                 val allMessages = db.chat().messages(id)
                 val allAttachments = db.chat().attachments(id)
                 val target = allMessages.firstOrNull { it.id == messageId && it.role == "user" } ?: error("原问题已不存在")
@@ -732,7 +746,7 @@ class ChatViewModel internal constructor(
                 val ancestorAttachments = branchAttachments(ancestorPath, allAttachments)
                 val now = System.currentTimeMillis()
                 val newUser = MessageEntity(UUID.randomUUID().toString(), id, target.parentId, "user", trimmed, now, true)
-                val newReply = MessageEntity(UUID.randomUUID().toString(), id, newUser.id, "assistant", "", now + 1, true, "streaming")
+                val newReply = MessageEntity(UUID.randomUUID().toString(), id, newUser.id, "assistant", "", now + 1, true, "streaming", actualModelId = currentModel.remoteId)
                 val clonedAttachments = targetAttachments.map { att ->
                     AttachmentEntity(UUID.randomUUID().toString(), newUser.id, id, att.name, att.mime, att.localPath, now)
                 }
@@ -742,7 +756,7 @@ class ChatViewModel internal constructor(
                 val hasImages = requestAttachments.any { it.mime.startsWith("image/") && it.messageId in includedIds }
                 if (hasImages && currentModel.vision == "NO") error("当前模型仅支持文字，不能发送图片")
                 if (hasImages && currentModel.vision == "UNKNOWN" && !confirmed) error("看图能力已变化，请确认后重新发送")
-                val history = requestHistoryForPath(currentModel, requestPath, requestAttachments)
+                val history = requestHistoryForPath(prompt, requestPath, requestAttachments)
                 withContext(Dispatchers.IO) { validateRequest(history, pickedDir) }
                 writes.withLock {
                     require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
@@ -783,22 +797,22 @@ class ChatViewModel internal constructor(
         val id = snapshot.conversationId ?: return
         if (snapshot.recovering || snapshot.importing || snapshot.loading || snapshot.sending || sendJob?.isCompleted == false) return
         val model = snapshot.model
-        val issue = selectionIssue(model, snapshot.effort)
+        val issue = routingIssue(model, snapshot.effort, snapshot.tierId, snapshot.models, snapshot.providerUrl)
         if (issue.isNotEmpty()) {
             notice(snapshot.sessionKey, issue)
             return
         }
-        checkNotNull(model)
+        val targetModel = checkNotNull(snapshot.targetModel)
         val providerId = checkNotNull(snapshot.providerId)
         val targetOnPath = snapshot.messages.firstOrNull { it.id == assistantMessageId && it.role == "assistant" } ?: return
         val userPrefix = snapshot.messages.takeWhile { it.id != targetOnPath.id }
         val preCheckIds = includedHistory(userPrefix).map { it.id }.toSet()
         val preImages = snapshot.attachments.any { it.mime.startsWith("image/") && it.messageId in preCheckIds }
-        if (preImages && model.vision == "NO") {
+        if (preImages && targetModel.vision == "NO") {
             notice(snapshot.sessionKey, "当前模型仅支持文字，不能发送图片；请自行选择其他模型")
             return
         }
-        if (!confirmed && preImages && model.vision == "UNKNOWN") {
+        if (!confirmed && preImages && targetModel.vision == "UNKNOWN") {
             notice(snapshot.sessionKey, "请先确认附件限制后发送")
             return
         }
@@ -812,13 +826,8 @@ class ChatViewModel internal constructor(
             val fullReasoning = StringBuffer()
             try {
                 val (provider, key) = providerCredentials(db, providerId, keyFor)
-                val currentModel = db.models().get(model.id)
-                val currentIssue = selectionIssue(currentModel, snapshot.effort)
-                if (currentIssue.isNotEmpty()) {
-                    updateSession(snapshot.sessionKey) { it.copy(model = currentModel) }
-                    error(currentIssue)
-                }
-                checkNotNull(currentModel)
+                val currentModel = checkedTarget(snapshot, provider)
+                val prompt = compilePrompts(db.prompts().all(), currentModel.displayName)
                 val allMessages = db.chat().messages(id)
                 val allAttachments = db.chat().attachments(id)
                 val target = allMessages.firstOrNull { it.id == assistantMessageId && it.role == "assistant" } ?: error("原回复已不存在")
@@ -830,10 +839,10 @@ class ChatViewModel internal constructor(
                 val hasImages = pathAttachments.any { it.mime.startsWith("image/") && it.messageId in includedIds }
                 if (hasImages && currentModel.vision == "NO") error("当前模型仅支持文字，不能发送图片")
                 if (hasImages && currentModel.vision == "UNKNOWN" && !confirmed) error("看图能力已变化，请确认后重新发送")
-                val history = requestHistoryForPath(currentModel, userPath, pathAttachments)
+                val history = requestHistoryForPath(prompt, userPath, pathAttachments)
                 withContext(Dispatchers.IO) { validateRequest(history, pickedDir) }
                 val now = System.currentTimeMillis()
-                val newReply = MessageEntity(UUID.randomUUID().toString(), id, userMsg.id, "assistant", "", now, true, "streaming")
+                val newReply = MessageEntity(UUID.randomUUID().toString(), id, userMsg.id, "assistant", "", now, true, "streaming", actualModelId = currentModel.remoteId)
                 writes.withLock {
                     require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
                     val newPath = userPath + newReply
@@ -869,12 +878,12 @@ class ChatViewModel internal constructor(
         val snapshot = _state.value
         if (snapshot.recovering || snapshot.importing || snapshot.loading || snapshot.sending || sendJob?.isCompleted == false) return
         val model = snapshot.model
-        val issue = selectionIssue(model, snapshot.effort)
+        val issue = routingIssue(model, snapshot.effort, snapshot.tierId, snapshot.models, snapshot.providerUrl)
         if (issue.isNotEmpty()) {
             notice(snapshot.sessionKey, issue)
             return
         }
-        checkNotNull(model)
+        val targetModel = checkNotNull(snapshot.targetModel)
         val providerId = checkNotNull(snapshot.providerId)
         if (snapshot.draft.isBlank() && snapshot.pending.isEmpty()) return
         val unready = snapshot.pending.firstOrNull { it.doc?.ready == false }
@@ -883,11 +892,11 @@ class ChatViewModel internal constructor(
             return
         }
         val images = snapshot.pending.any { it.attachedImages().isNotEmpty() } || snapshot.attachments.any { it.mime.startsWith("image/") && it.messageId in includedHistory(snapshot.messages).map { m -> m.id } }
-        if (images && model.vision == "NO") {
+        if (images && targetModel.vision == "NO") {
             notice(snapshot.sessionKey, "当前模型仅支持文字，不能发送图片；请移除图片或自行选择其他模型")
             return
         }
-        if (!confirmed && images && model.vision == "UNKNOWN") {
+        if (!confirmed && images && targetModel.vision == "UNKNOWN") {
             notice(snapshot.sessionKey, "请先确认附件限制后发送")
             return
         }
@@ -924,13 +933,8 @@ class ChatViewModel internal constructor(
                     }
                 }
                 val (provider, key) = providerCredentials(db, providerId, keyFor)
-                val currentModel = db.models().get(model.id)
-                val currentIssue = selectionIssue(currentModel, snapshot.effort)
-                if (currentIssue.isNotEmpty()) {
-                    updateSession(snapshot.sessionKey) { it.copy(model = currentModel) }
-                    error(currentIssue)
-                }
-                checkNotNull(currentModel)
+                val currentModel = checkedTarget(snapshot, provider)
+                val prompt = compilePrompts(db.prompts().all(), currentModel.displayName)
                 val now = System.currentTimeMillis()
                 val id = snapshot.conversationId ?: snapshot.sessionKey
                 val userText = snapshot.draft.trim() + currentFiles.joinToString("") {
@@ -949,23 +953,27 @@ class ChatViewModel internal constructor(
                     currentAttachments.any { it.mime.startsWith("image/") && it.messageId in includedHistory(currentPath).map { m -> m.id } }
                 if (actualImages && currentModel.vision == "NO") error("当前模型仅支持文字，不能发送图片")
                 if (actualImages && currentModel.vision == "UNKNOWN" && !confirmed) error("看图能力已变化，请确认后重新发送")
-                val history = requestHistory(currentModel, currentPath, userText, currentFiles, currentAttachments)
+                val history = requestHistory(prompt, currentPath, userText, currentFiles, currentAttachments)
                 withContext(Dispatchers.IO) { validateRequest(history, pickedDir) }
                 val user = MessageEntity(UUID.randomUUID().toString(), id, currentPath.lastOrNull()?.id,
                     "user", userText, now, true)
-                val reply = MessageEntity(UUID.randomUUID().toString(), id, user.id, "assistant", "", now + 1, true, "streaming")
+                val reply = MessageEntity(UUID.randomUUID().toString(), id, user.id, "assistant", "", now + 1, true, "streaming", actualModelId = currentModel.remoteId)
                 writes.withLock {
                     require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
                     val savedAttachments = mutableListOf<AttachmentEntity>()
                     val newPath = currentPath + user + reply
-                    db.withTransaction {
-                        if (db.chat().conversation(id) == null) {
+                    val savedTitle = db.withTransaction {
+                        val existing = db.chat().conversation(id)
+                        val title = (existing?.title ?: snapshot.conversationTitle).ifBlank {
+                            firstSentenceTitle(snapshot.draft).ifBlank { currentFiles.first().name }
+                        }
+                        if (existing == null) {
                             val selection = _state.value.takeIf { it.sessionKey == snapshot.sessionKey } ?: snapshot
                             db.chat().upsertConversation(ConversationEntity(
-                                id, snapshot.conversationTitle.ifBlank { snapshot.draft.trim().take(24).ifBlank { snapshot.pending.first().name.take(24) } }, selection.providerId, selection.model?.id,
-                                now, now, selection.effort, currentLeafId = reply.id,
+                                id, title, selection.providerId, selection.model?.id,
+                                now, now, selection.effort, currentLeafId = reply.id, tierId = selection.tierId,
                             ))
-                        }
+                        } else db.chat().recordTurn(id, title, now)
                         db.chat().upsertMessage(user)
                         db.chat().upsertMessage(reply)
                         syncActiveBranch(db.chat(), id, newPath.map { it.id }, reply.id, now)
@@ -988,12 +996,13 @@ class ChatViewModel internal constructor(
                             }
                             db.chat().deleteDraftAttachment(file.path)
                         }
+                        title
                     }
                     assistant = reply
                     userStored = true
                     val allAfter = allMessages + user + reply
                     updateSession(snapshot.sessionKey) {
-                        it.copy(conversationId = id, conversationTitle = it.conversationTitle.ifBlank { snapshot.draft.trim().take(24).ifBlank { snapshot.pending.first().name.take(24) } },
+                        it.copy(conversationId = id, conversationTitle = savedTitle,
                             messages = newPath,
                             currentLeafId = reply.id,
                             branches = computeBranchInfos(allAfter, newPath),
@@ -1021,6 +1030,18 @@ class ChatViewModel internal constructor(
         }
     }
 
+    private suspend fun checkedTarget(snapshot: ChatState, provider: ProviderEntity): ModelEntity {
+        val profile = db.models().get(checkNotNull(snapshot.model).id)
+        val catalog = db.models().forProvider(provider.id)
+        val issue = routingIssue(profile, snapshot.effort, snapshot.tierId, catalog, provider.baseUrl)
+        val actual = profile?.resolveTarget(snapshot.tierId, catalog)
+        if (issue.isNotEmpty() || actual == null || actual.remoteId != snapshot.targetModel?.remoteId) {
+            updateSession(snapshot.sessionKey) { it.copy(model = profile, models = catalog) }
+            error(issue.ifEmpty { "模型绑定已更改，请确认后重新发送" })
+        }
+        return actual
+    }
+
     private suspend fun streamReply(
         sessionKey: String,
         provider: ProviderEntity,
@@ -1046,6 +1067,7 @@ class ChatViewModel internal constructor(
                     model.remoteId,
                     history,
                     effort.takeIf { it != "default" },
+                    maxOutput = model.maxOutput,
                     onReasoningDelta = { piece ->
                         fullReasoning.append(piece)
                         updateSession(sessionKey) { state ->
@@ -1091,6 +1113,9 @@ class ChatViewModel internal constructor(
                     writes.withLock { saveInput(snapshot.sessionKey, snapshot) }
                 } catch (e: Exception) { failure = "草稿保存失败：${e.message}" }
             }
+            // Persistence is complete. A user action observing sending=false can start immediately.
+            sendJob = null
+            sendSession = null
             updateSession(snapshot.sessionKey) {
                 it.copy(
                     sending = false,
@@ -1125,17 +1150,16 @@ class ChatViewModel internal constructor(
     }
 
     companion object {
-        fun gearsOf(model: ModelEntity?): List<String> {
-            val listed = model?.efforts?.split(",")?.filter { it.isNotBlank() }.orEmpty()
-            if (listed.isNotEmpty()) return listed
-            if (model?.remoteId in listOf("deepseek-flash", "deepseek-v4-pro")) return listOf("none", "low", "high", "max")
-            return listOf("default")
+        private fun routingIssue(model: ModelEntity?, effort: String, tierId: String?, catalog: List<ModelEntity>, baseUrl: String?): String {
+            if (model?.isProfile != true) return selectionIssue(model, effort, baseUrl)
+            val target = model.resolveTarget(tierId, catalog) ?: return "绑定的模型或档位已不可用，请重新选择"
+            return selectionIssue(target, effort, baseUrl)
         }
 
-        internal fun selectionIssue(model: ModelEntity?, effort: String): String = when {
+        internal fun selectionIssue(model: ModelEntity?, effort: String, baseUrl: String? = null): String = when {
             model == null -> "原模型不可用或尚未选择，请选择模型"
             model.removed -> "供应商已不再列出 ${model.displayName}，请重新选择模型"
-            effort !in gearsOf(model) -> "保存的档位 $effort 已不可用，请重新选择档位"
+            effort !in reasoningEfforts(model, baseUrl) -> "保存的思考强度 $effort 已不可用，请重新选择档位"
             else -> ""
         }
 
@@ -1146,11 +1170,11 @@ class ChatViewModel internal constructor(
         }
 
         internal fun requestHistoryForPath(
-            model: ModelEntity,
+            systemPrompt: String,
             path: List<MessageEntity>,
             attachments: List<AttachmentEntity> = emptyList(),
         ): List<ChatTurn> {
-            return listOf(ChatTurn("system", "你是 meme，当前模型是 ${model.displayName}。")) +
+            return listOfNotNull(systemPrompt.takeIf { it.isNotEmpty() }?.let { ChatTurn("system", it) }) +
                 includedHistory(path).map { message ->
                     ChatTurn(
                         message.role,
@@ -1162,8 +1186,8 @@ class ChatViewModel internal constructor(
                 }
         }
 
-        internal fun requestHistory(model: ModelEntity, messages: List<MessageEntity>, text: String, files: List<PendingFile>, attachments: List<AttachmentEntity> = emptyList()): List<ChatTurn> {
-            return requestHistoryForPath(model, messages, attachments) +
+        internal fun requestHistory(systemPrompt: String, messages: List<MessageEntity>, text: String, files: List<PendingFile>, attachments: List<AttachmentEntity> = emptyList()): List<ChatTurn> {
+            return requestHistoryForPath(systemPrompt, messages, attachments) +
                 ChatTurn("user", text, files.flatMap { it.attachedImages() })
         }
 

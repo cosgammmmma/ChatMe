@@ -70,6 +70,26 @@ class Phase2DataTest {
         assertEquals("interrupted", db.chat().messages("c").single().status)
     }
 
+    @Test fun existingModelRetainsItsIdAndCustomSettingsAcrossCatalogRefreshAndEdits() = runBlocking {
+        val listed = ListedModel("remote", "Original", Cap.YES, 8192, null)
+        mergeModels(db, id, listOf(listed), 1)
+        val original = db.models().forProvider(id).single()
+        db.chat().upsertConversation(ConversationEntity("chat", "history", id, original.id, 1, 1))
+        val tier = ModelTier("tier", "快", listed.id)
+        val profile = original.copy(displayName = "My model", tiers = listOf(tier), defaultTierId = tier.id)
+        saveModelProfile(db, profile, editing = true)
+        mergeModels(db, id, listOf(listed.copy(displayName = "Service name")), 2)
+        saveModelProfile(db, profile.copy(displayName = "Renamed"), editing = true)
+        val rows = db.models().forProvider(id)
+        val edited = rows.single { it.isProfile }
+        assertEquals(original.id, db.chat().conversation("chat")!!.modelId)
+        assertEquals(original.id, edited.id)
+        assertEquals("Renamed", edited.displayName)
+        assertEquals(listOf(tier), edited.tiers)
+        assertEquals(rows.single { !it.isProfile }, edited.resolveTarget(tier.id, rows))
+        assertEquals("Service name", edited.resolveTarget(tier.id, rows)!!.displayName)
+    }
+
     @Test fun saveUpdateAndDeleteKeepHistoricalSelections() = runBlocking {
         keys.put(id, "old-key")
         db.chat().upsertConversation(ConversationEntity("c", "history", id, "m", 1, 1))

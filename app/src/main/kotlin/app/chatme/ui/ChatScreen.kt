@@ -8,8 +8,11 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.ChevronLeft
@@ -30,16 +32,19 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,7 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.chatme.data.MessageEntity
@@ -76,6 +81,8 @@ fun ChatScreen(
     onRegenerate: (String, Boolean) -> Unit = { _, _ -> },
     onSwitchBranch: (String) -> Unit = {},
     onDeleteMessage: (String) -> Unit = {},
+    onPickTier: (String) -> Unit,
+    onPickEffort: (String) -> Unit,
 ) {
     val context = LocalContext.current
     var imageSession by remember { mutableStateOf(state.sessionKey) }
@@ -92,49 +99,30 @@ fun ChatScreen(
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         onAttach(fileSession, context.applicationContext, uris, false)
     }
+    val colors = MaterialTheme.colorScheme
+    val terminal = LocalTerminal.current
+    val attachmentsByMessage = remember(state.attachments) { state.attachments.groupBy { it.messageId } }
     val canMutateHistory = !state.sending && !state.loading && !state.recovering && !state.importing
     Column(modifier.fillMaxSize().imePadding()) {
         val model = state.model
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-            if (state.providerName.isNotBlank()) {
-                Text(state.providerName, color = Color.Gray, fontSize = 12.sp)
-            }
-            Row {
-                TextButton(onClick = onPickModel, enabled = !state.loading) {
-                    Text(model?.displayName ?: "选择模型")
-                }
-                if (model != null) {
-                    AssistChip(
-                        onClick = {},
-                        label = { Text(visionLabel(model.vision)) },
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
-                }
-            }
-        }
         if (state.notice.isNotBlank()) {
             Text(state.notice, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
         if (state.importing) Text("正在读取附件…", Modifier.padding(horizontal = 16.dp))
-        LazyColumn(
-            Modifier
-                .weight(1f)
-                .padding(horizontal = 16.dp),
-        ) {
-            items(state.messages, key = { it.id }) { message ->
-                val branch = state.branches[message.id]
-                Column(Modifier.padding(vertical = 8.dp).fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = if (message.role == "user") "我" else "meme",
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+        Box(Modifier.fillMaxWidth().weight(1f).then(if (terminal)
+            Modifier.terminalGrid(colors.outline.copy(alpha = .24f)) else Modifier)) {
+            if (terminal && state.messages.isEmpty() && !state.loading) {
+                TerminalWelcome(state.providers.isNotEmpty(), model != null, Modifier.align(Alignment.Center))
+            } else LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(state.messages, key = { it.id }) { message ->
+                    val branch = state.branches[message.id]
+                    MessageBubble(message, attachmentsByMessage[message.id].orEmpty(), onPreview = { file ->
+                        previewHistory = PendingFile(file.name, file.mime, file.localPath)
+                    }, onCopyCode = { code ->
+                        copyToClipboard(context, "code", code)
+                        Toast.makeText(context, "已复制代码", Toast.LENGTH_SHORT).show()
+                    }, branchControls = {
                         if (branch != null) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
@@ -158,109 +146,64 @@ fun ChatScreen(
                                 }
                             }
                         }
-                    }
-                    if (message.role == "assistant" && message.reasoning.isNotBlank()) {
-                        ReasoningCard(
-                            reasoning = message.reasoning,
-                            streaming = message.status == "streaming",
-                        )
-                    }
-                    if (message.role == "assistant") {
-                        if (message.text.isNotEmpty()) {
-                            MessageMarkdown(
-                                text = message.text,
-                                onCopyCode = { code ->
-                                    copyToClipboard(context, "code", code)
-                                    Toast.makeText(context, "已复制代码", Toast.LENGTH_SHORT).show()
-                                },
-                            )
-                        } else if (message.status == "streaming" && message.reasoning.isBlank()) {
-                            Text("正在生成…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    } else if (message.text.isNotEmpty()) {
-                        SelectionContainer {
-                            Text(message.text, Modifier.fillMaxWidth())
-                        }
-                    }
-                    val statusHint = when (message.status) {
-                        "failed" -> "[失败，此轮不会进入后续请求]"
-                        "stopped" -> "[已停止]"
-                        "interrupted" -> "[已中断，此轮不会进入后续请求]"
-                        else -> ""
-                    }
-                    if (statusHint.isNotEmpty()) {
-                        Text(
-                            statusHint,
-                            fontSize = 12.sp,
-                            color = if (message.status == "failed" || message.status == "interrupted") Color(0xFFB3261E) else Color.Gray,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                    state.attachments.filter { it.messageId == message.id }.forEach { attachment ->
-                        TextButton(onClick = { previewHistory = PendingFile(attachment.name, attachment.mime, attachment.localPath) }) {
-                            Text("查看附件：${attachment.name}")
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (message.text.isNotEmpty()) {
-                            TextButton(
-                                onClick = {
-                                    copyToClipboard(context, if (message.role == "user") "message" else "reply", message.text)
-                                    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                                },
-                            ) {
-                                Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("复制", fontSize = 12.sp)
+                    }, actions = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (message.text.isNotEmpty()) {
+                                TextButton(
+                                    onClick = {
+                                        copyToClipboard(context, if (message.role == "user") "message" else "reply", message.text)
+                                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                                    },
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("复制", fontSize = 12.sp)
+                                }
                             }
-                        }
-                        if (message.role == "user") {
+                            if (message.role == "user") {
+                                TextButton(
+                                    enabled = canMutateHistory,
+                                    onClick = {
+                                        editingMessage = message
+                                        editText = message.text
+                                    },
+                                ) {
+                                    Icon(Icons.Default.Edit, null, Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("编辑", fontSize = 12.sp)
+                                }
+                            } else {
+                                val retryLabel = if (message.status == "failed" || message.status == "interrupted") "重试" else "重新生成"
+                                TextButton(
+                                    enabled = canMutateHistory,
+                                    onClick = {
+                                        val userPrefix = state.messages.takeWhile { it.id != message.id }
+                                        val ids = ChatViewModel.includedHistory(userPrefix).map { it.id }.toSet()
+                                        val needsConfirm = state.targetModel?.vision == "UNKNOWN" &&
+                                            state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") }
+                                        if (needsConfirm) {
+                                            pendingVisionAction = PendingVisionAction.Regenerate(message.id)
+                                        } else {
+                                            onRegenerate(message.id, false)
+                                        }
+                                    },
+                                ) {
+                                    Icon(Icons.Default.Refresh, null, Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(retryLabel, fontSize = 12.sp)
+                                }
+                            }
                             TextButton(
                                 enabled = canMutateHistory,
-                                onClick = {
-                                    editingMessage = message
-                                    editText = message.text
-                                },
+                                onClick = { deletingMessage = message },
                             ) {
-                                Icon(Icons.Default.Edit, null, Modifier.size(14.dp))
+                                Icon(Icons.Default.DeleteOutline, null, Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("编辑", fontSize = 12.sp)
-                            }
-                        } else {
-                            val retryLabel = if (message.status == "failed" || message.status == "interrupted") "重试" else "重新生成"
-                            TextButton(
-                                enabled = canMutateHistory,
-                                onClick = {
-                                    val userPrefix = state.messages.takeWhile { it.id != message.id }
-                                    val ids = ChatViewModel.includedHistory(userPrefix).map { it.id }.toSet()
-                                    val needsConfirm = state.model?.vision == "UNKNOWN" &&
-                                        state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") }
-                                    if (needsConfirm) {
-                                        pendingVisionAction = PendingVisionAction.Regenerate(message.id)
-                                    } else {
-                                        onRegenerate(message.id, false)
-                                    }
-                                },
-                            ) {
-                                Icon(Icons.Default.Refresh, null, Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(retryLabel, fontSize = 12.sp)
+                                Text("删除", fontSize = 12.sp)
                             }
                         }
-                        TextButton(
-                            enabled = canMutateHistory,
-                            onClick = { deletingMessage = message },
-                        ) {
-                            Icon(Icons.Default.DeleteOutline, null, Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("删除", fontSize = 12.sp)
-                        }
-                    }
+                    })
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
         }
         if (state.pending.isNotEmpty()) {
@@ -284,40 +227,72 @@ fun ChatScreen(
                 TextButton(enabled = !state.sending, onClick = { onRemoveAttachment(file.path) }) { Text("移除：${file.name}") }
             }
         }
-        Row(Modifier.padding(horizontal = 4.dp)) {
-            IconButton(enabled = !state.loading && !state.recovering && !state.importing, onClick = {
-                imageSession = state.sessionKey
-                images.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }) {
-                Icon(Icons.Default.Image, "加载图片")
+        Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(enabled = !state.loading && !state.recovering && !state.importing, onClick = {
+                    imageSession = state.sessionKey
+                    images.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }) {
+                    Icon(Icons.Default.Image, "加载图片")
+                }
+                IconButton(enabled = !state.loading && !state.recovering && !state.importing, onClick = {
+                    fileSession = state.sessionKey
+                    files.launch(arrayOf("*/*"))
+                }) { Icon(Icons.Default.AttachFile, "加载文件") }
+                val enabled = !state.loading && !state.sending
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
+                    if (model != null && model.tiers.isNotEmpty()) {
+                        SystemRouteButton(model, state.tierId, enabled, Modifier.weight(0.42f, fill = false), onPickTier)
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    TextButton(onClick = onPickModel, enabled = enabled, modifier = Modifier.weight(0.58f, fill = false),
+                        contentPadding = PaddingValues(horizontal = 6.dp)) {
+                        if (model != null) ModelAvatar(model.avatar, state.providerName, 22.dp)
+                        Text(model?.displayName ?: "选择模型",
+                            Modifier.weight(1f, fill = false).padding(start = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
+                    }
+                }
             }
-            IconButton(enabled = !state.loading && !state.recovering && !state.importing, onClick = {
-                fileSession = state.sessionKey
-                files.launch(arrayOf("*/*"))
-            }) { Icon(Icons.Default.AttachFile, "加载文件") }
-        }
-        Row(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-            OutlinedTextField(
-                value = state.draft,
-                onValueChange = onDraft,
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("给 meme 发消息") },
-                maxLines = 6,
-                enabled = !state.loading && !state.recovering,
-            )
-            if (state.sending) {
-                Button(onClick = onStop, Modifier.padding(start = 8.dp)) { Text("停止") }
-            } else {
-                Button(
-                    onClick = {
-                        val ids = ChatViewModel.includedHistory(state.messages).map { it.id }.toSet()
-                        val needsConfirmation = state.model?.vision == "UNKNOWN" &&
-                            (state.pending.any { it.attachedImages().isNotEmpty() } || state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") })
-                        if (needsConfirmation) pendingVisionAction = PendingVisionAction.Send else onSend()
-                    },
-                    Modifier.padding(start = 8.dp),
-                    enabled = (state.draft.isNotBlank() || state.pending.isNotEmpty()) && !state.loading && !state.recovering && !state.importing,
-                ) { Text("发送") }
+            Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = colors.surface,
+                border = BorderStroke(1.dp, colors.outlineVariant)) {
+                Column {
+                    TextField(
+                        value = state.draft,
+                        onValueChange = onDraft,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                            disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent),
+                        placeholder = { Text("输入消息") },
+                        leadingIcon = if (terminal) {
+                            { Text("›", color = colors.primary, style = MaterialTheme.typography.titleLarge) }
+                        } else null,
+                        maxLines = 6,
+                        enabled = !state.loading && !state.recovering,
+                    )
+                    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 10.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        if (model != null) ReasoningEffortButton(state, Modifier.weight(1f, fill = false), onPickEffort)
+                        else Spacer(Modifier.weight(1f))
+                        if (state.sending) {
+                            Button(onClick = onStop, Modifier.padding(start = 8.dp),
+                                shape = if (terminal) MaterialTheme.shapes.medium else ButtonDefaults.shape) { Text("停止") }
+                        } else {
+                            Button(
+                                onClick = {
+                                    val ids = ChatViewModel.includedHistory(state.messages).map { it.id }.toSet()
+                                    val needsConfirmation = state.targetModel?.vision == "UNKNOWN" &&
+                                        (state.pending.any { it.attachedImages().isNotEmpty() } || state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") })
+                                    if (needsConfirmation) pendingVisionAction = PendingVisionAction.Send else onSend()
+                                },
+                                Modifier.padding(start = 8.dp),
+                                shape = if (terminal) MaterialTheme.shapes.medium else ButtonDefaults.shape,
+                                enabled = (state.draft.isNotBlank() || state.pending.isNotEmpty()) && !state.loading && !state.recovering && !state.importing,
+                            ) { Text("发送") }
+                        }
+                    }
+                }
             }
         }
     }
@@ -369,7 +344,7 @@ fun ChatScreen(
                         editingMessage = null
                         val ancestorPrefix = state.messages.takeWhile { it.id != message.id }
                         val ids = ChatViewModel.includedHistory(ancestorPrefix).map { it.id }.toSet() + message.id
-                        val needsConfirm = state.model?.vision == "UNKNOWN" &&
+                        val needsConfirm = state.targetModel?.vision == "UNKNOWN" &&
                             state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") }
                         if (needsConfirm) {
                             pendingVisionAction = PendingVisionAction.Edit(message.id, submitted)
@@ -425,12 +400,6 @@ private fun pendingLabel(file: PendingFile): String {
         }
     }
     return "${file.name} · ${file.bytes} 字节" + (file.text?.let { " · UTF-8 ${it.length} 字符" } ?: if (file.bytes == 0L) " · 不可读，请重选" else " · 图片已读取")
-}
-
-private fun visionLabel(vision: String) = when (vision) {
-    "YES" -> "可看图"
-    "NO" -> "仅文字"
-    else -> "看图未确认"
 }
 
 internal fun copyToClipboard(context: Context, label: String, text: String) {

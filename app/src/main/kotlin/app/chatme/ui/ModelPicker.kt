@@ -1,122 +1,78 @@
 package app.chatme.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
-import app.chatme.ChatMeApp
-import app.chatme.data.ModelEntity
+import app.chatme.data.ModelDao
 import app.chatme.data.ProviderEntity
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ModelPicker(app: ChatMeApp, onClose: () -> Unit, onPick: (String, String) -> Unit) {
-    val providers by app.db.providers().observe().collectAsState(emptyList())
-    val models by app.db.models().observeAll().collectAsState(emptyList())
-    var query by remember { mutableStateOf("") }
-    var openId by remember { mutableStateOf<String?>(null) }
-    val needle = query.trim()
-    val shown = if (needle.isEmpty()) providers else providers.filter { provider ->
-        models.any { it.providerId == provider.id && !it.removed && it.displayName.contains(needle, true) }
-    }
-    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
-        androidx.compose.foundation.layout.Box(
-            Modifier
-                .fillMaxSize()
-                .zIndex(1f)
-                .background(Color.Black.copy(alpha = 0.32f))
-                .clickable { onClose() },
-        )
-        Surface(
-            Modifier
-                .align(Alignment.CenterStart)
-                .zIndex(2f)
-                .width(320.dp)
-                .fillMaxHeight(),
-            shadowElevation = 8.dp,
-        ) {
-            Column(Modifier.fillMaxSize().padding(12.dp)) {
-                OutlinedTextField(
-                    query,
-                    { query = it },
-                    Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = { Text("搜索模型") },
-                    shape = RoundedCornerShape(12.dp),
-                )
-                if (providers.isEmpty()) {
-                    Text("还没有服务。先点右上角添加。", Modifier.padding(top = 16.dp))
-                }
-                LazyColumn(Modifier.padding(top = 8.dp)) {
-                    items(shown, key = { it.id }) { provider ->
-                        ProviderFold(
-                            provider,
-                            models.filter { it.providerId == provider.id && !it.removed && (needle.isEmpty() || it.displayName.contains(needle, true)) },
-                            expanded = openId == provider.id || needle.isNotEmpty(),
-                            onToggle = { openId = if (openId == provider.id) null else provider.id },
-                            onPick = { modelId ->
-                                onPick(provider.id, modelId)
-                                onClose()
-                            },
-                        )
+internal fun ModelPicker(dao: ModelDao, providers: List<ProviderEntity>, currentId: String?,
+    onClose: () -> Unit, onPick: (String, String) -> Unit, onAddModel: () -> Unit, onManageModels: () -> Unit) {
+    val profiles by remember(dao) { dao.observeConfigured() }.collectAsState(initial = null)
+    var query by rememberSaveable { mutableStateOf("") }
+    val names = remember(providers) { providers.associate { it.id to it.name } }
+    val colors = MaterialTheme.colorScheme
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surface) {
+        DialogSystemBars()
+        Column(Modifier.fillMaxWidth().imePadding().padding(start = 20.dp, end = 20.dp, bottom = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("选择模型", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = onManageModels) { Text("管理模型") }
+            }
+            val saved = profiles
+            if (saved == null) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                return@Column
+            }
+            if (saved.isEmpty()) {
+                Text("还没有已配置的模型", Modifier.padding(vertical = 16.dp), color = colors.onSurfaceVariant)
+                FilledTonalButton(onClick = onAddModel) { Text("添加模型") }
+                return@Column
+            }
+            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                singleLine = true, placeholder = { Text("搜索已配置模型") },
+                leadingIcon = { Icon(Icons.Outlined.Search, null) }, shape = MaterialTheme.shapes.medium)
+            val needle = query.trim()
+            val matches = saved.filter { it.displayName.contains(needle, true) || names[it.providerId].orEmpty().contains(needle, true) }
+            if (matches.isEmpty()) Text("没有匹配的配置", Modifier.padding(vertical = 12.dp), color = colors.onSurfaceVariant)
+            LazyColumn(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(matches, key = { it.id }) { model ->
+                    val selected = model.id == currentId
+                    val provider = names[model.providerId].orEmpty()
+                    Surface(shape = MaterialTheme.shapes.medium,
+                        color = if (selected) colors.primaryContainer else colors.surfaceContainerLow,
+                        border = if (selected) BorderStroke(1.dp, colors.primary) else null) {
+                        Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton) {
+                            if (!selected) onPick(model.providerId, model.id)
+                            onClose()
+                        }.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ModelAvatar(model.avatar, provider, 36.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(model.displayName, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(provider, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            }
+                            if (selected) Icon(Icons.Outlined.CheckCircle, null, tint = colors.onPrimaryContainer)
+                        }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProviderFold(
-    provider: ProviderEntity,
-    models: List<ModelEntity>,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    onPick: (String) -> Unit,
-) {
-    Column {
-        Row(
-            Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(provider.name, Modifier.weight(1f))
-            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
-        }
-        if (expanded) {
-            if (models.isEmpty()) Text("没有匹配的模型", Modifier.padding(start = 12.dp, bottom = 8.dp))
-            models.forEach { model ->
-                Text(
-                    model.displayName,
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { onPick(model.id) }
-                        .padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
-                )
             }
         }
     }
