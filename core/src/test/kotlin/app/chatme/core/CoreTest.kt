@@ -26,6 +26,23 @@ class CoreTest {
     }
 
     @Test
+    fun modelListRejectsMalformedEntriesAndKeepsEmptyEffortsDistinct() {
+        assertEquals(null, parseModelList("""{"data":[{"id":"a"}]}""").single().efforts)
+        assertEquals(emptyList(), parseModelList("""{"data":[{"id":"a","reasoning_efforts":[]}]}""").single().efforts)
+        assertEquals(emptyList(), parseModelList("""{"data":[]}"""))
+        for (input in listOf(
+            """{"data":[{}]}""", """{"data":[null]}""", """{"data":[{"id":"a"},{"id":"a"}]}""",
+            """{"data":[{"id":"a","reasoning_efforts":[2]}]}""", """{"data":[{"id":"a","context_window":-2}]}""",
+        )) assertFailsWith<RuntimeException> { parseModelList(input) }
+    }
+
+    @Test
+    fun deeplyNestedJsonIsRejectedBeforeStackOverflow() {
+        assertFailsWith<IllegalArgumentException> { Json.parse("[".repeat(70) + "0" + "]".repeat(70)) }
+        assertFailsWith<IllegalArgumentException> { Json.parse("\"raw\nnewline\"") }
+    }
+
+    @Test
     fun zipFlattensPathAndDocxContainsChinese() {
         val zip = zipOf(listOf(ZipItem("../a.txt", "hi".toByteArray()), ZipItem("a.txt", "b".toByteArray())))
         val names = ZipInputStream(zip.inputStream()).use { input ->

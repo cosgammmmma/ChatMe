@@ -21,6 +21,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +32,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Context
+import android.net.Uri
 
 @Composable
 fun ChatScreen(
@@ -40,29 +43,20 @@ fun ChatScreen(
     onDraft: (String) -> Unit,
     onStop: () -> Unit,
     onPickModel: () -> Unit,
-    onAttach: (String, PendingFile) -> Unit,
-    onAttachError: (String, String) -> Unit,
+    onAttach: (String, Context, List<Uri>, Boolean) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onConfirmedSend: () -> Unit,
 ) {
     val context = LocalContext.current
     var imageSession by remember { mutableStateOf(state.sessionKey) }
     var fileSession by remember { mutableStateOf(state.sessionKey) }
-    val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
-        uris.forEach { uri ->
-            try {
-                onAttach(imageSession, copyPicked(context, uri, image = true))
-            } catch (e: Exception) {
-                onAttachError(imageSession, e.message ?: "图片没读到")
-            }
-        }
+    var confirming by remember(state.sessionKey) { mutableStateOf(false) }
+    var preview by remember(state.sessionKey) { mutableStateOf<PendingFile?>(null) }
+    val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_FILES)) { uris ->
+        onAttach(imageSession, context.applicationContext, uris, true)
     }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        uris.forEach { uri ->
-            try {
-                onAttach(fileSession, copyPicked(context, uri, image = false))
-            } catch (e: Exception) {
-                onAttachError(fileSession, e.message ?: "文件没读到")
-            }
-        }
+        onAttach(fileSession, context.applicationContext, uris, false)
     }
     Column(modifier.fillMaxSize().imePadding()) {
         val model = state.model
@@ -86,6 +80,7 @@ fun ChatScreen(
         if (state.notice.isNotBlank()) {
             Text(state.notice, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
+        if (state.importing) Text("正在读取附件…", Modifier.padding(horizontal = 16.dp))
         LazyColumn(
             Modifier
                 .weight(1f)
@@ -93,22 +88,39 @@ fun ChatScreen(
         ) {
             items(state.messages, key = { it.id }) { message ->
                 Text(
-                    "${if (message.role == "user") "我" else "meme"}：${message.text}",
+                    "${if (message.role == "user") "我" else "meme"}：${message.text}" +
+                        when (message.status) {
+                            "failed" -> "\n[失败，此轮不会进入后续请求]"
+                            "stopped" -> "\n[已停止]"
+                            "interrupted" -> "\n[已中断，此轮不会进入后续请求]"
+                            else -> ""
+                        },
                     Modifier.padding(vertical = 8.dp).fillMaxWidth(),
                 )
+                state.attachments.filter { it.messageId == message.id }.forEach { attachment ->
+                    TextButton(onClick = { preview = PendingFile(attachment.name, attachment.mime, attachment.localPath) }) {
+                        Text("查看附件：${attachment.name}")
+                    }
+                }
             }
         }
         if (state.pending.isNotEmpty()) {
-            Text(state.pending.joinToString("、") { it.name }, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            Text("图片 ≤5 MiB，UTF-8 文本/代码 ≤128 KiB；最多 4 个/12 MiB（请求含历史图片）。", Modifier.padding(horizontal = 16.dp))
+            state.pending.forEach { file ->
+                TextButton(onClick = { preview = file }) {
+                    Text("${file.name} · ${file.bytes} 字节" + (file.text?.let { " · UTF-8 ${it.length} 字符" } ?: if (file.bytes == 0L) " · 不可读，请重选" else " · 图片已读取"))
+                }
+                TextButton(enabled = !state.sending, onClick = { onRemoveAttachment(file.path) }) { Text("移除：${file.name}") }
+            }
         }
         Row(Modifier.padding(horizontal = 4.dp)) {
-            IconButton(enabled = !state.loading, onClick = {
+            IconButton(enabled = !state.loading && !state.recovering && !state.importing, onClick = {
                 imageSession = state.sessionKey
                 images.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }) {
                 Icon(Icons.Default.Image, "加载图片")
             }
-            IconButton(enabled = !state.loading, onClick = {
+            IconButton(enabled = !state.loading && !state.recovering && !state.importing, onClick = {
                 fileSession = state.sessionKey
                 files.launch(arrayOf("*/*"))
             }) { Icon(Icons.Default.AttachFile, "加载文件") }
@@ -120,18 +132,31 @@ fun ChatScreen(
                 modifier = Modifier.weight(1f),
                 placeholder = { Text("给 meme 发消息") },
                 maxLines = 6,
+                enabled = !state.loading && !state.recovering,
             )
             if (state.sending) {
                 Button(onClick = onStop, Modifier.padding(start = 8.dp)) { Text("停止") }
             } else {
                 Button(
-                    onClick = onSend,
+                    onClick = {
+                        val ids = ChatViewModel.includedHistory(state.messages).map { it.id }.toSet()
+                        val needsConfirmation = state.model?.vision == "UNKNOWN" &&
+                            (state.pending.any { it.mime.startsWith("image/") } || state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") })
+                        if (needsConfirmation) confirming = true else onSend()
+                    },
                     Modifier.padding(start = 8.dp),
-                    enabled = state.draft.isNotBlank() && !state.loading,
+                    enabled = (state.draft.isNotBlank() || state.pending.isNotEmpty()) && !state.loading && !state.recovering && !state.importing,
                 ) { Text("发送") }
             }
         }
     }
+    if (confirming) AlertDialog(
+        onDismissRequest = { confirming = false }, title = { Text("确认附件限制") },
+        text = { Text("本次请求包含当前或历史图片，但模型看图能力未确认，可能拒绝图片；不会自动切换模型。确认后继续发送？") },
+        confirmButton = { TextButton(onClick = { confirming = false; onConfirmedSend() }) { Text("确认发送") } },
+        dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
+    )
+    preview?.let { AttachmentPreview(it) { preview = null } }
 }
 
 private fun visionLabel(vision: String) = when (vision) {

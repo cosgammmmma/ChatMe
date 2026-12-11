@@ -66,12 +66,13 @@ fun Root(app: ChatMeApp) {
             ChatScreen(
                 state,
                 Modifier.padding(padding),
-                vm::send,
+                { vm.send() },
                 vm::editDraft,
                 vm::stop,
                 { picking = true },
-                vm::attach,
-                vm::notice,
+                vm::importFiles,
+                vm::removeAttachment,
+                { vm.send(confirmed = true) },
             )
         }
         if (settings || drawerOffset < 360.dp) {

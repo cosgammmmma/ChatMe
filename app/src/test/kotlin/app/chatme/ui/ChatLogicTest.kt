@@ -2,6 +2,7 @@ package app.chatme.ui
 
 import app.chatme.data.MessageEntity
 import app.chatme.data.ModelEntity
+import app.chatme.data.AttachmentEntity
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -15,7 +16,7 @@ class ChatLogicTest {
         val turns = ChatViewModel.requestHistory(model, old, "current", listOf(PendingFile("x.png", "image/png", "/x.png")))
         assertEquals(listOf("system", "user", "user"), turns.map { it.role })
         assertEquals(1, turns.count { it.text == "current" })
-        assertEquals(listOf("/x.png"), turns.last().images)
+        assertEquals(listOf(app.chatme.net.ChatImage("/x.png", "image/png")), turns.last().images)
     }
 
     @Test
@@ -24,5 +25,28 @@ class ChatLogicTest {
         assertTrue(ChatViewModel.selectionIssue(model, "max").contains("重新选择档位"))
         assertTrue(ChatViewModel.selectionIssue(model.copy(removed = true), "high").contains("已不再列出"))
         assertTrue(ChatViewModel.selectionIssue(null, "high").isNotEmpty())
+    }
+
+    @Test
+    fun failedAndInterruptedTurnsNeverPolluteRetryHistory() {
+        val user = MessageEntity("u", "c", null, "user", "question", 1, true)
+        val reply = MessageEntity("r", "c", "u", "assistant", "partial", 2, true, "failed")
+        for (status in listOf("failed", "streaming", "interrupted")) {
+            val turns = ChatViewModel.requestHistory(model, listOf(user, reply.copy(status = status)), "question", emptyList())
+            assertEquals(listOf("system", "user"), turns.map { it.role })
+            assertEquals(1, turns.count { it.text == "question" })
+        }
+        assertEquals(4, ChatViewModel.requestHistory(model, listOf(user, reply.copy(status = "stopped")), "next", emptyList()).size)
+    }
+
+    @Test fun historyImagesStayWithTheirMessageAndFailedImagesAreExcluded() {
+        val u = MessageEntity("u", "c", null, "user", "image", 1, true)
+        val r = MessageEntity("r", "c", "u", "assistant", "reply", 2, true)
+        val attachment = AttachmentEntity("a", "u", "c", "x.webp", "image/webp", "/old", 1)
+        val turns = ChatViewModel.requestHistory(model, listOf(u, r), "next", emptyList(), listOf(attachment))
+        assertEquals("/old", turns[1].images.single().path)
+        assertTrue(turns.last().images.isEmpty())
+        val retry = ChatViewModel.requestHistory(model, listOf(u, r.copy(status = "failed")), "retry", emptyList(), listOf(attachment))
+        assertTrue(retry.flatMap { it.images }.isEmpty())
     }
 }

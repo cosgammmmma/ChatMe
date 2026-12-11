@@ -31,13 +31,15 @@ class MigrationTest {
                 db.execSQL("INSERT INTO messages VALUES ('msg','c',NULL,'user','保留正文',1,1)")
                 db.execSQL("INSERT INTO attachments VALUES ('a','msg','c','附件.txt','text/plain','/test',1)")
             }
-            helper.runMigrationsAndValidate(name, 3, true, AppDb.MIGRATION_2_3).close()
+            helper.runMigrationsAndValidate(name, 5, true, AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
-                .addMigrations(AppDb.MIGRATION_2_3).build()
+                .addMigrations(AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5).build()
             try {
                 assertEquals("default", db.chat().conversation("c")!!.effort)
                 assertEquals("m", db.chat().conversation("c")!!.modelId)
                 assertEquals("保留正文", db.chat().messages("c").single().text)
+                assertEquals("complete", db.chat().messages("c").single().status)
+                assertEquals(0L, db.providers().get("migration-provider")!!.revision)
                 assertEquals("附件.txt", db.chat().attachments("c").single().name)
                 assertEquals("供应商", db.providers().get("migration-provider")!!.name)
                 assertEquals("test-migration-key", Keys(context).get("migration-provider"))
@@ -48,5 +50,43 @@ class MigrationTest {
             keys.delete("migration-provider")
             context.deleteDatabase(name)
         }
+    }
+
+    @Test
+    fun v3MigrationPreservesTextAndMarksEmptyAssistantInterrupted() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "migration-phase-two"
+        context.deleteDatabase(name)
+        try {
+            helper.createDatabase(name, 3).use { db ->
+                db.execSQL("INSERT INTO providers VALUES ('p','供应商','https://example.com/v1','openai',1,1)")
+                db.execSQL("INSERT INTO conversations VALUES ('c','保留对话','p',NULL,1,1,'high')")
+                db.execSQL("INSERT INTO messages VALUES ('u','c',NULL,'user','提问',1,1)")
+                db.execSQL("INSERT INTO messages VALUES ('r','c','u','assistant','',2,1)")
+            }
+            helper.runMigrationsAndValidate(name, 4, true, AppDb.MIGRATION_3_4).use { db ->
+                db.query("SELECT status FROM messages WHERE id='r'").use { assertTrue(it.moveToFirst()); assertEquals("interrupted", it.getString(0)) }
+                db.query("SELECT effort FROM conversations WHERE id='c'").use { assertTrue(it.moveToFirst()); assertEquals("high", it.getString(0)) }
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
+    @Test
+    fun v4MigrationKeepsAttachmentsAndCheckpointAndStartsWithEmptyDraft() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "migration-phase-two-b"
+        context.deleteDatabase(name)
+        try {
+            helper.createDatabase(name, 4).use { db ->
+                db.execSQL("INSERT INTO conversations VALUES ('c','旧对话',NULL,NULL,1,1,'default')")
+                db.execSQL("INSERT INTO messages VALUES ('r','c',NULL,'assistant','已落盘片段',1,1,'streaming')")
+                db.execSQL("INSERT INTO attachments VALUES ('a',NULL,'c','a.txt','text/plain','/private',1)")
+            }
+            helper.runMigrationsAndValidate(name, 5, true, AppDb.MIGRATION_4_5).use { db ->
+                db.query("SELECT draftText FROM conversations WHERE id='c'").use { assertTrue(it.moveToFirst()); assertEquals("", it.getString(0)) }
+                db.query("SELECT text FROM messages WHERE id='r'").use { assertTrue(it.moveToFirst()); assertEquals("已落盘片段", it.getString(0)) }
+                db.query("SELECT localPath FROM attachments WHERE id='a'").use { assertTrue(it.moveToFirst()); assertEquals("/private", it.getString(0)) }
+            }
+        } finally { context.deleteDatabase(name) }
     }
 }

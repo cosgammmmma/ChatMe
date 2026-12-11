@@ -14,6 +14,7 @@ data class ProviderEntity(
     val kind: String,
     val createdAt: Long,
     val updatedAt: Long,
+    @ColumnInfo(defaultValue = "0") val revision: Long = 0,
 )
 
 @Entity(
@@ -45,6 +46,7 @@ data class ConversationEntity(
     val createdAt: Long,
     val updatedAt: Long,
     @ColumnInfo(defaultValue = "'default'") val effort: String = "default",
+    @ColumnInfo(defaultValue = "''") val draftText: String = "",
 )
 
 @Entity(
@@ -59,6 +61,7 @@ data class MessageEntity(
     val text: String,
     val createdAt: Long,
     val active: Boolean,
+    @ColumnInfo(defaultValue = "'complete'") val status: String = "complete",
 )
 
 @Entity(tableName = "attachments")

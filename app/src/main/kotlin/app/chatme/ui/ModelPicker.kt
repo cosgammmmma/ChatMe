@@ -20,7 +20,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,12 +37,9 @@ import app.chatme.data.ProviderEntity
 @Composable
 fun ModelPicker(app: ChatMeApp, onClose: () -> Unit, onPick: (String, String) -> Unit) {
     val providers by app.db.providers().observe().collectAsState(emptyList())
-    var models by remember { mutableStateOf<List<ModelEntity>>(emptyList()) }
+    val models by app.db.models().observeAll().collectAsState(emptyList())
     var query by remember { mutableStateOf("") }
     var openId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(providers.map { it.id }) {
-        models = providers.flatMap { app.db.models().forProvider(it.id) }
-    }
     val needle = query.trim()
     val shown = if (needle.isEmpty()) providers else providers.filter { provider ->
         models.any { it.providerId == provider.id && !it.removed && it.displayName.contains(needle, true) }

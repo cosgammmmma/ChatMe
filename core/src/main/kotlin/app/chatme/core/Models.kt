@@ -11,7 +11,7 @@ data class ListedModel(
     val vision: Cap,
     val contextWindow: Int?,
     val maxOutput: Int?,
-    val efforts: List<String> = emptyList(),
+    val efforts: List<String>? = null,
 )
 
 /**
@@ -22,11 +22,13 @@ data class ListedModel(
 fun parseModelList(json: String): List<ListedModel> {
     val root = Json.parse(json) as? Json.Obj ?: error("模型列表不是 JSON 对象")
     val data = root.map["data"] as? Json.Arr ?: error("模型列表缺少 data")
-    return data.items.mapNotNull { item ->
-        val obj = item as? Json.Obj ?: return@mapNotNull null
-        val id = (obj.map["id"] as? Json.Str)?.value?.trim().orEmpty()
-        if (id.isEmpty()) return@mapNotNull null
-        val name = (obj.map["name"] as? Json.Str)?.value?.trim().orEmpty().ifEmpty { id }
+    val ids = HashSet<String>()
+    return data.items.map { item ->
+        val obj = item as? Json.Obj ?: error("模型条目不是对象")
+        val id = (obj.map["id"] as? Json.Str)?.value?.trim() ?: error("模型缺少 id")
+        require(id.isNotEmpty() && ids.add(id)) { "模型 id 为空或重复" }
+        val name = obj.map["name"]?.let { (it as? Json.Str)?.value ?: error("模型名称不是文字") }
+            ?.trim()?.ifEmpty { id } ?: id
         val inputs = stringList(obj.map["input_modalities"])
         val vision = when {
             inputs == null -> Cap.UNKNOWN
@@ -37,16 +39,28 @@ fun parseModelList(json: String): List<ListedModel> {
             id = id,
             displayName = name,
             vision = vision,
-            contextWindow = (obj.map["context_window"] as? Json.Num)?.value?.toInt(),
-            maxOutput = (obj.map["max_output_tokens"] as? Json.Num)?.value?.toInt(),
-            efforts = stringList(obj.map["reasoning_efforts"]).orEmpty(),
+            contextWindow = positiveInt(obj.map["context_window"]),
+            maxOutput = positiveInt(obj.map["max_output_tokens"]),
+            efforts = stringList(obj.map["reasoning_efforts"]),
         )
     }
 }
 
 private fun stringList(node: Json?): List<String>? {
-    val arr = node as? Json.Arr ?: return null
-    return arr.items.mapNotNull { (it as? Json.Str)?.value }
+    if (node == null) return null
+    val arr = node as? Json.Arr ?: error("模型能力字段不是数组")
+    return arr.items.map {
+        val value = (it as? Json.Str)?.value ?: error("模型能力不是文字")
+        require(value.isNotBlank() && ',' !in value) { "模型能力为空或包含逗号" }
+        value
+    }.also { require(it.distinct().size == it.size) { "模型能力重复" } }
+}
+
+private fun positiveInt(node: Json?): Int? {
+    if (node == null) return null
+    val value = (node as? Json.Num)?.value ?: error("模型长度限制不是数字")
+    require(value.isFinite() && value > 0 && value <= Int.MAX_VALUE && value % 1 == 0.0) { "模型长度限制无效" }
+    return value.toInt()
 }
 
 /** Tiny JSON reader. Enough for /models and chat chunks; not a general parser. */
@@ -71,13 +85,19 @@ sealed interface Json {
 
 private class Parser(private val s: String) {
     var i = 0
+    private var depth = 0
 
     fun parseValue(): Json {
         skipWs()
         if (i >= s.length) error("JSON 意外结束")
         return when (s[i]) {
-            '{' -> parseObj()
-            '[' -> parseArr()
+            '{', '[' -> {
+                require(depth < 64) { "JSON 嵌套超过 64 层" }
+                depth++
+                val value = if (s[i] == '{') parseObj() else parseArr()
+                depth--
+                value
+            }
             '"' -> Json.Str(parseString())
             't' -> literal("true", Json.Bool(true))
             'f' -> literal("false", Json.Bool(false))
@@ -153,7 +173,10 @@ private class Parser(private val s: String) {
                         },
                     )
                 }
-                else -> out.append(ch)
+                else -> {
+                    require(ch.code >= 32) { "JSON 字符串含未转义控制字符" }
+                    out.append(ch)
+                }
             }
         }
         error("JSON 字符串未结束")

@@ -27,6 +27,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import java.io.File
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class ChatViewModelTest {
@@ -35,12 +37,14 @@ class ChatViewModelTest {
     private lateinit var api: Api
     private lateinit var vm: ChatViewModel
     private var store = ViewModelStore()
+    private lateinit var pickedDir: File
     private val model1 = ModelEntity("m1", "p", "model-one", "模型一", "UNKNOWN", "unknown", null, null, "low,high", false, 1)
     private val model2 = model1.copy(id = "m2", remoteId = "model-two", displayName = "模型二")
 
     @Before
     fun setup() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        pickedDir = File(context.cacheDir, "test-picked-${UUID.randomUUID()}").apply { check(mkdirs()) }
         db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).build()
         val certificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
         val serverCertificates = HandshakeCertificates.Builder().heldCertificate(certificate).build()
@@ -58,7 +62,7 @@ class ChatViewModelTest {
     }
 
     private suspend fun createVm() = withContext(Dispatchers.Main) {
-        vm = ChatViewModel(db, api, { "test-key" }, { "" })
+        vm = ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" })
         store.put("chat", vm)
     }
 
@@ -67,6 +71,15 @@ class ChatViewModelTest {
         withContext(Dispatchers.Main) { store.clear() }
         server.shutdown()
         db.close()
+        pickedDir.listFiles()!!.forEach { check(it.delete()) }
+        check(pickedDir.delete())
+    }
+
+    private suspend fun attach(session: String, name: String) {
+        val file = File(pickedDir, UUID.randomUUID().toString()).apply { writeText("attachment $name") }
+        withContext(Dispatchers.Main) { vm.attach(session, PendingFile(name, "text/plain", file.path)) }
+        withTimeout(5000) { while (db.chat().attachments(session).none { it.localPath == file.path }) delay(10) }
+        if (vm.state.value.sessionKey == session) waitFor { it.pending.any { pending -> pending.path == file.path } }
     }
 
     private suspend fun waitFor(predicate: (ChatState) -> Boolean): ChatState =
@@ -112,7 +125,7 @@ class ChatViewModelTest {
         open("a")
         val chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"保留片段\"}}]}\n\n"
         val first = chunk + ":".padEnd(1024, ' ') + "\n\n"
-        server.enqueue(MockResponse().setBody(first + chunk).throttleBody(first.toByteArray().size.toLong(), 3, TimeUnit.SECONDS))
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(first + chunk).throttleBody(first.toByteArray().size.toLong(), 3, TimeUnit.SECONDS))
         withContext(Dispatchers.Main) { vm.editDraft("只出现一次"); vm.send() }
         waitFor { it.messages.lastOrNull()?.text == "保留片段" }
         val request = server.takeRequest(5, TimeUnit.SECONDS)!!
@@ -121,13 +134,13 @@ class ChatViewModelTest {
         assertEquals(2, payload.getJSONArray("messages").length())
         withContext(Dispatchers.Main) {
             vm.editDraft("A的草稿")
-            vm.attach("a", PendingFile("a.txt", "text/plain", "/a.txt"))
         }
+        attach("a", "a.txt")
         open("b")
         assertEquals("", vm.state.value.draft)
         assertTrue(vm.state.value.pending.isEmpty())
         assertTrue(vm.state.value.messages.isEmpty())
-        withContext(Dispatchers.Main) { vm.attach("a", PendingFile("late.txt", "text/plain", "/late.txt")) }
+        attach("a", "late.txt")
         assertTrue(vm.state.value.pending.isEmpty())
         open("a")
         assertEquals("A的草稿", vm.state.value.draft)
@@ -189,9 +202,9 @@ class ChatViewModelTest {
         open("a")
         withContext(Dispatchers.Main) {
             vm.editDraft("旧草稿")
-            vm.attach("a", PendingFile("old.txt", "text/plain", "/old.txt"))
-            vm.newChat()
         }
+        attach("a", "old.txt")
+        withContext(Dispatchers.Main) { vm.newChat() }
         val fresh = vm.state.value
         assertNull(fresh.conversationId)
         assertEquals("", fresh.conversationTitle)
@@ -202,7 +215,7 @@ class ChatViewModelTest {
         assertTrue(fresh.messages.isEmpty())
         assertTrue(fresh.pending.isEmpty())
         assertEquals("", fresh.draft)
-        server.enqueue(MockResponse().setBody("data: [DONE]\n\n"))
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
         withContext(Dispatchers.Main) { vm.editDraft("自动标题"); vm.send() }
         waitFor { !it.sending && it.conversationId != null }
         val saved = db.chat().conversation(vm.state.value.conversationId!!)!!
@@ -227,7 +240,7 @@ class ChatViewModelTest {
         open("a")
         open(id)
         assertEquals("周末计划", vm.state.value.conversationTitle)
-        server.enqueue(MockResponse().setBody("data: [DONE]\n\n"))
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
         withContext(Dispatchers.Main) { vm.editDraft("不替换自定义标题"); vm.send() }
         waitFor { !it.sending && it.messages.isNotEmpty() }
         assertEquals("周末计划", db.chat().conversation(id)!!.title)
@@ -246,12 +259,12 @@ class ChatViewModelTest {
     @Test
     fun streamFailureKeepsPartialReplyAndRestoresDraft() = runBlocking {
         open("a")
-        server.enqueue(MockResponse().setBody(
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
             "data: {\"choices\":[{\"delta\":{\"content\":\"已经收到\"}}]}\n\n" +
                 "data: {\"error\":{\"message\":\"stream failed\"}}\n\n"
         ))
         withContext(Dispatchers.Main) { vm.editDraft("失败的提问"); vm.send(); vm.send() }
-        waitFor { !it.sending && it.notice.contains("stream failed") }
+        waitFor { !it.sending && it.notice.contains("流式错误") }
         assertEquals("已经收到", vm.state.value.messages.last().text)
         assertEquals("已经收到", db.chat().messages("a").last().text)
         assertEquals("失败的提问", vm.state.value.draft)
@@ -263,7 +276,7 @@ class ChatViewModelTest {
         open("a")
         val chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"片段\"}}]}\n\n"
         val first = chunk + ":".padEnd(1024, ' ') + "\n\n"
-        server.enqueue(MockResponse().setBody(first + chunk).throttleBody(first.toByteArray().size.toLong(), 3, TimeUnit.SECONDS))
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(first + chunk).throttleBody(first.toByteArray().size.toLong(), 3, TimeUnit.SECONDS))
         withContext(Dispatchers.Main) { vm.editDraft("即将删除"); vm.send() }
         waitFor { it.messages.lastOrNull()?.text == "片段" }
         withContext(Dispatchers.Main) { vm.deleteChat("a") }
@@ -271,5 +284,256 @@ class ChatViewModelTest {
         assertTrue(db.chat().messages("a").isEmpty())
         assertNull(vm.state.value.conversationId)
         assertTrue(vm.state.value.messages.isEmpty())
+    }
+
+    @Test
+    fun retryAfter401SendsQuestionOnlyOnceAndPersistsStatus() = runBlocking {
+        open("a")
+        server.enqueue(MockResponse().setResponseCode(401))
+        withContext(Dispatchers.Main) { vm.editDraft("重试问题"); vm.send() }
+        waitFor { !it.sending && it.notice.contains("401") }
+        assertEquals("failed", db.chat().messages("a").last().status)
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+            .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"成功\"}}]}\n\ndata: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.send() }
+        waitFor { !it.sending && it.messages.last().status == "complete" }
+        val messages = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8()).getJSONArray("messages")
+        assertEquals(2, messages.length())
+        assertEquals("重试问题", messages.getJSONObject(1).getString("content"))
+        assertEquals("complete", db.chat().messages("a").last().status)
+    }
+
+    @Test
+    fun noVisionBlocksImagesAndUnknownRequiresConfirmation() = runBlocking {
+        db.models().upsert(listOf(model1.copy(vision = "NO")))
+        open("a")
+        val file = imageFile()
+        withContext(Dispatchers.Main) { vm.attach("a", PendingFile("x.webp", "image/webp", file.path)) }
+        waitFor { it.pending.isNotEmpty() }
+        withContext(Dispatchers.Main) { vm.editDraft("图片"); vm.send() }
+        assertTrue(vm.state.value.notice.contains("不能发送图片"))
+        assertEquals(0, server.requestCount)
+        db.models().upsert(listOf(model1))
+        open("b"); open("a")
+        withContext(Dispatchers.Main) { vm.send() }
+        assertTrue(vm.state.value.notice.contains("确认"))
+        assertEquals(0, server.requestCount)
+    }
+
+    private fun imageFile(): File {
+        val file = File(pickedDir, UUID.randomUUID().toString())
+        val bitmap = android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888)
+        try { file.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally { bitmap.recycle() }
+        return file
+    }
+
+    @Test
+    fun deletingChatRemovesOwnedFilesAndRejectsLateAttachment() = runBlocking {
+        open("a")
+        attach("a", "private.txt")
+        val path = vm.state.value.pending.single().path
+        withContext(Dispatchers.Main) { vm.deleteChat("a") }
+        withTimeout(5000) { while (File(path).exists()) delay(10) }
+        assertTrue(db.chat().attachments("a").isEmpty())
+        val late = File(pickedDir, "late").apply { writeText("private") }
+        withContext(Dispatchers.Main) { vm.attach("a", PendingFile("late.txt", "text/plain", late.path)) }
+        withTimeout(5000) { while (late.exists()) delay(10) }
+        assertTrue(db.chat().attachments("a").isEmpty())
+    }
+
+    @Test fun textContentsAreSentAndDraftSurvivesViewModelRecreation() = runBlocking {
+        open("a")
+        withContext(Dispatchers.Main) { vm.editDraft("检查代码") }
+        attach("a", "example.kt")
+        val path = vm.state.value.pending.single().path
+        withTimeout(5000) { while (db.chat().conversation("a")!!.draftText != "检查代码") delay(10) }
+        withContext(Dispatchers.Main) { store.clear(); store = ViewModelStore() }
+        createVm()
+        waitFor { it.conversationId == "a" && !it.loading }
+        assertEquals("检查代码", vm.state.value.draft)
+        assertEquals(path, vm.state.value.pending.single().path)
+        assertEquals("attachment example.kt", vm.state.value.pending.single().text)
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.send() }
+        waitFor { !it.sending && it.messages.isNotEmpty() }
+        val json = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertTrue(json.getJSONArray("messages").getJSONObject(1).getString("content").contains("attachment example.kt"))
+        assertEquals("", db.chat().conversation("a")!!.draftText)
+        assertTrue(db.chat().attachments("a").all { it.messageId != null })
+    }
+
+    @Test fun imageOnlyThenReopenedHistoryResendsImageAndDeletesIt() = runBlocking {
+        db.models().upsert(listOf(model1.copy(vision = "YES")))
+        open("a")
+        val file = imageFile()
+        withContext(Dispatchers.Main) { vm.attach("a", PendingFile("x.png", "image/png", file.path)) }
+        waitFor { it.pending.isNotEmpty() }
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+            .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"一张图\"}}]}\n\ndata: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.send() }
+        waitFor { !it.sending && it.messages.lastOrNull()?.text == "一张图" }
+        val first = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertTrue(first.getJSONArray("messages").getJSONObject(1).getJSONArray("content").getJSONObject(1).getJSONObject("image_url").getString("url").startsWith("data:image/png;base64,"))
+        open("b"); open("a")
+        assertEquals(1, vm.state.value.attachments.size)
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.editDraft("再看看"); vm.send() }
+        waitFor { !it.sending && it.messages.size == 4 }
+        val next = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8()).getJSONArray("messages")
+        assertTrue(next.getJSONObject(1).getJSONArray("content").getJSONObject(1).getJSONObject("image_url").getString("url").startsWith("data:image/png;base64,"))
+        assertEquals("再看看", next.getJSONObject(3).getString("content"))
+        withContext(Dispatchers.Main) { vm.deleteChat("a") }
+        withTimeout(5000) { while (file.exists()) delay(10) }
+    }
+
+    @Test fun missingHistoryImageBlocksRequestInsteadOfDroppingIt() = runBlocking {
+        db.models().upsert(listOf(model1.copy(vision = "YES")))
+        db.chat().upsertMessage(app.chatme.data.MessageEntity("u", "a", null, "user", "old image", 1, true))
+        db.chat().upsertAttachment(app.chatme.data.AttachmentEntity("image", "u", "a", "x.png", "image/png", File(pickedDir, "missing").path, 1))
+        open("a")
+        withContext(Dispatchers.Main) { vm.editDraft("不能丢图"); vm.send() }
+        waitFor { !it.sending && it.notice.contains("缺失") }
+        assertEquals(0, server.requestCount)
+        assertEquals("不能丢图", vm.state.value.draft)
+    }
+
+    @Test fun duplicateContentRejectedWithoutDeletingOriginal() = runBlocking {
+        open("a")
+        attach("a", "same.txt")
+        val original = vm.state.value.pending.single()
+        val duplicate = File(pickedDir, UUID.randomUUID().toString()).apply { writeText("attachment same.txt") }
+        withContext(Dispatchers.Main) { vm.attach("a", PendingFile("renamed.txt", "text/plain", duplicate.path)) }
+        waitFor { it.notice.contains("重复") }
+        withTimeout(5000) { while (duplicate.exists()) delay(10) }
+        assertTrue(File(original.path).exists())
+        assertEquals(1, db.chat().attachments("a").size)
+    }
+
+    @Test fun attachmentDatabaseFailureCleansCopyWithoutAddingPendingState() = runBlocking {
+        open("a")
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_attachment BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT, 'disk write failure'); END")
+        val file = File(pickedDir, "failed-write").apply { writeText("text") }
+        withContext(Dispatchers.Main) { vm.attach("a", PendingFile("a.txt", "text/plain", file.path)) }
+        waitFor { it.notice.contains("未添加") }
+        withTimeout(5000) { while (file.exists()) delay(10) }
+        assertTrue(vm.state.value.pending.isEmpty())
+        assertTrue(db.chat().attachments("a").isEmpty())
+    }
+
+    @Test fun checkpointPersistsBeforeStreamCompletes() = runBlocking {
+        open("a")
+        val chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"检查点\"}}]}\n\n"
+        val first = chunk + ":".padEnd(1024, ' ') + "\n\n"
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(first + chunk).throttleBody(first.toByteArray().size.toLong(), 3, TimeUnit.SECONDS))
+        withContext(Dispatchers.Main) { vm.editDraft("慢回复"); vm.send() }
+        waitFor { it.messages.lastOrNull()?.text == "检查点" }
+        withTimeout(5000) {
+            while (db.chat().messages("a").last().text != "检查点") delay(20)
+        }
+        assertEquals("streaming", db.chat().messages("a").last().status)
+        withContext(Dispatchers.Main) { vm.stop() }
+        waitFor { !it.sending }
+        Unit
+    }
+
+    @Test fun excessiveHistoryFailsBeforeSavingOrSendingNewTurn() = runBlocking {
+        db.chat().upsertMessage(app.chatme.data.MessageEntity("u", "a", null, "user", "x".repeat(MAX_REQUEST_CHARS), 1, true))
+        open("a")
+        withContext(Dispatchers.Main) { vm.editDraft("too long"); vm.send() }
+        waitFor { !it.sending && it.notice.contains("新建对话") }
+        assertEquals(0, server.requestCount)
+        assertEquals(1, db.chat().messages("a").size)
+        assertEquals("too long", vm.state.value.draft)
+    }
+
+    @Test fun quickDraftWithoutSendIsListedAndRestoresSelection() = runBlocking {
+        open("a")
+        withContext(Dispatchers.Main) { vm.newChat(); vm.editDraft("新会话的未发草稿") }
+        val id = vm.state.value.sessionKey
+        withTimeout(5000) { while (db.chat().conversation(id)?.draftText != "新会话的未发草稿") delay(10) }
+        assertEquals("m1", db.chat().conversation(id)!!.modelId)
+        withContext(Dispatchers.Main) { vm.pickModel("p", "m2") }
+        waitFor { it.model?.id == "m2" }
+        withTimeout(5000) { while (db.chat().conversation(id)?.modelId != "m2") delay(10) }
+        withContext(Dispatchers.Main) { store.clear(); store = ViewModelStore() }
+        createVm()
+        waitFor { it.conversationId == id && !it.loading }
+        assertEquals("新会话的未发草稿", vm.state.value.draft)
+        assertEquals("m2", vm.state.value.model!!.id)
+    }
+
+    @Test fun draftFailureDoesNotEraseInput() = runBlocking {
+        open("a")
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_draft BEFORE UPDATE ON conversations BEGIN SELECT RAISE(ABORT, 'disk full simulation'); END")
+        withContext(Dispatchers.Main) { vm.editDraft("磁盘失败仍保留") }
+        waitFor { it.notice.contains("草稿保存失败") }
+        assertEquals("磁盘失败仍保留", vm.state.value.draft)
+        assertEquals("", db.chat().conversation("a")!!.draftText)
+    }
+
+    @Test fun firstSendReusesPersistedDraftConversation() = runBlocking {
+        open("a")
+        withContext(Dispatchers.Main) { vm.newChat(); vm.editDraft("首次发送") }
+        val id = vm.state.value.sessionKey
+        withTimeout(5000) { while (db.chat().conversation(id)?.draftText != "首次发送") delay(10) }
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_reinsert BEFORE INSERT ON conversations WHEN NEW.id='$id' BEGIN SELECT RAISE(ABORT, 'must reuse draft'); END")
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.send() }
+        waitFor { !it.sending }
+        assertEquals(1, server.requestCount)
+        assertEquals(2, db.chat().messages(id).size)
+        assertEquals("", db.chat().conversation(id)!!.draftText)
+        assertTrue(vm.state.value.notice.isEmpty())
+    }
+
+    @Test fun removingFailedRetryDraftRetainsOriginalMessageFile() = runBlocking {
+        open("a")
+        attach("a", "retry.txt")
+        val file = vm.state.value.pending.single()
+        server.enqueue(MockResponse().setResponseCode(401))
+        withContext(Dispatchers.Main) { vm.send() }
+        waitFor { !it.sending && it.notice.contains("401") }
+        assertEquals(2, db.chat().attachments("a").size)
+        withContext(Dispatchers.Main) { vm.removeAttachment(file.path) }
+        waitFor { it.pending.isEmpty() }
+        assertTrue(File(file.path).exists())
+        assertEquals(1, db.chat().attachments("a").size)
+        withContext(Dispatchers.Main) { vm.deleteChat("a") }
+        withTimeout(5000) { while (File(file.path).exists()) delay(10) }
+    }
+
+    @Test fun restoredDraftWithMissingFileStaysVisibleAndCannotSend() = runBlocking {
+        open("a")
+        attach("a", "missing.txt")
+        val path = vm.state.value.pending.single().path
+        assertTrue(File(path).delete())
+        withContext(Dispatchers.Main) { store.clear(); store = ViewModelStore() }
+        createVm()
+        waitFor { it.conversationId == "a" && !it.loading }
+        assertTrue(vm.state.value.notice.contains("不可读"))
+        assertEquals(path, vm.state.value.pending.single().path)
+        withContext(Dispatchers.Main) { vm.send() }
+        waitFor { !it.sending && it.notice.contains("缺失") }
+        assertEquals(0, server.requestCount)
+        withContext(Dispatchers.Main) { vm.removeAttachment(path) }
+        waitFor { it.pending.isEmpty() }
+        assertTrue(db.chat().attachments("a").isEmpty())
+    }
+
+    @Test fun historyImageAlsoRequiresVisionConfirmation() = runBlocking {
+        val file = imageFile()
+        db.chat().upsertMessage(app.chatme.data.MessageEntity("u", "a", null, "user", "旧图", 1, true))
+        db.chat().upsertAttachment(app.chatme.data.AttachmentEntity("image", "u", "a", "x.png", "image/png", file.path, 1))
+        open("a")
+        withContext(Dispatchers.Main) { vm.editDraft("继续看"); vm.send() }
+        assertTrue(vm.state.value.notice.contains("确认"))
+        assertEquals(0, server.requestCount)
+        db.models().upsert(listOf(model1.copy(vision = "NO")))
+        waitFor { it.model?.vision == "NO" }
+        withContext(Dispatchers.Main) { vm.send(confirmed = true) }
+        assertTrue(vm.state.value.notice.contains("不能发送图片"))
+        assertEquals(0, server.requestCount)
     }
 }

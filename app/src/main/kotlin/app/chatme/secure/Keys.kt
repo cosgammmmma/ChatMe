@@ -1,27 +1,42 @@
 package app.chatme.secure
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import java.security.KeyStore
 
-/** API keys stay here. Backups never read this store. */
-class Keys(context: Context) {
-    private val master = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-    private val prefs = EncryptedSharedPreferences.create(
-        context,
-        "chatme.keys",
-        master,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-    )
+/** Open lazily: an unreadable key store must not prevent opening local chats. */
+class Keys(private val context: Context) {
+    private var store: SharedPreferences? = null
 
-    fun put(providerId: String, apiKey: String) {
-        prefs.edit().putString(providerId, apiKey.trim()).apply()
+    @Synchronized
+    private fun prefs(): SharedPreferences {
+        store?.let { return it }
+        val master = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+        return EncryptedSharedPreferences.create(context, "chatme.keys", master,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM).also { store = it }
     }
 
-    fun get(providerId: String): String? = prefs.getString(providerId, null)?.takeIf { it.isNotBlank() }
+    @Synchronized
+    fun put(providerId: String, apiKey: String) {
+        check(prefs().edit().putString(providerId, apiKey).commit()) { "密钥未能写入磁盘" }
+    }
 
+    @Synchronized
+    fun get(providerId: String): String? = prefs().getString(providerId, null)?.takeIf { it.isNotBlank() }
+
+    @Synchronized
     fun delete(providerId: String) {
-        prefs.edit().remove(providerId).apply()
+        check(prefs().edit().remove(providerId).commit()) { "密钥未能删除" }
+    }
+
+    /** Explicit user recovery only. Never clears the chat database. */
+    @Synchronized
+    fun reset() {
+        check(context.deleteSharedPreferences("chatme.keys")) { "无法删除损坏的密钥存储" }
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS)
+        store = null
     }
 }

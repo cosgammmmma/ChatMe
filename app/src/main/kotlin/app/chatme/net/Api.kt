@@ -1,18 +1,19 @@
 package app.chatme.net
 
-import app.chatme.core.ListedModel
 import app.chatme.core.Json
+import app.chatme.core.ListedModel
 import app.chatme.core.parseModelList
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.Response
 import java.io.File
 import java.io.IOException
@@ -21,114 +22,121 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-data class ChatTurn(val role: String, val text: String, val images: List<String> = emptyList())
+data class ChatImage(val path: String, val mime: String)
+data class ChatTurn(val role: String, val text: String, val images: List<ChatImage> = emptyList())
 
 class Api(private val http: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(20, TimeUnit.SECONDS)
-    .readTimeout(0, TimeUnit.MILLISECONDS)
-    .build()) {
+    .connectTimeout(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()) {
+    private val modelsHttp = http.newBuilder().callTimeout(if (http.callTimeoutMillis == 0) 30_000L else minOf(http.callTimeoutMillis.toLong(), 30_000L), TimeUnit.MILLISECONDS)
+        .readTimeout(20, TimeUnit.SECONDS).build()
 
     suspend fun listModels(baseUrl: String, apiKey: String): List<ListedModel> = withContext(Dispatchers.IO) {
-        val url = modelsUrl(baseUrl)
-        val call = Request.Builder().url(url).header("Authorization", "Bearer $apiKey").get().build()
-        http.newCall(call).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) error("获取模型失败 ${response.code}: ${body.take(300)}")
-            parseModelList(body)
+        val request = Request.Builder().url(modelsUrl(baseUrl)).header("Authorization", "Bearer $apiKey").build()
+        receive(modelsHttp, request) { response, _ ->
+            if (!response.isSuccessful) throw IOException("获取模型失败 ${response.code}")
+            val source = response.body?.source() ?: throw IOException("模型列表为空")
+            if (source.request(2L * 1024 * 1024 + 1)) throw IOException("模型列表超过 2 MiB")
+            parseModelList(source.readUtf8())
         }
     }
 
-    /** OpenAI-compatible chat. Calls onDelta with each text piece, then returns the full text. */
     suspend fun streamChat(
-        baseUrl: String,
-        apiKey: String,
-        model: String,
-        messages: List<ChatTurn>,
-        effort: String? = null,
-        onDelta: (String) -> Unit,
+        baseUrl: String, apiKey: String, model: String, messages: List<ChatTurn>,
+        effort: String? = null, onDelta: (String) -> Unit,
     ): String = withContext(Dispatchers.IO) {
+        val images = messages.flatMap { it.images }
+        require(images.size <= 4) { "每次请求最多 4 张图片" }
+        require(images.sumOf { File(it.path).length() } <= 12L * 1024 * 1024) { "图片总量超过 12 MiB" }
         val payload = buildString {
             append("{\"model\":").append(jsonString(model))
             if (effort != null) append(",\"reasoning_effort\":").append(jsonString(effort))
             append(",\"stream\":true,\"messages\":[")
             messages.forEachIndexed { i, turn ->
                 if (i > 0) append(',')
-                append("{\"role\":").append(jsonString(turn.role))
-                append(",\"content\":")
-                if (turn.images.isEmpty()) {
-                    append(jsonString(turn.text))
-                } else {
-                    append("[{")
-                    append("\"type\":\"text\",\"text\":").append(jsonString(turn.text)).append("}")
-                    turn.images.forEach { path ->
-                        val file = File(path)
-                        val mime = if (file.name.endsWith(".png", true)) "image/png" else "image/jpeg"
+                append("{\"role\":").append(jsonString(turn.role)).append(",\"content\":")
+                if (turn.images.isEmpty()) append(jsonString(turn.text)) else {
+                    append("[{\"type\":\"text\",\"text\":").append(jsonString(turn.text)).append('}')
+                    turn.images.forEach { image ->
+                        ensureActive()
+                        val file = File(image.path)
+                        require(image.mime in setOf("image/png", "image/jpeg", "image/webp", "image/gif")) { "不支持的图片格式" }
+                        require(file.length() in 1..5L * 1024 * 1024) { "图片为空或超过 5 MiB" }
                         val data = Base64.getEncoder().encodeToString(file.readBytes())
                         append(",{\"type\":\"image_url\",\"image_url\":{\"url\":")
-                        append(jsonString("data:$mime;base64,$data")).append("}}")
+                        append(jsonString("data:${image.mime};base64,$data")).append("}}")
                     }
-                    append("]")
+                    append(']')
                 }
                 append('}')
             }
             append("]}")
         }
-        val request = Request.Builder()
-            .url(chatUrl(baseUrl))
-            .header("Authorization", "Bearer $apiKey")
-            .post(payload.toRequestBody("application/json".toMediaType()))
-            .build()
         ensureActive()
+        val request = Request.Builder().url(chatUrl(baseUrl)).header("Authorization", "Bearer $apiKey")
+            .post(payload.toRequestBody("application/json".toMediaType())).build()
+        val delivery = Any()
+        receive(http, request, delivery) { response, active ->
+            if (!response.isSuccessful) throw IOException("对话失败 ${response.code}")
+            if (response.body?.contentType()?.let { "${it.type}/${it.subtype}" } != "text/event-stream") {
+                throw IOException("接口没有返回 text/event-stream")
+            }
+            val source = response.body!!.source()
+            val full = StringBuilder()
+            val event = StringBuilder()
+            var completed = false
+            while (active() && !source.exhausted()) {
+                val line = source.readUtf8LineStrict(1024 * 1024)
+                if (line.isEmpty()) {
+                    if (event.isEmpty()) continue
+                    val data = event.toString().trim()
+                    event.setLength(0)
+                    if (data == "[DONE]") { completed = true; break }
+                    val delta = parseDelta(data)
+                    if (delta.finished) completed = true
+                    synchronized(delivery) {
+                        if (delta.text.isNotEmpty() && active()) {
+                            require(full.length + delta.text.length <= 2 * 1024 * 1024) { "回复超过 2 Mi 字符，请缩小问题范围" }
+                            full.append(delta.text)
+                            onDelta(delta.text)
+                        }
+                    }
+                    if (delta.finished) break
+                } else if (line.startsWith("data:")) {
+                    require(event.length + line.length <= 1024 * 1024) { "流式事件超过 1 MiB" }
+                    if (event.isNotEmpty()) event.append('\n')
+                    event.append(line.removePrefix("data:"))
+                }
+            }
+            if (!completed || event.isNotEmpty()) throw IOException("回复意外中断，已保留收到的片段")
+            full.toString()
+        }
+    }
+
+    private suspend fun <T> receive(client: OkHttpClient, request: Request, delivery: Any = Any(), read: (Response, () -> Boolean) -> T): T =
         suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            val delivery = Any()
+            val call = client.newCall(request)
             continuation.invokeOnCancellation { synchronized(delivery) { call.cancel() } }
             call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    continuation.resumeWithException(e)
-                }
-
+                override fun onFailure(call: Call, e: IOException) { continuation.resumeWithException(e) }
                 override fun onResponse(call: Call, response: Response) {
                     try {
-                        val full = StringBuilder()
-                        response.use {
-                            if (!it.isSuccessful) {
-                                throw IOException("对话失败 ${it.code}: ${it.body?.string().orEmpty().take(300)}")
-                            }
-                            val source = it.body?.source() ?: throw IOException("对话没有返回内容")
-                            while (continuation.isActive && !source.exhausted()) {
-                                val line = source.readUtf8Line() ?: break
-                                if (!line.startsWith("data:")) continue
-                                val data = line.removePrefix("data:").trim()
-                                if (data == "[DONE]") break
-                                val piece = deltaText(data)
-                                synchronized(delivery) {
-                                    if (piece.isNotEmpty() && continuation.isActive) {
-                                        full.append(piece)
-                                        onDelta(piece)
-                                    }
-                                }
-                            }
-                        }
-                        continuation.resume(full.toString())
+                        val result = response.use { read(it) { continuation.isActive } }
+                        continuation.resume(result)
                     } catch (e: Exception) {
                         continuation.resumeWithException(e)
                     }
                 }
             })
         }
-    }
 }
 
 fun modelsUrl(baseUrl: String): String = endpoint(baseUrl, "models")
-
 fun chatUrl(baseUrl: String): String = endpoint(baseUrl, "chat/completions")
 
-/** `https://api.deepseek.com` -> `/models`. A base that already ends in `/v1` stays on `/v1/...`. */
 internal fun endpoint(baseUrl: String, path: String): String {
-    val root = baseUrl.trim().trimEnd('/')
-    require(root.startsWith("https://") || root.startsWith("http://")) { "接口地址需要以 http:// 或 https:// 开头" }
-    return "$root/$path"
+    val root = baseUrl.trim().trimEnd('/').toHttpUrlOrNull() ?: error("接口地址无效")
+    require(root.username.isEmpty() && root.password.isEmpty() && root.query == null && root.fragment == null) { "接口地址不能包含凭据、查询参数或片段" }
+    return root.newBuilder().addPathSegments(path).build().toString()
 }
 
 private fun jsonString(value: String): String = buildString {
@@ -146,12 +154,23 @@ private fun jsonString(value: String): String = buildString {
     append('"')
 }
 
-/** Pulls choices[0].delta.content. Missing content (role or tool chunks) yields "". */
-internal fun deltaText(json: String): String {
+internal data class Delta(val text: String, val finished: Boolean)
+internal fun parseDelta(json: String): Delta {
     val root = Json.parse(json) as? Json.Obj ?: error("对话数据不是 JSON 对象")
-    root.map["error"]?.let { throw IOException("服务返回错误：$it") }
+    root.map["error"]?.let { throw IOException("服务返回流式错误") }
     val choices = root.map["choices"] as? Json.Arr ?: error("对话数据缺少 choices")
-    val choice = choices.items.firstOrNull() as? Json.Obj ?: return ""
-    val delta = choice.map["delta"] as? Json.Obj ?: return ""
-    return (delta.map["content"] as? Json.Str)?.value.orEmpty()
+    val choice = choices.items.firstOrNull()?.let { it as? Json.Obj ?: error("choice 不是对象") }
+        ?: return Delta("", false)
+    val reason = choice.map["finish_reason"]
+    val finished = reason != null && reason != Json.Null
+    if (finished) require(reason is Json.Str && reason.value.isNotBlank()) { "完成原因无效" }
+    val delta = choice.map["delta"] as? Json.Obj ?: error("对话数据缺少 delta")
+    val text = when (val content = delta.map["content"]) {
+        null, Json.Null -> ""
+        is Json.Str -> content.value
+        else -> error("回复内容不是文字")
+    }
+    return Delta(text, finished)
 }
+
+internal fun deltaText(json: String): String = parseDelta(json).text

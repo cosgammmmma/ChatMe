@@ -26,6 +26,11 @@ interface ProviderDao {
 
 @Dao
 interface ModelDao {
+    @Query("SELECT * FROM models ORDER BY removed, displayName")
+    fun observeAll(): Flow<List<ModelEntity>>
+
+    @Query("DELETE FROM models WHERE providerId = :providerId")
+    suspend fun deleteForProvider(providerId: String)
     @Query("SELECT * FROM models WHERE providerId = :providerId ORDER BY removed, displayName")
     fun observe(providerId: String): Flow<List<ModelEntity>>
 
@@ -44,6 +49,38 @@ interface ModelDao {
 
 @Dao
 interface ChatDao {
+    @Query("UPDATE conversations SET draftText = :text, updatedAt = :now WHERE id = :id")
+    suspend fun updateDraft(id: String, text: String, now: Long)
+
+    @Query("UPDATE conversations SET draftText = '' WHERE id = :id AND draftText = :sentText")
+    suspend fun consumeDraft(id: String, sentText: String)
+
+    @Query("SELECT * FROM conversations WHERE draftText != '' OR id IN (SELECT conversationId FROM attachments WHERE messageId IS NULL) ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun latestDraft(): ConversationEntity?
+
+    @Query("DELETE FROM attachments WHERE messageId IS NULL AND conversationId NOT IN (SELECT id FROM conversations)")
+    suspend fun deleteOrphanDraftAttachments()
+
+    @Query("DELETE FROM attachments WHERE conversationId = :id AND messageId IS NULL")
+    suspend fun clearDraftAttachments(id: String)
+
+    @Query("UPDATE messages SET text = :text WHERE id = :id AND status = 'streaming'")
+    suspend fun checkpoint(id: String, text: String)
+
+    @Query("UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'")
+    suspend fun interruptUnfinished()
+    @Query("SELECT * FROM attachments WHERE messageId IS NULL")
+    suspend fun draftAttachments(): List<AttachmentEntity>
+
+    @Query("SELECT * FROM attachments")
+    suspend fun allAttachments(): List<AttachmentEntity>
+
+    @Query("DELETE FROM attachments WHERE conversationId = :id")
+    suspend fun deleteAttachments(id: String)
+
+    @Query("DELETE FROM attachments WHERE localPath = :path AND messageId IS NULL")
+    suspend fun deleteDraftAttachment(path: String)
+
     @Query("SELECT * FROM conversations ORDER BY updatedAt DESC")
     fun observeConversations(): Flow<List<ConversationEntity>>
 
