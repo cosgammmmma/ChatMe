@@ -23,8 +23,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -47,6 +52,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.chatme.data.MessageEntity
+
+private sealed interface PendingVisionAction {
+    data object Send : PendingVisionAction
+    data class Edit(val messageId: String, val text: String) : PendingVisionAction
+    data class Regenerate(val assistantMessageId: String) : PendingVisionAction
+}
 
 @Composable
 fun ChatScreen(
@@ -60,11 +72,18 @@ fun ChatScreen(
     onRemoveAttachment: (String) -> Unit,
     onConfigureDocument: (String, PdfMode, String) -> Unit,
     onConfirmedSend: () -> Unit,
+    onEditMessage: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onRegenerate: (String, Boolean) -> Unit = { _, _ -> },
+    onSwitchBranch: (String) -> Unit = {},
+    onDeleteMessage: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     var imageSession by remember { mutableStateOf(state.sessionKey) }
     var fileSession by remember { mutableStateOf(state.sessionKey) }
-    var confirming by remember(state.sessionKey) { mutableStateOf(false) }
+    var pendingVisionAction by remember(state.sessionKey) { mutableStateOf<PendingVisionAction?>(null) }
+    var editingMessage by remember(state.sessionKey) { mutableStateOf<MessageEntity?>(null) }
+    var editText by remember(state.sessionKey) { mutableStateOf("") }
+    var deletingMessage by remember(state.sessionKey) { mutableStateOf<MessageEntity?>(null) }
     var previewPendingPath by remember(state.sessionKey) { mutableStateOf<String?>(null) }
     var previewHistory by remember(state.sessionKey) { mutableStateOf<PendingFile?>(null) }
     val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_FILES)) { uris ->
@@ -73,6 +92,7 @@ fun ChatScreen(
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         onAttach(fileSession, context.applicationContext, uris, false)
     }
+    val canMutateHistory = !state.sending && !state.loading && !state.recovering && !state.importing
     Column(modifier.fillMaxSize().imePadding()) {
         val model = state.model
         Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
@@ -102,6 +122,7 @@ fun ChatScreen(
                 .padding(horizontal = 16.dp),
         ) {
             items(state.messages, key = { it.id }) { message ->
+                val branch = state.branches[message.id]
                 Column(Modifier.padding(vertical = 8.dp).fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -114,16 +135,27 @@ fun ChatScreen(
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        if (message.text.isNotEmpty()) {
-                            TextButton(
-                                onClick = {
-                                    copyToClipboard(context, if (message.role == "user") "message" else "reply", message.text)
-                                    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                                },
-                            ) {
-                                Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("复制", fontSize = 12.sp)
+                        if (branch != null) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { branch.prevId?.let(onSwitchBranch) },
+                                    enabled = branch.canPrev && canMutateHistory,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Default.ChevronLeft, "上一分支", Modifier.size(18.dp))
+                                }
+                                Text(
+                                    text = "${branch.currentIndex + 1}/${branch.count}",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                IconButton(
+                                    onClick = { branch.nextId?.let(onSwitchBranch) },
+                                    enabled = branch.canNext && canMutateHistory,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Default.ChevronRight, "下一分支", Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -167,6 +199,64 @@ fun ChatScreen(
                     state.attachments.filter { it.messageId == message.id }.forEach { attachment ->
                         TextButton(onClick = { previewHistory = PendingFile(attachment.name, attachment.mime, attachment.localPath) }) {
                             Text("查看附件：${attachment.name}")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (message.text.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    copyToClipboard(context, if (message.role == "user") "message" else "reply", message.text)
+                                    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                                },
+                            ) {
+                                Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("复制", fontSize = 12.sp)
+                            }
+                        }
+                        if (message.role == "user") {
+                            TextButton(
+                                enabled = canMutateHistory,
+                                onClick = {
+                                    editingMessage = message
+                                    editText = message.text
+                                },
+                            ) {
+                                Icon(Icons.Default.Edit, null, Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("编辑", fontSize = 12.sp)
+                            }
+                        } else {
+                            val retryLabel = if (message.status == "failed" || message.status == "interrupted") "重试" else "重新生成"
+                            TextButton(
+                                enabled = canMutateHistory,
+                                onClick = {
+                                    val userPrefix = state.messages.takeWhile { it.id != message.id }
+                                    val ids = ChatViewModel.includedHistory(userPrefix).map { it.id }.toSet()
+                                    val needsConfirm = state.model?.vision == "UNKNOWN" &&
+                                        state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") }
+                                    if (needsConfirm) {
+                                        pendingVisionAction = PendingVisionAction.Regenerate(message.id)
+                                    } else {
+                                        onRegenerate(message.id, false)
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Default.Refresh, null, Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(retryLabel, fontSize = 12.sp)
+                            }
+                        }
+                        TextButton(
+                            enabled = canMutateHistory,
+                            onClick = { deletingMessage = message },
+                        ) {
+                            Icon(Icons.Default.DeleteOutline, null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("删除", fontSize = 12.sp)
                         }
                     }
                 }
@@ -223,7 +313,7 @@ fun ChatScreen(
                         val ids = ChatViewModel.includedHistory(state.messages).map { it.id }.toSet()
                         val needsConfirmation = state.model?.vision == "UNKNOWN" &&
                             (state.pending.any { it.attachedImages().isNotEmpty() } || state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") })
-                        if (needsConfirmation) confirming = true else onSend()
+                        if (needsConfirmation) pendingVisionAction = PendingVisionAction.Send else onSend()
                     },
                     Modifier.padding(start = 8.dp),
                     enabled = (state.draft.isNotBlank() || state.pending.isNotEmpty()) && !state.loading && !state.recovering && !state.importing,
@@ -231,12 +321,82 @@ fun ChatScreen(
             }
         }
     }
-    if (confirming) AlertDialog(
-        onDismissRequest = { confirming = false }, title = { Text("确认附件限制") },
-        text = { Text("本次请求包含当前或历史图片，但模型看图能力未确认，可能拒绝图片；不会自动切换模型。确认后继续发送？") },
-        confirmButton = { TextButton(onClick = { confirming = false; onConfirmedSend() }) { Text("确认发送") } },
-        dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
-    )
+    pendingVisionAction?.let { action ->
+        AlertDialog(
+            onDismissRequest = { pendingVisionAction = null },
+            title = { Text("确认附件限制") },
+            text = { Text("本次请求包含当前或历史图片，但模型看图能力未确认，可能拒绝图片；不会自动切换模型。确认后继续发送？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingVisionAction = null
+                    when (action) {
+                        PendingVisionAction.Send -> onConfirmedSend()
+                        is PendingVisionAction.Edit -> onEditMessage(action.messageId, action.text, true)
+                        is PendingVisionAction.Regenerate -> onRegenerate(action.assistantMessageId, true)
+                    }
+                }) { Text("确认发送") }
+            },
+            dismissButton = { TextButton(onClick = { pendingVisionAction = null }) { Text("取消") } },
+        )
+    }
+    editingMessage?.let { message ->
+        val hasAttachments = state.attachments.any { it.messageId == message.id }
+        AlertDialog(
+            onDismissRequest = { editingMessage = null },
+            title = { Text("编辑问题并重新生成") },
+            text = {
+                Column {
+                    Text(
+                        "原问题及其后续回复会保留为独立分支，可随时切回。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    OutlinedTextField(
+                        value = editText,
+                        onValueChange = { editText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        maxLines = 8,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = editText.isNotBlank() || hasAttachments,
+                    onClick = {
+                        val submitted = editText
+                        editingMessage = null
+                        val ancestorPrefix = state.messages.takeWhile { it.id != message.id }
+                        val ids = ChatViewModel.includedHistory(ancestorPrefix).map { it.id }.toSet() + message.id
+                        val needsConfirm = state.model?.vision == "UNKNOWN" &&
+                            state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") }
+                        if (needsConfirm) {
+                            pendingVisionAction = PendingVisionAction.Edit(message.id, submitted)
+                        } else {
+                            onEditMessage(message.id, submitted, false)
+                        }
+                    },
+                ) { Text("发送新分支") }
+            },
+            dismissButton = { TextButton(onClick = { editingMessage = null }) { Text("取消") } },
+        )
+    }
+    deletingMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { deletingMessage = null },
+            title = { Text("删除消息") },
+            text = { Text("将删除此消息及其后续分支回复，其他分支不受影响。确定删除？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val targetId = message.id
+                    deletingMessage = null
+                    onDeleteMessage(targetId)
+                }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { deletingMessage = null }) { Text("取消") } },
+        )
+    }
     previewPendingPath?.let { path ->
         val file = state.pending.firstOrNull { it.path == path }
         if (file == null) {

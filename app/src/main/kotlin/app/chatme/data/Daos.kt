@@ -115,11 +115,20 @@ interface ChatDao {
     @Query("UPDATE conversations SET updatedAt = :now WHERE id = :id")
     suspend fun touch(id: String, now: Long)
 
+    @Query("UPDATE conversations SET currentLeafId = :leafId, updatedAt = :now WHERE id = :id")
+    suspend fun updateCurrentLeaf(id: String, leafId: String?, now: Long)
+
     @Query("DELETE FROM conversations WHERE id = :id")
     suspend fun deleteConversation(id: String)
 
     @Query("DELETE FROM messages WHERE conversationId = :id")
     suspend fun deleteMessages(id: String)
+
+    @Query("DELETE FROM messages WHERE conversationId = :conversationId AND id IN (:ids)")
+    suspend fun deleteMessagesByIds(conversationId: String, ids: List<String>)
+
+    @Query("DELETE FROM attachments WHERE conversationId = :conversationId AND messageId IN (:messageIds)")
+    suspend fun deleteAttachmentsForMessages(conversationId: String, messageIds: List<String>)
 
     @Query("SELECT * FROM messages WHERE conversationId = :id ORDER BY createdAt")
     fun observeMessages(id: String): Flow<List<MessageEntity>>
@@ -129,6 +138,12 @@ interface ChatDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMessage(row: MessageEntity)
+
+    @Query("UPDATE messages SET active = 0 WHERE conversationId = :conversationId")
+    suspend fun deactivateAllMessages(conversationId: String)
+
+    @Query("UPDATE messages SET active = 1 WHERE conversationId = :conversationId AND id IN (:ids)")
+    suspend fun activateMessages(conversationId: String, ids: List<String>)
 
     @Query("UPDATE messages SET active = 0 WHERE conversationId = :conversationId AND parentId IS :parentId AND role = :role")
     suspend fun deactivateSiblings(conversationId: String, parentId: String?, role: String)

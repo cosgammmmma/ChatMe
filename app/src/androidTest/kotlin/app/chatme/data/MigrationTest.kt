@@ -32,14 +32,15 @@ class MigrationTest {
                 db.execSQL("INSERT INTO attachments VALUES ('a','msg','c','附件.txt','text/plain','/test',1)")
             }
             helper.runMigrationsAndValidate(
-                name, 6, true,
-                AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6,
+                name, 7, true,
+                AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7,
             ).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
-                .addMigrations(AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6).build()
+                .addMigrations(AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7).build()
             try {
                 assertEquals("default", db.chat().conversation("c")!!.effort)
                 assertEquals("m", db.chat().conversation("c")!!.modelId)
+                assertEquals("msg", db.chat().conversation("c")!!.currentLeafId)
                 assertEquals("保留正文", db.chat().messages("c").single().text)
                 assertEquals("complete", db.chat().messages("c").single().status)
                 assertEquals("", db.chat().messages("c").single().reasoning)
@@ -114,6 +115,38 @@ class MigrationTest {
                 db.query("SELECT draftText FROM conversations WHERE id='c'").use {
                     assertTrue(it.moveToFirst())
                     assertEquals("草稿内容", it.getString(0))
+                }
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
+    @Test
+    fun v6MigrationBackfillsCurrentLeafIdFromLatestActiveMessage() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "migration-phase-five"
+        context.deleteDatabase(name)
+        try {
+            helper.createDatabase(name, 6).use { db ->
+                db.execSQL("INSERT INTO conversations VALUES ('c1','多轮对话',NULL,NULL,1,10,'default','')")
+                db.execSQL("INSERT INTO conversations VALUES ('c2','空对话',NULL,NULL,2,2,'default','')")
+                db.execSQL("INSERT INTO messages VALUES ('u1','c1',NULL,'user','Q1',1,1,'complete','')")
+                db.execSQL("INSERT INTO messages VALUES ('r1','c1','u1','assistant','R1',2,1,'complete','思考1')")
+                db.execSQL("INSERT INTO messages VALUES ('r1_old','c1','u1','assistant','R1旧',9,0,'complete','')")
+                db.execSQL("INSERT INTO messages VALUES ('u2','c1','r1','user','Q2',3,1,'complete','')")
+                db.execSQL("INSERT INTO messages VALUES ('r2','c1','u2','assistant','R2',4,1,'complete','')")
+            }
+            helper.runMigrationsAndValidate(name, 7, true, AppDb.MIGRATION_6_7).use { db ->
+                db.query("SELECT currentLeafId FROM conversations WHERE id='c1'").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("r2", it.getString(0))
+                }
+                db.query("SELECT currentLeafId FROM conversations WHERE id='c2'").use {
+                    assertTrue(it.moveToFirst())
+                    assertTrue(it.isNull(0))
+                }
+                db.query("SELECT reasoning FROM messages WHERE id='r1'").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("思考1", it.getString(0))
                 }
             }
         } finally { context.deleteDatabase(name) }

@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MessageEntity::class,
         AttachmentEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class AppDb : RoomDatabase() {
@@ -24,6 +24,23 @@ abstract class AppDb : RoomDatabase() {
     abstract fun chat(): ChatDao
 
     companion object {
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conversations ADD COLUMN currentLeafId TEXT")
+                db.execSQL(
+                    """
+                    UPDATE conversations
+                    SET currentLeafId = (
+                        SELECT m.id FROM messages m
+                        WHERE m.conversationId = conversations.id AND m.active = 1
+                        ORDER BY m.createdAt DESC, m.rowid DESC
+                        LIMIT 1
+                    )
+                    WHERE currentLeafId IS NULL
+                    """.trimIndent(),
+                )
+            }
+        }
         val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE messages ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''")
@@ -51,6 +68,6 @@ abstract class AppDb : RoomDatabase() {
             context.applicationContext,
             AppDb::class.java,
             "chatme.db",
-        ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
+        ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
     }
 }

@@ -47,6 +47,7 @@ data class ConversationEntity(
     val updatedAt: Long,
     @ColumnInfo(defaultValue = "'default'") val effort: String = "default",
     @ColumnInfo(defaultValue = "''") val draftText: String = "",
+    val currentLeafId: String? = null,
 )
 
 @Entity(

@@ -74,6 +74,10 @@ fun Root(app: ChatMeApp) {
                 vm::removeAttachment,
                 vm::configureDocument,
                 { vm.send(confirmed = true) },
+                vm::editMessage,
+                vm::regenerate,
+                vm::switchBranch,
+                vm::deleteMessage,
             )
         }
         if (settings || drawerOffset < 360.dp) {
