@@ -102,6 +102,7 @@ fun Root(app: ChatMeApp) {
     if (history) {
         HistoryDrawer(
             conversations = state.conversations,
+            onSearch = vm::searchHistory,
             onDismiss = { history = false },
             onOpen = { id ->
                 history = false

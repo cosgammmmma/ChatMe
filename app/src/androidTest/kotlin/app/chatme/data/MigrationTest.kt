@@ -31,14 +31,18 @@ class MigrationTest {
                 db.execSQL("INSERT INTO messages VALUES ('msg','c',NULL,'user','保留正文',1,1)")
                 db.execSQL("INSERT INTO attachments VALUES ('a','msg','c','附件.txt','text/plain','/test',1)")
             }
-            helper.runMigrationsAndValidate(name, 5, true, AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5).close()
+            helper.runMigrationsAndValidate(
+                name, 6, true,
+                AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6,
+            ).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
-                .addMigrations(AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5).build()
+                .addMigrations(AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5, AppDb.MIGRATION_5_6).build()
             try {
                 assertEquals("default", db.chat().conversation("c")!!.effort)
                 assertEquals("m", db.chat().conversation("c")!!.modelId)
                 assertEquals("保留正文", db.chat().messages("c").single().text)
                 assertEquals("complete", db.chat().messages("c").single().status)
+                assertEquals("", db.chat().messages("c").single().reasoning)
                 assertEquals(0L, db.providers().get("migration-provider")!!.revision)
                 assertEquals("附件.txt", db.chat().attachments("c").single().name)
                 assertEquals("供应商", db.providers().get("migration-provider")!!.name)
@@ -86,6 +90,31 @@ class MigrationTest {
                 db.query("SELECT draftText FROM conversations WHERE id='c'").use { assertTrue(it.moveToFirst()); assertEquals("", it.getString(0)) }
                 db.query("SELECT text FROM messages WHERE id='r'").use { assertTrue(it.moveToFirst()); assertEquals("已落盘片段", it.getString(0)) }
                 db.query("SELECT localPath FROM attachments WHERE id='a'").use { assertTrue(it.moveToFirst()); assertEquals("/private", it.getString(0)) }
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
+    @Test
+    fun v5MigrationAddsEmptyReasoningWithoutLosingExistingMessages() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "migration-phase-four"
+        context.deleteDatabase(name)
+        try {
+            helper.createDatabase(name, 5).use { db ->
+                db.execSQL("INSERT INTO conversations VALUES ('c','历史对话',NULL,NULL,1,1,'default','草稿内容')")
+                db.execSQL("INSERT INTO messages VALUES ('m1','c',NULL,'assistant','已有回答',1,1,'complete')")
+            }
+            helper.runMigrationsAndValidate(name, 6, true, AppDb.MIGRATION_5_6).use { db ->
+                db.query("SELECT text, reasoning, status FROM messages WHERE id='m1'").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("已有回答", it.getString(0))
+                    assertEquals("", it.getString(1))
+                    assertEquals("complete", it.getString(2))
+                }
+                db.query("SELECT draftText FROM conversations WHERE id='c'").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("草稿内容", it.getString(0))
+                }
             }
         } finally { context.deleteDatabase(name) }
     }

@@ -62,6 +62,7 @@ data class MessageEntity(
     val createdAt: Long,
     val active: Boolean,
     @ColumnInfo(defaultValue = "'complete'") val status: String = "complete",
+    @ColumnInfo(defaultValue = "''") val reasoning: String = "",
 )
 
 @Entity(tableName = "attachments")

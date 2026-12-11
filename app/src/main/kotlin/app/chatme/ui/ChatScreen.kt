@@ -1,39 +1,52 @@
 package app.chatme.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.content.Context
-import android.net.Uri
 
 @Composable
 fun ChatScreen(
@@ -89,21 +102,75 @@ fun ChatScreen(
                 .padding(horizontal = 16.dp),
         ) {
             items(state.messages, key = { it.id }) { message ->
-                Text(
-                    "${if (message.role == "user") "我" else "meme"}：${message.text}" +
-                        when (message.status) {
-                            "failed" -> "\n[失败，此轮不会进入后续请求]"
-                            "stopped" -> "\n[已停止]"
-                            "interrupted" -> "\n[已中断，此轮不会进入后续请求]"
-                            else -> ""
-                        },
-                    Modifier.padding(vertical = 8.dp).fillMaxWidth(),
-                )
-                state.attachments.filter { it.messageId == message.id }.forEach { attachment ->
-                    TextButton(onClick = { previewHistory = PendingFile(attachment.name, attachment.mime, attachment.localPath) }) {
-                        Text("查看附件：${attachment.name}")
+                Column(Modifier.padding(vertical = 8.dp).fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (message.role == "user") "我" else "meme",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (message.text.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    copyToClipboard(context, if (message.role == "user") "message" else "reply", message.text)
+                                    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                                },
+                            ) {
+                                Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("复制", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    if (message.role == "assistant" && message.reasoning.isNotBlank()) {
+                        ReasoningCard(
+                            reasoning = message.reasoning,
+                            streaming = message.status == "streaming",
+                        )
+                    }
+                    if (message.role == "assistant") {
+                        if (message.text.isNotEmpty()) {
+                            MessageMarkdown(
+                                text = message.text,
+                                onCopyCode = { code ->
+                                    copyToClipboard(context, "code", code)
+                                    Toast.makeText(context, "已复制代码", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                        } else if (message.status == "streaming" && message.reasoning.isBlank()) {
+                            Text("正在生成…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    } else if (message.text.isNotEmpty()) {
+                        SelectionContainer {
+                            Text(message.text, Modifier.fillMaxWidth())
+                        }
+                    }
+                    val statusHint = when (message.status) {
+                        "failed" -> "[失败，此轮不会进入后续请求]"
+                        "stopped" -> "[已停止]"
+                        "interrupted" -> "[已中断，此轮不会进入后续请求]"
+                        else -> ""
+                    }
+                    if (statusHint.isNotEmpty()) {
+                        Text(
+                            statusHint,
+                            fontSize = 12.sp,
+                            color = if (message.status == "failed" || message.status == "interrupted") Color(0xFFB3261E) else Color.Gray,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    state.attachments.filter { it.messageId == message.id }.forEach { attachment ->
+                        TextButton(onClick = { previewHistory = PendingFile(attachment.name, attachment.mime, attachment.localPath) }) {
+                            Text("查看附件：${attachment.name}")
+                        }
                     }
                 }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
         }
         if (state.pending.isNotEmpty()) {
@@ -204,4 +271,9 @@ private fun visionLabel(vision: String) = when (vision) {
     "YES" -> "可看图"
     "NO" -> "仅文字"
     else -> "看图未确认"
+}
+
+internal fun copyToClipboard(context: Context, label: String, text: String) {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    manager.setPrimaryClip(ClipData.newPlainText(label, text))
 }

@@ -42,7 +42,9 @@ class Api(private val http: OkHttpClient = OkHttpClient.Builder()
 
     suspend fun streamChat(
         baseUrl: String, apiKey: String, model: String, messages: List<ChatTurn>,
-        effort: String? = null, onDelta: (String) -> Unit,
+        effort: String? = null,
+        onReasoningDelta: (String) -> Unit = {},
+        onDelta: (String) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         val images = messages.flatMap { it.images }
         require(images.size <= 4) { "每次请求最多 4 张图片" }
@@ -82,6 +84,7 @@ class Api(private val http: OkHttpClient = OkHttpClient.Builder()
             }
             val source = response.body!!.source()
             val full = StringBuilder()
+            val fullReasoning = StringBuilder()
             val event = StringBuilder()
             var completed = false
             while (active() && !source.exhausted()) {
@@ -94,10 +97,18 @@ class Api(private val http: OkHttpClient = OkHttpClient.Builder()
                     val delta = parseDelta(data)
                     if (delta.finished) completed = true
                     synchronized(delivery) {
-                        if (delta.text.isNotEmpty() && active()) {
-                            require(full.length + delta.text.length <= 2 * 1024 * 1024) { "回复超过 2 Mi 字符，请缩小问题范围" }
-                            full.append(delta.text)
-                            onDelta(delta.text)
+                        if (active() && (delta.text.isNotEmpty() || delta.reasoning.isNotEmpty())) {
+                            require(full.length + fullReasoning.length + delta.text.length + delta.reasoning.length <= 2 * 1024 * 1024) {
+                                "回复超过 2 Mi 字符，请缩小问题范围"
+                            }
+                            if (delta.reasoning.isNotEmpty()) {
+                                fullReasoning.append(delta.reasoning)
+                                onReasoningDelta(delta.reasoning)
+                            }
+                            if (delta.text.isNotEmpty()) {
+                                full.append(delta.text)
+                                onDelta(delta.text)
+                            }
                         }
                     }
                     if (delta.finished) break
@@ -154,13 +165,13 @@ private fun jsonString(value: String): String = buildString {
     append('"')
 }
 
-internal data class Delta(val text: String, val finished: Boolean)
+internal data class Delta(val text: String, val reasoning: String, val finished: Boolean)
 internal fun parseDelta(json: String): Delta {
     val root = Json.parse(json) as? Json.Obj ?: error("对话数据不是 JSON 对象")
     root.map["error"]?.let { throw IOException("服务返回流式错误") }
     val choices = root.map["choices"] as? Json.Arr ?: error("对话数据缺少 choices")
     val choice = choices.items.firstOrNull()?.let { it as? Json.Obj ?: error("choice 不是对象") }
-        ?: return Delta("", false)
+        ?: return Delta("", "", false)
     val reason = choice.map["finish_reason"]
     val finished = reason != null && reason != Json.Null
     if (finished) require(reason is Json.Str && reason.value.isNotBlank()) { "完成原因无效" }
@@ -170,7 +181,23 @@ internal fun parseDelta(json: String): Delta {
         is Json.Str -> content.value
         else -> error("回复内容不是文字")
     }
-    return Delta(text, finished)
+    val rawReasoning = delta.map["reasoning_content"]
+    val rawReasoningAlt = delta.map["reasoning"]
+    val reasoning = when {
+        rawReasoning != null && rawReasoning != Json.Null -> {
+            if (rawReasoning !is Json.Str) error("推理内容不是文字")
+            if (rawReasoning.value.isNotEmpty() || rawReasoningAlt == null || rawReasoningAlt == Json.Null) {
+                rawReasoning.value
+            } else {
+                (rawReasoningAlt as? Json.Str)?.value ?: error("推理内容不是文字")
+            }
+        }
+        rawReasoningAlt != null && rawReasoningAlt != Json.Null ->
+            (rawReasoningAlt as? Json.Str)?.value ?: error("推理内容不是文字")
+        else -> ""
+    }
+    return Delta(text, reasoning, finished)
 }
 
 internal fun deltaText(json: String): String = parseDelta(json).text
+internal fun deltaReasoning(json: String): String = parseDelta(json).reasoning

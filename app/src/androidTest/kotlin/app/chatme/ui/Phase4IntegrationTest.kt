@@ -1,0 +1,318 @@
+package app.chatme.ui
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.net.Uri
+import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.room.Room
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import app.chatme.MainActivity
+import app.chatme.data.AppDb
+import app.chatme.data.ConversationEntity
+import app.chatme.data.MessageEntity
+import app.chatme.data.ModelEntity
+import app.chatme.data.ProviderEntity
+import app.chatme.data.recoverStorage
+import app.chatme.net.Api
+import io.ratex.RaTeXRenderer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+@RunWith(AndroidJUnit4::class)
+class Phase4IntegrationTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private lateinit var db: AppDb
+    private lateinit var server: MockWebServer
+    private lateinit var api: Api
+    private lateinit var vm: ChatViewModel
+    private var store = ViewModelStore()
+    private lateinit var pickedDir: File
+    private val model = ModelEntity("m1", "p", "reasoner", "推理模型", "NO", "unknown", null, null, "low,high", false, 1)
+
+    @Before
+    fun setup() = runBlocking {
+        pickedDir = File(context.cacheDir, "phase4-picked-${UUID.randomUUID()}").apply { check(mkdirs()) }
+        db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).build()
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+        val serverCerts = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val clientCerts = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        server = MockWebServer()
+        server.useHttps(serverCerts.sslSocketFactory(), false)
+        server.start()
+        api = Api(
+            OkHttpClient.Builder()
+                .sslSocketFactory(clientCerts.sslSocketFactory(), clientCerts.trustManager)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .build(),
+        )
+        db.providers().upsert(ProviderEntity("p", "测试供应商", server.url("/v1").toString(), "openai", 1, 1))
+        db.models().upsert(listOf(model))
+        db.chat().upsertConversation(ConversationEntity("c1", "初始对话", "p", "m1", 1, 1, "high"))
+        createVm()
+    }
+
+    private suspend fun createVm() = withContext(Dispatchers.Main) {
+        vm = ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" })
+        store.put("chat", vm)
+    }
+
+    @After
+    fun cleanup() = runBlocking {
+        withContext(Dispatchers.Main) { store.clear() }
+        server.shutdown()
+        db.close()
+        pickedDir.listFiles().orEmpty().forEach { check(it.delete()) }
+        check(pickedDir.delete())
+    }
+
+    private suspend fun waitFor(predicate: (ChatState) -> Boolean): ChatState =
+        withTimeout(5000) { vm.state.first(predicate) }
+
+    @Test
+    fun historySearchMatchesTitleAndActiveBodyEscapesWildcardsAndScales() = runBlocking {
+        db.chat().upsertConversation(ConversationEntity("t-title", "量子力学笔记", "p", "m1", 10, 10))
+        db.chat().upsertConversation(ConversationEntity("t-body", "日常记录", "p", "m1", 20, 20))
+        db.chat().upsertMessage(MessageEntity("m-active", "t-body", null, "assistant", "这里提到了 100% 折扣和 _下划线_ 与 C:\\路径", 21, true, "complete"))
+        db.chat().upsertMessage(MessageEntity("m-inactive", "t-title", null, "assistant", "隐藏失效关键词INACTIVE_ONLY", 11, false, "complete"))
+
+        // Seed 200 extra conversations to verify long history search stays fast
+        for (i in 1..200) {
+            val id = "bulk-$i"
+            db.chat().upsertConversation(ConversationEntity(id, "归档对话 $i", "p", "m1", 100L + i, 100L + i))
+            db.chat().upsertMessage(MessageEntity("bm-$i", id, null, "assistant", "普通历史消息内容第 $i 条", 100L + i, true, "complete"))
+        }
+
+        val startMs = System.currentTimeMillis()
+        val byTitle = vm.searchHistory("量子力学").first()
+        assertEquals(listOf("t-title"), byTitle.map { it.id })
+        assertNull(byTitle.single().matchedText)
+
+        val byBody = vm.searchHistory("100%").first()
+        assertEquals(listOf("t-body"), byBody.map { it.id })
+        assertTrue(byBody.single().matchedText!!.contains("100%"))
+
+        // Bare `%` must be escaped and NOT match all 200+ conversations
+        val percentOnly = vm.searchHistory("%").first()
+        assertEquals(listOf("t-body"), percentOnly.map { it.id })
+
+        val underscoreOnly = vm.searchHistory("_下划线_").first()
+        assertEquals(listOf("t-body"), underscoreOnly.map { it.id })
+
+        val backslashOnly = vm.searchHistory("""C:\路径""").first()
+        assertEquals(listOf("t-body"), backslashOnly.map { it.id })
+
+        // Inactive messages are excluded
+        assertTrue(vm.searchHistory("INACTIVE_ONLY").first().isEmpty())
+
+        // Abnormal queries: control chars, blank, overlong
+        val allOnBlank = vm.searchHistory("  \u0000  ").first()
+        assertEquals(203, allOnBlank.size)
+        assertTrue(vm.searchHistory("x".repeat(500)).first().isEmpty())
+
+        val elapsedMs = System.currentTimeMillis() - startMs
+        assertTrue("search over 200+ chats took too long: ${elapsedMs}ms", elapsedMs < 3000)
+    }
+
+    @Test
+    fun reasoningStreamsCheckpointsPersistsWithoutFabricationAndSurvivesStop() = runBlocking {
+        withContext(Dispatchers.Main) { vm.open("c1") }
+        waitFor { it.conversationId == "c1" && !it.loading }
+
+        // 1. Real reasoning + answer stored separately, restored in fresh VM, not sent back as content
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先检查边界条件\"}}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"最终结论是 42\"}}]}\n\n" +
+                    "data: [DONE]\n\n",
+            ),
+        )
+        withContext(Dispatchers.Main) {
+            vm.editDraft("问题一")
+            vm.send()
+        }
+        waitFor { !it.sending && it.messages.any { m -> m.text == "最终结论是 42" && m.status == "complete" } }
+        val reply1 = db.chat().messages("c1").last()
+        assertEquals("先检查边界条件", reply1.reasoning)
+        assertEquals("最终结论是 42", reply1.text)
+
+        // 2. Ordinary reply without reasoning never fabricates reasoning; previous reasoning not stuffed into request
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"普通回答\"}}]}\n\n" +
+                    "data: [DONE]\n\n",
+            ),
+        )
+        withContext(Dispatchers.Main) {
+            vm.editDraft("问题二")
+            vm.send()
+        }
+        waitFor { !it.sending && it.messages.any { m -> m.text == "普通回答" && m.status == "complete" } }
+        server.takeRequest(5, TimeUnit.SECONDS) // first request
+        val secondReqBody = server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8()
+        assertTrue(secondReqBody.contains("最终结论是 42"))
+        assertFalse("reasoning must not leak into history content", secondReqBody.contains("先检查边界条件"))
+        assertEquals("", db.chat().messages("c1").last().reasoning)
+
+        // 3. Reopen in a fresh ViewModel restores separate reasoning
+        withContext(Dispatchers.Main) { store.clear(); store = ViewModelStore() }
+        createVm()
+        withContext(Dispatchers.Main) { vm.open("c1") }
+        val restored = waitFor { it.conversationId == "c1" && !it.loading }
+        assertEquals("先检查边界条件", restored.messages.first { it.text == "最终结论是 42" }.reasoning)
+
+        // 4. Streaming stop preserves checkpointed reasoning & partial answer
+        val chunk1 = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"正在推理中\"}}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{\"content\":\"部分正文\"}}]}\n\n" +
+            ":".padEnd(512, ' ') + "\n\n"
+        val chunk2 = "data: {\"choices\":[{\"delta\":{\"content\":\"后续内容\"}}]}\n\ndata: [DONE]\n\n"
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(chunk1 + chunk2)
+                .throttleBody(chunk1.toByteArray().size.toLong(), 4, TimeUnit.SECONDS),
+        )
+        withContext(Dispatchers.Main) {
+            vm.editDraft("会停止的问题")
+            vm.send()
+        }
+        waitFor { it.sending && it.messages.any { m -> m.reasoning == "正在推理中" && m.text == "部分正文" } }
+        // Wait for 1s checkpoint to flush reasoning + text to Room before stopping
+        withTimeout(3000) {
+            while (db.chat().messages("c1").lastOrNull()?.reasoning != "正在推理中") delay(50)
+        }
+        withContext(Dispatchers.Main) { vm.stop() }
+        waitFor { !it.sending }
+        val stopped = db.chat().messages("c1").last()
+        assertEquals("stopped", stopped.status)
+        assertEquals("正在推理中", stopped.reasoning)
+        assertEquals("部分正文", stopped.text)
+
+        // 5. Recovery marks unfinished streaming message interrupted while preserving reasoning + text
+        db.chat().upsertMessage(MessageEntity("inflight", "c1", null, "assistant", "已落盘正文", 999, true, "streaming", "已落盘推理"))
+        recoverStorage(db, pickedDir)
+        val recovered = db.chat().messages("c1").first { it.id == "inflight" }
+        assertEquals("interrupted", recovered.status)
+        assertEquals("已落盘推理", recovered.reasoning)
+        assertEquals("已落盘正文", recovered.text)
+    }
+
+    @Test
+    fun ratexRendersValidMathAndDegradesGracefullyOnInvalidLatex() = runBlocking {
+        val inlineRes = renderLatexCached(context, "a_1 + b_1 = c^2", displayMode = false, colorArgb = Color.BLACK)
+        assertTrue("expected inline LaTeX Ready, got $inlineRes", inlineRes is MathRenderResult.Ready)
+        val blockRes = renderLatexCached(context, """\int_0^1 \frac{x^2}{2}\,dx = \frac{1}{6}""", displayMode = true, colorArgb = Color.BLACK)
+        assertTrue("expected block LaTeX Ready, got $blockRes", blockRes is MathRenderResult.Ready)
+
+        val renderer = RaTeXRenderer((blockRes as MathRenderResult.Ready).displayList, 36f)
+        assertTrue(renderer.widthPx > 0f)
+        assertTrue(renderer.totalHeightPx > 0f)
+        val bitmap = Bitmap.createBitmap(
+            renderer.widthPx.toInt().coerceAtLeast(1) + 4,
+            renderer.totalHeightPx.toInt().coerceAtLeast(1) + 4,
+            Bitmap.Config.ARGB_8888,
+        )
+        try {
+            renderer.draw(Canvas(bitmap))
+        } finally {
+            bitmap.recycle()
+        }
+
+        val broken = renderLatexCached(context, """\frac{1}{""", displayMode = true, colorArgb = Color.BLACK)
+        assertTrue("unclosed brace must degrade to Failed", broken is MathRenderResult.Failed)
+
+        val unknownCmd = renderLatexCached(context, """\definitelynotacommand{x}""", displayMode = false, colorArgb = Color.BLACK)
+        assertTrue("unknown command must degrade to Failed", unknownCmd is MathRenderResult.Failed)
+
+        val tooLong = renderLatexCached(context, "x+".repeat(1500) + "1", displayMode = true, colorArgb = Color.BLACK)
+        assertTrue("overlong formula must degrade to Failed", tooLong is MathRenderResult.Failed)
+    }
+
+    @Test
+    fun copyToClipboardPreservesExactAnswerAndCodeFormatting() = runBlocking {
+        val answer = "第一行答案\n\n公式：\$a_1 + b_1\$"
+        val code = "fun demo() {\n    val x = 1\n    println(x)\n}"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            var focused = false
+            withTimeout(5000) {
+                while (!focused) {
+                    scenario.onActivity { activity -> focused = activity.hasWindowFocus() }
+                    if (!focused) delay(50)
+                }
+            }
+            var copiedAnswer: String? = null
+            var copiedCode: String? = null
+            scenario.onActivity { activity ->
+                val manager = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                copyToClipboard(activity, "reply", answer)
+                copiedAnswer = manager.primaryClip?.getItemAt(0)?.text?.toString()
+                copyToClipboard(activity, "code", code)
+                copiedCode = manager.primaryClip?.getItemAt(0)?.text?.toString()
+            }
+            assertEquals(answer, copiedAnswer)
+            assertEquals(code, copiedCode)
+        }
+    }
+
+    @Test
+    fun imageExportCopiesPersistedFileAndPrivateFilesDirIsNotExposedByFileProvider() = runBlocking {
+        val privateDir = File(context.filesDir, "picked").apply { mkdirs() }
+        val privateImage = File(privateDir, "export-test-${UUID.randomUUID()}.png")
+        val targetFile = File(context.cacheDir, "exported-${UUID.randomUUID()}.png")
+        val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+        try {
+            privateImage.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+
+            // Security check: FileProvider must NOT expose filesDir/picked
+            try {
+                FileProvider.getUriForFile(context, "${context.packageName}.files", privateImage)
+                fail("FileProvider must not expose private filesDir")
+            } catch (_: IllegalArgumentException) {
+                // expected
+            }
+
+            // Export through ContentResolver URI (same mechanism as SAF CreateDocument)
+            val copied = withContext(Dispatchers.IO) {
+                exportAttachmentToUri(context, privateImage.path, Uri.fromFile(targetFile))
+            }
+            assertEquals(privateImage.length(), copied)
+            assertArrayEquals(privateImage.readBytes(), targetFile.readBytes())
+
+            // Missing file must fail explicitly
+            try {
+                withContext(Dispatchers.IO) {
+                    exportAttachmentToUri(context, File(privateDir, "missing-${UUID.randomUUID()}.png").path, Uri.fromFile(targetFile))
+                }
+                fail("missing source must fail")
+            } catch (e: IllegalArgumentException) {
+                assertTrue(e.message!!.contains("缺失"))
+            }
+        } finally {
+            bitmap.recycle()
+            if (privateImage.exists()) assertTrue(privateImage.delete())
+            if (targetFile.exists()) assertTrue(targetFile.delete())
+        }
+    }
+}

@@ -64,8 +64,8 @@ interface ChatDao {
     @Query("DELETE FROM attachments WHERE conversationId = :id AND messageId IS NULL")
     suspend fun clearDraftAttachments(id: String)
 
-    @Query("UPDATE messages SET text = :text WHERE id = :id AND status = 'streaming'")
-    suspend fun checkpoint(id: String, text: String)
+    @Query("UPDATE messages SET text = :text, reasoning = :reasoning WHERE id = :id AND status = 'streaming'")
+    suspend fun checkpoint(id: String, text: String, reasoning: String = "")
 
     @Query("UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'")
     suspend fun interruptUnfinished()
@@ -84,8 +84,24 @@ interface ChatDao {
     @Query("SELECT * FROM conversations ORDER BY updatedAt DESC")
     fun observeConversations(): Flow<List<ConversationEntity>>
 
-    @Query("SELECT * FROM conversations WHERE title LIKE '%' || :q || '%' ORDER BY updatedAt DESC")
-    fun search(q: String): Flow<List<ConversationEntity>>
+    @Query(
+        """
+        SELECT c.id, c.title, c.updatedAt,
+               (SELECT m.text FROM messages m
+                WHERE m.conversationId = c.id AND m.active = 1
+                  AND m.text LIKE '%' || :escaped || '%' ESCAPE '\'
+                ORDER BY m.createdAt DESC LIMIT 1) AS matchedText
+        FROM conversations c
+        WHERE c.title LIKE '%' || :escaped || '%' ESCAPE '\'
+           OR EXISTS (
+               SELECT 1 FROM messages m
+               WHERE m.conversationId = c.id AND m.active = 1
+                 AND m.text LIKE '%' || :escaped || '%' ESCAPE '\'
+           )
+        ORDER BY c.updatedAt DESC
+        """
+    )
+    fun searchConversations(escaped: String): Flow<List<ConversationSearchHit>>
 
     @Query("SELECT * FROM conversations WHERE id = :id")
     suspend fun conversation(id: String): ConversationEntity?
@@ -122,4 +138,25 @@ interface ChatDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAttachment(row: AttachmentEntity)
+}
+
+data class ConversationSearchHit(
+    val id: String,
+    val title: String,
+    val updatedAt: Long,
+    val matchedText: String?,
+)
+
+private const val MAX_SEARCH_QUERY_CHARS = 200
+
+internal fun normalizeSearchQuery(raw: String): String =
+    raw.filter { it >= ' ' || it == '\t' }.trim().take(MAX_SEARCH_QUERY_CHARS)
+
+internal fun escapeLikeQuery(normalized: String): String = buildString(normalized.length) {
+    normalized.forEach { ch ->
+        when (ch) {
+            '\\', '%', '_' -> append('\\').append(ch)
+            else -> append(ch)
+        }
+    }
 }

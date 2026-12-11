@@ -7,10 +7,13 @@ import androidx.room.withTransaction
 import app.chatme.ChatMeApp
 import app.chatme.data.AppDb
 import app.chatme.data.ConversationEntity
+import app.chatme.data.ConversationSearchHit
 import app.chatme.data.MessageEntity
 import app.chatme.data.ModelEntity
 import app.chatme.data.ProviderEntity
 import app.chatme.data.AttachmentEntity
+import app.chatme.data.escapeLikeQuery
+import app.chatme.data.normalizeSearchQuery
 import app.chatme.data.refreshProviders
 import app.chatme.data.providerCredentials
 import app.chatme.net.Api
@@ -28,8 +31,10 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -519,6 +524,17 @@ class ChatViewModel internal constructor(
         updateSession(session) { it.copy(notice = message) }
     }
 
+    fun searchHistory(query: String): Flow<List<ConversationSearchHit>> {
+        val normalized = normalizeSearchQuery(query)
+        return if (normalized.isEmpty()) {
+            db.chat().observeConversations().map { rows ->
+                rows.map { ConversationSearchHit(it.id, it.title, it.updatedAt, null) }
+            }
+        } else {
+            db.chat().searchConversations(escapeLikeQuery(normalized))
+        }
+    }
+
     fun deleteChat(id: String) {
         deletedSessions.add(id)
         val activeSend = sendJob.takeIf { sendSession == id }
@@ -586,6 +602,7 @@ class ChatViewModel internal constructor(
             var failure: String? = null
             var status = "complete"
             val full = StringBuffer()
+            val fullReasoning = StringBuffer()
             try {
                 val currentFiles = withContext(Dispatchers.IO) {
                     validateFiles(snapshot.pending)
@@ -682,15 +699,30 @@ class ChatViewModel internal constructor(
                     val checkpoint = launch {
                         while (true) {
                             delay(1000)
-                            db.chat().checkpoint(reply.id, full.toString())
+                            db.chat().checkpoint(reply.id, full.toString(), fullReasoning.toString())
                         }
                     }
                     try {
-                        api.streamChat(provider.baseUrl, key, model.remoteId, history,
-                            snapshot.effort.takeIf { it != "default" }) { piece ->
+                        api.streamChat(
+                            provider.baseUrl,
+                            key,
+                            model.remoteId,
+                            history,
+                            snapshot.effort.takeIf { it != "default" },
+                            onReasoningDelta = { piece ->
+                                fullReasoning.append(piece)
+                                updateSession(snapshot.sessionKey) { state ->
+                                    state.copy(messages = state.messages.map {
+                                        if (it.id == reply.id) it.copy(text = full.toString(), reasoning = fullReasoning.toString()) else it
+                                    })
+                                }
+                            },
+                        ) { piece ->
                             full.append(piece)
                             updateSession(snapshot.sessionKey) { state ->
-                                state.copy(messages = state.messages.map { if (it.id == reply.id) it.copy(text = full.toString()) else it })
+                                state.copy(messages = state.messages.map {
+                                    if (it.id == reply.id) it.copy(text = full.toString(), reasoning = fullReasoning.toString()) else it
+                                })
                             }
                         }
                     } finally { checkpoint.cancelAndJoin() }
@@ -704,7 +736,9 @@ class ChatViewModel internal constructor(
             } finally {
                 withContext(NonCancellable) {
                     try {
-                        assistant?.let { db.chat().upsertMessage(it.copy(text = full.toString(), status = status)) }
+                        assistant?.let {
+                            db.chat().upsertMessage(it.copy(text = full.toString(), reasoning = fullReasoning.toString(), status = status))
+                        }
                     } catch (e: Exception) {
                         failure = "保存回复失败：${e.message}"
                     }
@@ -715,7 +749,13 @@ class ChatViewModel internal constructor(
                     } catch (e: Exception) { failure = "草稿保存失败：${e.message}" }
                     updateSession(snapshot.sessionKey) {
                         it.copy(sending = false, notice = failure ?: it.notice,
-                            messages = it.messages.map { message -> if (message.id == assistant?.id) message.copy(text = full.toString(), status = status) else message })
+                            messages = it.messages.map { message ->
+                                if (message.id == assistant?.id) {
+                                    message.copy(text = full.toString(), reasoning = fullReasoning.toString(), status = status)
+                                } else {
+                                    message
+                                }
+                            })
                     }
                 }
             }

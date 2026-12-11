@@ -1,6 +1,7 @@
 package app.chatme.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -8,18 +9,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,13 +32,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.chatme.data.ConversationEntity
+import app.chatme.data.ConversationSearchHit
+import kotlinx.coroutines.flow.Flow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryDrawer(
     conversations: List<ConversationEntity>,
+    onSearch: (String) -> Flow<List<ConversationSearchHit>>,
     onDismiss: () -> Unit,
     onOpen: (String) -> Unit,
     onNew: (String) -> Unit,
@@ -42,18 +52,65 @@ fun HistoryDrawer(
     var pending by remember { mutableStateOf<String?>(null) }
     var naming by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    val initialHits = remember(conversations) {
+        conversations.map { ConversationSearchHit(it.id, it.title, it.updatedAt, null) }
+    }
+    val hits by remember(query) { onSearch(query) }.collectAsState(
+        initial = if (query.isBlank()) initialHits else emptyList(),
+    )
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Button(onClick = { name = ""; naming = true }, Modifier.padding(16.dp)) {
+        Button(onClick = { name = ""; naming = true }, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Icon(Icons.Default.Add, null)
             Text("新建对话")
         }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("搜索标题或消息内容") },
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Default.Search, "搜索历史") },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }) { Icon(Icons.Default.Clear, "清除搜索") }
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        if (query.isNotBlank() && hits.isEmpty()) {
+            Text(
+                "未找到匹配对话",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
         LazyColumn {
-            items(conversations, key = { it.id }) { row ->
+            items(hits, key = { it.id }) { row ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        row.title.ifBlank { "未命名" },
-                        Modifier.weight(1f).clickable { onOpen(row.id) }.padding(16.dp),
-                    )
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clickable { onOpen(row.id) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Text(
+                            row.title.ifBlank { "未命名" },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (query.isNotBlank() && !row.matchedText.isNullOrBlank()) {
+                            Text(
+                                extractSearchSnippet(row.matchedText, query),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
                     IconButton(onClick = { pending = row.id }) { Icon(Icons.Default.Delete, "删除") }
                 }
             }

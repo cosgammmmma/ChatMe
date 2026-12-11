@@ -131,4 +131,52 @@ class ApiTest {
             } catch (e: IOException) { assertNotNull(e.message) }
         }
     }
+
+    @Test
+    fun reasoningDeltasAreSeparatedFromAnswerAndNotFabricated() {
+        val plain = parseDelta("""{"choices":[{"delta":{"content":"普通回答"}}]}""")
+        assertEquals("普通回答", plain.text)
+        assertEquals("", plain.reasoning)
+
+        val deepseek = parseDelta("""{"choices":[{"delta":{"reasoning_content":"先推导一步","content":""}}]}""")
+        assertEquals("", deepseek.text)
+        assertEquals("先推导一步", deepseek.reasoning)
+
+        val altField = parseDelta("""{"choices":[{"delta":{"reasoning":"另一字段推理","content":"结论"}}]}""")
+        assertEquals("结论", altField.text)
+        assertEquals("另一字段推理", altField.reasoning)
+
+        try {
+            parseDelta("""{"choices":[{"delta":{"reasoning_content":123}}]}""")
+            fail("non-string reasoning must fail")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("推理"))
+        }
+    }
+
+    @Test
+    fun streamChatDeliversReasoningAndContentSeparately() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"步骤1\"}}]}\n\n" +
+                        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"步骤2\"}}]}\n\n" +
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"最终答案\"}}]}\n\n" +
+                        "data: [DONE]\n\n",
+                ),
+            )
+            val reasoningPieces = mutableListOf<String>()
+            val answerPieces = mutableListOf<String>()
+            val result = Api().streamChat(
+                server.url("/v1").toString(),
+                "test-key",
+                "model",
+                listOf(ChatTurn("user", "推导一下")),
+                onReasoningDelta = { reasoningPieces.add(it) },
+            ) { answerPieces.add(it) }
+            assertEquals("最终答案", result)
+            assertEquals(listOf("步骤1", "步骤2"), reasoningPieces)
+            assertEquals(listOf("最终答案"), answerPieces)
+        }
+    }
 }

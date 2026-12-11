@@ -1,6 +1,10 @@
 package app.chatme.ui
 
+import android.content.Context
 import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,17 +27,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 
 private data class Preview(
     val image: ImageBitmap? = null,
@@ -51,7 +59,11 @@ internal fun AttachmentPreview(
     onConfigure: ((PdfMode, String) -> Unit)? = null,
     onClose: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var result by remember(file.path, file.doc, file.text) { mutableStateOf<Preview?>(null) }
+    var saving by remember(file.path) { mutableStateOf(false) }
+    var saveNotice by remember(file.path) { mutableStateOf("") }
     var selectedMode by remember(file.path, file.doc?.pdfMode) { mutableStateOf(file.doc?.pdfMode ?: PdfMode.TEXT) }
     var rangeInput by remember(file.path, file.doc?.rangeSpec) {
         mutableStateOf(
@@ -59,6 +71,27 @@ internal fun AttachmentPreview(
                 if (file.doc.totalUnits > 0) "1-${file.doc.totalUnits}" else ""
             }.orEmpty(),
         )
+    }
+    val saveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(file.mime.ifBlank { "application/octet-stream" }),
+    ) { destUri ->
+        if (destUri == null) return@rememberLauncherForActivityResult
+        saving = true
+        saveNotice = ""
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    exportAttachmentToUri(context.applicationContext, file.path, destUri)
+                }
+                saveNotice = "图片已保存"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                saveNotice = "保存失败：${e.message}"
+            } finally {
+                saving = false
+            }
+        }
     }
     LaunchedEffect(file.path, file.doc, file.text) {
         result = withContext(Dispatchers.IO) {
@@ -86,6 +119,7 @@ internal fun AttachmentPreview(
             }
         }
     }
+    val canSaveImage = file.mime.startsWith("image/") && result?.image != null
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(file.name) },
@@ -163,12 +197,77 @@ internal fun AttachmentPreview(
                         }
                     }
                 }
-                preview.image != null -> Image(preview.image, file.name, Modifier.fillMaxWidth().heightIn(max = 420.dp))
+                preview.image != null -> Column {
+                    Image(preview.image, file.name, Modifier.fillMaxWidth().heightIn(max = 400.dp))
+                    if (saveNotice.isNotEmpty()) {
+                        Text(
+                            saveNotice,
+                            fontSize = 12.sp,
+                            color = if (saveNotice.startsWith("保存失败")) Color(0xFFB3261E) else Color.Gray,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
                 else -> SelectionContainer { Text(preview.text, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) }
             }
         },
+        dismissButton = if (canSaveImage) {
+            {
+                TextButton(
+                    enabled = !saving,
+                    onClick = { saveLauncher.launch(suggestedExportName(file.name, file.mime)) },
+                ) {
+                    Text(if (saving) "保存中…" else "保存图片")
+                }
+            }
+        } else {
+            null
+        },
         confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
     )
+}
+
+internal fun suggestedExportName(name: String, mime: String): String {
+    val sanitized = name
+        .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+        .trim()
+        .trimStart('.')
+        .ifBlank { "chatme-image" }
+    val ext = when (mime.lowercase()) {
+        "image/png" -> ".png"
+        "image/jpeg", "image/jpg" -> ".jpg"
+        "image/webp" -> ".webp"
+        "image/gif" -> ".gif"
+        else -> ""
+    }
+    if (ext.isEmpty()) return sanitized
+    val lower = sanitized.lowercase()
+    val hasMatchingExt = when (ext) {
+        ".jpg" -> lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+        else -> lower.endsWith(ext)
+    }
+    if (hasMatchingExt) return sanitized
+    val lastDot = sanitized.lastIndexOf('.')
+    val stem = if (lastDot > 0 && sanitized.length - lastDot <= 6) {
+        sanitized.substring(0, lastDot)
+    } else {
+        sanitized
+    }.ifBlank { "chatme-image" }
+    return "$stem$ext"
+}
+
+internal fun exportAttachmentToUri(context: Context, sourcePath: String, destUri: Uri): Long {
+    val source = File(sourcePath)
+    require(source.isFile && source.length() > 0L) { "原图片文件缺失或为空" }
+    val out = context.contentResolver.openOutputStream(destUri, "w")
+        ?: throw IOException("无法打开系统保存目标")
+    return out.use { output ->
+        source.inputStream().use { input ->
+            val copied = input.copyTo(output)
+            output.flush()
+            copied
+        }
+    }
 }
 
 private fun decodeSampled(path: String): ImageBitmap {
