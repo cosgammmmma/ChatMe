@@ -8,6 +8,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
@@ -51,6 +53,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -61,6 +64,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.chatme.data.MessageEntity
+import app.chatme.data.sanitizeExportFileName
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private sealed interface PendingVisionAction {
     data object Send : PendingVisionAction
@@ -85,8 +93,10 @@ fun ChatScreen(
     onSwitchBranch: (String) -> Unit = {},
     onDeleteMessage: (String) -> Unit = {},
     onUpdateSystemPrompt: (String) -> Unit = {},
+    onBuildExport: (suspend (Boolean) -> Pair<String, String>)? = null,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var imageSession by remember { mutableStateOf(state.sessionKey) }
     var fileSession by remember { mutableStateOf(state.sessionKey) }
     var pendingVisionAction by remember(state.sessionKey) { mutableStateOf<PendingVisionAction?>(null) }
@@ -95,6 +105,38 @@ fun ChatScreen(
     var deletingMessage by remember(state.sessionKey) { mutableStateOf<MessageEntity?>(null) }
     var editingPrompt by remember(state.sessionKey) { mutableStateOf(false) }
     var promptDraft by remember(state.sessionKey) { mutableStateOf("") }
+    var exportingDialog by remember(state.sessionKey) { mutableStateOf(false) }
+
+    val saveMarkdown = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        if (uri != null && onBuildExport != null) {
+            scope.launch {
+                val msg = try {
+                    val (_, content) = onBuildExport(true)
+                    writeUtf8ToUri(context, uri, content)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "导出失败：${e.message}"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val saveJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null && onBuildExport != null) {
+            scope.launch {
+                val msg = try {
+                    val (_, content) = onBuildExport(false)
+                    writeUtf8ToUri(context, uri, content)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "导出失败：${e.message}"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     var previewPendingPath by remember(state.sessionKey) { mutableStateOf<String?>(null) }
     var previewHistory by remember(state.sessionKey) { mutableStateOf<PendingFile?>(null) }
     val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_FILES)) { uris ->
@@ -155,7 +197,10 @@ fun ChatScreen(
             } else if (state.providerName.isNotBlank()) {
                 Text(state.providerName, color = Color.Gray, fontSize = 12.sp)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
                 TextButton(onClick = onPickModel, enabled = !state.loading) {
                     Text(
                         if (state.routeModeId != null) "模式：${routeMode?.name ?: "已删除"}"
@@ -178,6 +223,15 @@ fun ChatScreen(
                     modifier = Modifier.padding(start = 4.dp),
                 ) {
                     Text(if (state.systemPrompt.isNotBlank()) "提示词*" else "提示词")
+                }
+                if (onBuildExport != null && state.conversationId != null && state.messages.isNotEmpty()) {
+                    TextButton(
+                        onClick = { exportingDialog = true },
+                        enabled = !state.loading && !state.sending,
+                        modifier = Modifier.padding(start = 2.dp),
+                    ) {
+                        Text("导出")
+                    }
                 }
             }
         }
@@ -266,6 +320,21 @@ fun ChatScreen(
                             fontSize = 12.sp,
                             color = if (message.status == "failed" || message.status == "interrupted") Color(0xFFB3261E) else Color.Gray,
                             modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    if (message.role == "assistant" && (message.promptTokens != null || message.completionTokens != null)) {
+                        val usageLabel = buildString {
+                            append("用量：")
+                            message.promptTokens?.let { append("输入 $it") }
+                            if (message.promptTokens != null && message.completionTokens != null) append(" / ")
+                            message.completionTokens?.let { append("输出 $it") }
+                            append(" tokens")
+                        }
+                        Text(
+                            usageLabel,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
                         )
                     }
                     state.attachments.filter { it.messageId == message.id }.forEach { attachment ->
@@ -540,7 +609,42 @@ fun ChatScreen(
             dismissButton = { TextButton(onClick = { editingPrompt = false }) { Text("取消") } },
         )
     }
+    if (exportingDialog && onBuildExport != null) {
+        AlertDialog(
+            onDismissRequest = { exportingDialog = false },
+            title = { Text("导出当前对话分支") },
+            text = { Text("仅导出当前展示的活跃分支，不包含任何 API 密钥或本地附件原文件。") },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        exportingDialog = false
+                        saveMarkdown.launch(sanitizeExportFileName(state.conversationTitle, "md"))
+                    }) { Text("Markdown (.md)") }
+                    TextButton(onClick = {
+                        exportingDialog = false
+                        saveJson.launch(sanitizeExportFileName(state.conversationTitle, "json"))
+                    }) { Text("JSON (.json)") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { exportingDialog = false }) { Text("取消") } },
+        )
+    }
 }
+
+internal suspend fun writeUtf8ToUri(context: Context, uri: Uri, content: String): String =
+    withContext(Dispatchers.IO) {
+        try {
+            val out = context.contentResolver.openOutputStream(uri, "wt")
+                ?: context.contentResolver.openOutputStream(uri)
+                ?: error("无法写入目标文件")
+            out.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+            "导出成功"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "写入失败：${e.message}"
+        }
+    }
 
 private fun pendingLabel(file: PendingFile): String {
     val doc = file.doc

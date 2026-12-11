@@ -123,6 +123,7 @@ fun Root(app: ChatMeApp) {
                 vm::switchBranch,
                 vm::deleteMessage,
                 vm::updateSystemPrompt,
+                vm::buildConversationExport,
             )
         }
         if (settings || drawerOffset < drawerWidth) {

@@ -14,11 +14,16 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.chatme.MainActivity
 import app.chatme.data.AppDb
+import app.chatme.data.ChatParameters
 import app.chatme.data.ConversationEntity
 import app.chatme.data.MessageEntity
 import app.chatme.data.ModelEntity
 import app.chatme.data.ProviderEntity
+import app.chatme.data.exportKeylessBackup
+import app.chatme.data.importKeylessBackup
 import app.chatme.data.recoverStorage
+import app.chatme.data.saveChatParameters
+import app.chatme.data.serializeKeylessBackup
 import app.chatme.net.Api
 import io.ratex.RaTeXRenderer
 import kotlinx.coroutines.Dispatchers
@@ -374,6 +379,87 @@ class Phase4IntegrationTest {
             bitmap.recycle()
             if (privateImage.exists()) assertTrue(privateImage.delete())
             if (targetFile.exists()) assertTrue(targetFile.delete())
+        }
+    }
+
+    @Test
+    fun chatParametersUsageExportAndKeylessBackupRoundTrip() = runBlocking {
+        // Test local HTTP provider (no TLS, optional blank API key) + params + context limit + usage + export + backup restore
+        val server = MockWebServer()
+        try {
+            server.start()
+            val localUrl = server.url("/v1").toString()
+            db.providers().upsert(ProviderEntity("p-local", "Ollama", localUrl, "openai", 1, 1))
+            val model = ModelEntity("m-local", "p-local", "llama3", "Llama 3", "NO", "manual", 8192, 2048, "default", false, 1, manual = true)
+            db.models().upsert(listOf(model))
+            // Pre-populate 1 prior completed turn and set contextMessages = 1 (single-turn mode)
+            db.chat().upsertConversation(ConversationEntity("c-p4", "阶段4测试", "p-local", "m-local", 1, 2, "default", currentLeafId = "a-old"))
+            db.chat().upsertMessage(MessageEntity("u-old", "c-p4", null, "user", "OLD_SHOULD_BE_TRIMMED", 1, true, "complete"))
+            db.chat().upsertMessage(MessageEntity("a-old", "c-p4", "u-old", "assistant", "OLD_REPLY", 2, true, "complete"))
+            saveChatParameters(db, ChatParameters(temperature = 0.4f, topP = 0.85f, maxTokens = 256, contextMessages = 1))
+
+            server.enqueue(
+                MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"本地响应\"},\"finish_reason\":\"stop\"}]}\n\n" +
+                        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":21,\"completion_tokens\":14}}\n\n" +
+                        "data: [DONE]\n\n",
+                ),
+            )
+
+            // Key returns null -> local HTTP works without API key
+            val localVm = withContext(Dispatchers.Main) {
+                ChatViewModel(db, Api(), { null }, { "" }, pickedDir, { "" })
+            }
+            withTimeout(5000) { localVm.state.first { !it.recovering } }
+            localVm.open("c-p4")
+            withTimeout(5000) { localVm.state.first { it.conversationId == "c-p4" && !it.loading } }
+            localVm.editDraft("NEW_TURN_ONLY")
+            localVm.send()
+            val settled = withTimeout(5000) {
+                localVm.state.first { s -> !s.sending && s.messages.any { it.text == "本地响应" && it.status == "complete" } }
+            }
+            val replyMsg = settled.messages.last()
+            assertEquals(21, replyMsg.promptTokens)
+            assertEquals(14, replyMsg.completionTokens)
+
+            val req = server.takeRequest(5, TimeUnit.SECONDS)!!
+            assertNull(req.getHeader("Authorization"))
+            val body = req.body.readUtf8()
+            assertTrue(body.contains("\"temperature\":0.4"))
+            assertTrue(body.contains("\"top_p\":0.85"))
+            assertTrue(body.contains("\"max_tokens\":256"))
+            assertTrue(body.contains("NEW_TURN_ONLY"))
+            assertFalse("contextMessages=1 must trim prior turns", body.contains("OLD_SHOULD_BE_TRIMMED"))
+
+            // Verify conversation export (Markdown & JSON)
+            val (mdName, mdText) = localVm.buildConversationExport(markdown = true)
+            assertTrue(mdName.endsWith(".md"))
+            assertTrue(mdText.contains("本地响应"))
+            assertTrue(mdText.contains("输入 21 / 输出 14 tokens"))
+            val (jsonName, jsonText) = localVm.buildConversationExport(markdown = false)
+            assertTrue(jsonName.endsWith(".json"))
+            assertTrue(jsonText.contains("\"promptTokens\":21"))
+
+            // Verify keyless backup & restore into a brand new database
+            val backupJson = serializeKeylessBackup(exportKeylessBackup(db))
+            assertTrue(backupJson.contains("\"includesKeys\":false"))
+            val restoredDb = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).build()
+            try {
+                val summary = importKeylessBackup(restoredDb, backupJson)
+                assertEquals(2, summary.providers)
+                assertEquals(2, summary.models)
+                assertEquals(2, summary.conversations)
+                assertEquals(4, summary.messages)
+                assertNotNull(restoredDb.providers().get("p-local"))
+                val restoredReply = restoredDb.chat().messages("c-p4").first { it.text == "本地响应" }
+                assertEquals(21, restoredReply.promptTokens)
+                assertEquals(14, restoredReply.completionTokens)
+                assertEquals("0.4", restoredDb.settings().get("chat_temperature"))
+            } finally {
+                restoredDb.close()
+            }
+        } finally {
+            server.shutdown()
         }
     }
 }

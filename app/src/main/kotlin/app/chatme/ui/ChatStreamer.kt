@@ -3,6 +3,7 @@ package app.chatme.ui
 import androidx.room.withTransaction
 import app.chatme.data.AppDb
 import app.chatme.data.AttachmentEntity
+import app.chatme.data.ChatParameters
 import app.chatme.data.ConversationEntity
 import app.chatme.data.KEY_GLOBAL_SYSTEM_PROMPT
 import app.chatme.data.MessageEntity
@@ -10,11 +11,14 @@ import app.chatme.data.ModelEntity
 import app.chatme.data.ProviderEntity
 import app.chatme.data.branchAttachments
 import app.chatme.data.computeBranchInfos
+import app.chatme.data.loadChatParameters
 import app.chatme.data.providerCredentials
 import app.chatme.data.resolveBranchPath
 import app.chatme.data.syncActiveBranch
 import app.chatme.net.Api
+import app.chatme.net.ChatOptions
 import app.chatme.net.ChatTurn
+import app.chatme.net.ChatUsage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +36,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 internal const val STREAM_UI_THROTTLE_MS = 64L
 
@@ -55,6 +60,7 @@ internal class ChatStreamer(
         val model: ModelEntity,
         val effort: String,
         val systemPrompt: String,
+        val params: ChatParameters,
     )
 
     private var sendJob: Job? = null
@@ -77,6 +83,7 @@ internal class ChatStreamer(
 
     private suspend fun resolveSendTarget(snapshot: ChatState): SendTarget {
         val globalPrompt = db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT).orEmpty()
+        val params = loadChatParameters(db)
         val convPrompt = db.chat().conversation(snapshot.conversationId ?: snapshot.sessionKey)?.systemPrompt ?: snapshot.systemPrompt
         val modeId = snapshot.routeModeId
         if (modeId != null) {
@@ -101,7 +108,7 @@ internal class ChatStreamer(
             checkNotNull(routeCase)
             checkNotNull(currentModel)
             val (provider, key) = providerCredentials(db, routeCase.providerId, keyFor)
-            return SendTarget(provider, key, currentModel, routeCase.effort, resolveSystemPrompt(currentModel, convPrompt, globalPrompt))
+            return SendTarget(provider, key, currentModel, routeCase.effort, resolveSystemPrompt(currentModel, convPrompt, globalPrompt), params)
         }
         val model = checkNotNull(snapshot.model)
         val providerId = checkNotNull(snapshot.providerId)
@@ -113,7 +120,7 @@ internal class ChatStreamer(
             error(currentIssue)
         }
         checkNotNull(currentModel)
-        return SendTarget(provider, key, currentModel, snapshot.effort, resolveSystemPrompt(currentModel, convPrompt, globalPrompt))
+        return SendTarget(provider, key, currentModel, snapshot.effort, resolveSystemPrompt(currentModel, convPrompt, globalPrompt), params)
     }
 
     fun editMessage(messageId: String, newText: String, confirmed: Boolean = false) {
@@ -152,6 +159,7 @@ internal class ChatStreamer(
             var status = "complete"
             val full = StringBuffer()
             val fullReasoning = StringBuffer()
+            val usageRef = AtomicReference<ChatUsage?>(null)
             try {
                 val sendTarget = resolveSendTarget(snapshot)
                 val currentModel = sendTarget.model
@@ -170,11 +178,17 @@ internal class ChatStreamer(
                 }
                 val requestPath = ancestorPath + newUser
                 val requestAttachments = ancestorAttachments + clonedAttachments
-                val includedIds = includedHistory(requestPath).map { it.id }.toSet()
+                val includedIds = trimHistoryForContext(includedHistory(requestPath), sendTarget.params.contextMessages).map { it.id }.toSet()
                 val hasImages = requestAttachments.any { it.mime.startsWith("image/") && it.messageId in includedIds }
                 if (hasImages && currentModel.vision == "NO") error("当前模型仅支持文字，不能发送图片")
                 if (hasImages && currentModel.vision == "UNKNOWN" && !confirmed) error("看图能力已变化，请确认后重新发送")
-                val history = requestHistoryForPath(currentModel, requestPath, requestAttachments, sendTarget.systemPrompt)
+                val history = requestHistoryForPath(
+                    currentModel,
+                    requestPath,
+                    requestAttachments,
+                    sendTarget.systemPrompt,
+                    sendTarget.params.contextMessages,
+                )
                 withContext(Dispatchers.IO) { validateRequest(history, pickedDir) }
                 writes.withLock {
                     require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
@@ -197,7 +211,7 @@ internal class ChatStreamer(
                         )
                     }
                 }
-                streamReply(snapshot.sessionKey, sendTarget.provider, sendTarget.key, currentModel, sendTarget.effort, history, newReply, full, fullReasoning)
+                streamReply(snapshot.sessionKey, sendTarget, history, newReply, full, fullReasoning, usageRef)
             } catch (e: CancellationException) {
                 status = "stopped"
                 throw e
@@ -205,7 +219,7 @@ internal class ChatStreamer(
                 status = "failed"
                 failure = "请求失败：${e.message}"
             } finally {
-                finalizeReply(snapshot, assistant, full, fullReasoning, status, failure, restoreDraftOnFailure = false, persistDraft = false)
+                finalizeReply(snapshot, assistant, full, fullReasoning, usageRef.get(), status, failure, restoreDraftOnFailure = false, persistDraft = false)
             }
         }
     }
@@ -240,6 +254,7 @@ internal class ChatStreamer(
             var status = "complete"
             val full = StringBuffer()
             val fullReasoning = StringBuffer()
+            val usageRef = AtomicReference<ChatUsage?>(null)
             try {
                 val sendTarget = resolveSendTarget(snapshot)
                 val currentModel = sendTarget.model
@@ -250,11 +265,17 @@ internal class ChatStreamer(
                     ?: error("找不到对应的提问消息")
                 val userPath = resolveBranchPath(allMessages, userMsg.id)
                 val pathAttachments = branchAttachments(userPath, allAttachments)
-                val includedIds = includedHistory(userPath).map { it.id }.toSet()
+                val includedIds = trimHistoryForContext(includedHistory(userPath), sendTarget.params.contextMessages).map { it.id }.toSet()
                 val hasImages = pathAttachments.any { it.mime.startsWith("image/") && it.messageId in includedIds }
                 if (hasImages && currentModel.vision == "NO") error("当前模型仅支持文字，不能发送图片")
                 if (hasImages && currentModel.vision == "UNKNOWN" && !confirmed) error("看图能力已变化，请确认后重新发送")
-                val history = requestHistoryForPath(currentModel, userPath, pathAttachments, sendTarget.systemPrompt)
+                val history = requestHistoryForPath(
+                    currentModel,
+                    userPath,
+                    pathAttachments,
+                    sendTarget.systemPrompt,
+                    sendTarget.params.contextMessages,
+                )
                 withContext(Dispatchers.IO) { validateRequest(history, pickedDir) }
                 val now = System.currentTimeMillis()
                 val newReply = MessageEntity(UUID.randomUUID().toString(), id, userMsg.id, "assistant", "", now, true, "streaming")
@@ -276,7 +297,7 @@ internal class ChatStreamer(
                         )
                     }
                 }
-                streamReply(snapshot.sessionKey, sendTarget.provider, sendTarget.key, currentModel, sendTarget.effort, history, newReply, full, fullReasoning)
+                streamReply(snapshot.sessionKey, sendTarget, history, newReply, full, fullReasoning, usageRef)
             } catch (e: CancellationException) {
                 status = "stopped"
                 throw e
@@ -284,7 +305,7 @@ internal class ChatStreamer(
                 status = "failed"
                 failure = "请求失败：${e.message}"
             } finally {
-                finalizeReply(snapshot, assistant, full, fullReasoning, status, failure, restoreDraftOnFailure = false, persistDraft = false)
+                finalizeReply(snapshot, assistant, full, fullReasoning, usageRef.get(), status, failure, restoreDraftOnFailure = false, persistDraft = false)
             }
         }
     }
@@ -323,6 +344,7 @@ internal class ChatStreamer(
             var status = "complete"
             val full = StringBuffer()
             val fullReasoning = StringBuffer()
+            val usageRef = AtomicReference<ChatUsage?>(null)
             try {
                 val currentFiles = withContext(Dispatchers.IO) {
                     validateFiles(snapshot.pending)
@@ -362,11 +384,23 @@ internal class ChatStreamer(
                 }
                 val allAttachments = db.chat().attachments(id)
                 val currentAttachments = branchAttachments(currentPath, allAttachments)
+                val priorLimit = sendTarget.params.contextMessages?.let { (it - 1).coerceAtLeast(0) }
+                val includedIds = if (priorLimit == 0) emptySet() else {
+                    trimHistoryForContext(includedHistory(currentPath), priorLimit).map { m -> m.id }.toSet()
+                }
                 val actualImages = currentFiles.any { it.attachedImages().isNotEmpty() } ||
-                    currentAttachments.any { it.mime.startsWith("image/") && it.messageId in includedHistory(currentPath).map { m -> m.id } }
+                    currentAttachments.any { it.mime.startsWith("image/") && it.messageId in includedIds }
                 if (actualImages && currentModel.vision == "NO") error("当前模型仅支持文字，不能发送图片")
                 if (actualImages && currentModel.vision == "UNKNOWN" && !confirmed) error("看图能力已变化，请确认后重新发送")
-                val history = requestHistory(currentModel, currentPath, userText, currentFiles, currentAttachments, sendTarget.systemPrompt)
+                val history = requestHistory(
+                    currentModel,
+                    currentPath,
+                    userText,
+                    currentFiles,
+                    currentAttachments,
+                    sendTarget.systemPrompt,
+                    sendTarget.params.contextMessages,
+                )
                 withContext(Dispatchers.IO) { validateRequest(history, pickedDir) }
                 val user = MessageEntity(UUID.randomUUID().toString(), id, currentPath.lastOrNull()?.id, "user", userText, now, true)
                 val reply = MessageEntity(UUID.randomUUID().toString(), id, user.id, "assistant", "", now + 1, true, "streaming")
@@ -440,7 +474,7 @@ internal class ChatStreamer(
                     }
                     saveInput(snapshot.sessionKey, snapshot, null)
                 }
-                streamReply(snapshot.sessionKey, sendTarget.provider, sendTarget.key, currentModel, sendTarget.effort, history, reply, full, fullReasoning)
+                streamReply(snapshot.sessionKey, sendTarget, history, reply, full, fullReasoning, usageRef)
             } catch (e: CancellationException) {
                 status = "stopped"
                 throw e
@@ -448,21 +482,19 @@ internal class ChatStreamer(
                 status = "failed"
                 failure = "请求失败：${e.message}"
             } finally {
-                finalizeReply(snapshot, assistant, full, fullReasoning, status, failure, restoreDraftOnFailure = userStored, persistDraft = true)
+                finalizeReply(snapshot, assistant, full, fullReasoning, usageRef.get(), status, failure, restoreDraftOnFailure = userStored, persistDraft = true)
             }
         }
     }
 
     private suspend fun streamReply(
         sessionKey: String,
-        provider: ProviderEntity,
-        key: String,
-        model: ModelEntity,
-        effort: String,
+        target: SendTarget,
         history: List<ChatTurn>,
         reply: MessageEntity,
         full: StringBuffer,
         fullReasoning: StringBuffer,
+        usageRef: AtomicReference<ChatUsage?>,
     ) {
         val uiDirty = AtomicBoolean(false)
         val firstToken = AtomicBoolean(true)
@@ -492,15 +524,22 @@ internal class ChatStreamer(
             }
             try {
                 api.streamChat(
-                    provider.baseUrl,
-                    key,
-                    model.remoteId,
-                    history,
-                    effort.takeIf { it != "default" },
+                    baseUrl = target.provider.baseUrl,
+                    apiKey = target.key,
+                    model = target.model.remoteId,
+                    messages = history,
+                    effort = target.effort.takeIf { it != "default" },
                     onReasoningDelta = { piece ->
                         fullReasoning.append(piece)
                         if (firstToken.compareAndSet(true, false)) flushUi() else uiDirty.set(true)
                     },
+                    kind = target.provider.kind,
+                    options = ChatOptions(
+                        temperature = target.params.temperature,
+                        topP = target.params.topP,
+                        maxTokens = target.params.maxTokens,
+                    ),
+                    onUsage = { usage -> usageRef.set(usage) },
                 ) { piece ->
                     full.append(piece)
                     if (firstToken.compareAndSet(true, false)) flushUi() else uiDirty.set(true)
@@ -517,6 +556,7 @@ internal class ChatStreamer(
         assistant: MessageEntity?,
         full: StringBuffer,
         fullReasoning: StringBuffer,
+        usage: ChatUsage?,
         status: String,
         initialFailure: String?,
         restoreDraftOnFailure: Boolean,
@@ -526,7 +566,15 @@ internal class ChatStreamer(
             var failure = initialFailure
             try {
                 assistant?.let {
-                    db.chat().upsertMessage(it.copy(text = full.toString(), reasoning = fullReasoning.toString(), status = status))
+                    db.chat().upsertMessage(
+                        it.copy(
+                            text = full.toString(),
+                            reasoning = fullReasoning.toString(),
+                            status = status,
+                            promptTokens = usage?.promptTokens,
+                            completionTokens = usage?.completionTokens,
+                        ),
+                    )
                 }
             } catch (e: Exception) {
                 failure = "保存回复失败：${e.message}"
@@ -545,7 +593,13 @@ internal class ChatStreamer(
                     notice = failure ?: it.notice,
                     messages = it.messages.map { message ->
                         if (message.id == assistant?.id) {
-                            message.copy(text = full.toString(), reasoning = fullReasoning.toString(), status = status)
+                            message.copy(
+                                text = full.toString(),
+                                reasoning = fullReasoning.toString(),
+                                status = status,
+                                promptTokens = usage?.promptTokens,
+                                completionTokens = usage?.completionTokens,
+                            )
                         } else {
                             message
                         }

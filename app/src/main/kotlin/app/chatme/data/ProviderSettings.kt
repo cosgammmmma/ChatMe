@@ -1,27 +1,39 @@
 package app.chatme.data
 
 import androidx.room.withTransaction
+import app.chatme.net.PROVIDER_OPENAI
+import app.chatme.net.isLocalHttpUrl
 import app.chatme.net.modelsUrl
+import app.chatme.net.normalizeProviderKind
 import app.chatme.secure.Keys
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.util.UUID
 
-class ProviderInput private constructor(val name: String, val url: String, val key: String) {
+class ProviderInput private constructor(
+    val name: String,
+    val url: String,
+    val key: String,
+    val kind: String = PROVIDER_OPENAI,
+) {
     companion object {
-        fun parse(name: String, url: String, key: String): ProviderInput {
+        fun parse(name: String, url: String, key: String, kind: String = PROVIDER_OPENAI): ProviderInput {
             val label = name.trim()
             require(label.isNotEmpty() && label.length <= 80 && label.none { it.code < 32 }) { "供应商名称需要 1—80 个可见字符" }
+            val protocol = normalizeProviderKind(kind)
             val base = url.trim().trimEnd('/')
-            modelsUrl(base)
-            require(base.toHttpUrl().isHttps) { "接口地址必须使用 HTTPS" }
+            modelsUrl(base, protocol)
+            val isLocalHttp = isLocalHttpUrl(base)
             val secret = key.trim()
-            require(secret.isNotEmpty() && secret.length <= 4096 && secret.all { it.code in 33..126 }) { "密钥必须是不含空白的可见 ASCII 字符" }
-            return ProviderInput(label, base, secret)
+            if (secret.isEmpty()) {
+                require(isLocalHttp) { "密钥必须是不含空白的可见 ASCII 字符" }
+            } else {
+                require(secret.length <= 4096 && secret.all { it.code in 33..126 }) { "密钥必须是不含空白的可见 ASCII 字符" }
+            }
+            return ProviderInput(label, base, secret, protocol)
         }
     }
 }
@@ -32,7 +44,10 @@ internal suspend fun providerCredentials(db: AppDb, id: String, keyFor: (String)
     providerWrites.withLock {
         withContext(Dispatchers.IO) {
             val provider = db.providers().get(id) ?: error("供应商已不存在")
-            provider to (keyFor(id) ?: error("这个服务还没有密钥"))
+            val secret = keyFor(id)
+            if (secret != null) return@withContext provider to secret
+            if (isLocalHttpUrl(provider.baseUrl)) return@withContext provider to ""
+            error("这个服务还没有密钥")
         }
     }
 
@@ -47,13 +62,15 @@ internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, input: Pro
             val providerId = old?.id ?: UUID.randomUUID().toString()
             val oldKey = keys.get(providerId)
             val now = System.currentTimeMillis()
-            val row = ProviderEntity(providerId, input.name, input.url, "openai", old?.createdAt ?: now, now, (old?.revision ?: 0) + 1)
+            val row = ProviderEntity(providerId, input.name, input.url, input.kind, old?.createdAt ?: now, now, (old?.revision ?: 0) + 1)
             // Keystore and Room cannot share a transaction; restore the key if the DB write fails.
             try {
-                keys.put(providerId, input.key)
+                if (input.key.isEmpty()) keys.delete(providerId) else keys.put(providerId, input.key)
                 db.withTransaction {
                     db.providers().upsert(row)
-                    if (old != null && old.baseUrl != row.baseUrl) db.models().markAllMissing(providerId, now)
+                    if (old != null && (old.baseUrl != row.baseUrl || old.kind != row.kind)) {
+                        db.models().markAllMissing(providerId, now)
+                    }
                 }
             } catch (e: Exception) {
                 try {

@@ -24,6 +24,8 @@ import app.chatme.data.branchForExport
 import app.chatme.data.computeBranchInfos
 import app.chatme.data.descendToLeaf
 import app.chatme.data.escapeLikeQuery
+import app.chatme.data.exportConversationJson
+import app.chatme.data.exportConversationMarkdown
 import app.chatme.data.gearsOf as dataGearsOf
 import app.chatme.data.nextLeafAfterDelete
 import app.chatme.data.normalizeConversationTitle
@@ -31,6 +33,7 @@ import app.chatme.data.normalizeSearchQuery
 import app.chatme.data.normalizeSystemPrompt
 import app.chatme.data.refreshProviders
 import app.chatme.data.resolveBranchPath
+import app.chatme.data.sanitizeExportFileName
 import app.chatme.data.subtreeIds
 import app.chatme.data.syncActiveBranch
 import app.chatme.net.Api
@@ -640,6 +643,22 @@ class ChatViewModel internal constructor(
         val allMessages = db.chat().messages(conversationId)
         val allAttachments = db.chat().attachments(conversationId)
         branchForExport(allMessages, allAttachments, conversation.currentLeafId)
+    }
+
+    suspend fun buildConversationExport(markdown: Boolean): Pair<String, String> {
+        val snapshot = _state.value
+        val id = snapshot.conversationId ?: error("当前对话尚未发送消息")
+        val export = currentBranchExport(id)
+        val conv = db.chat().conversation(id)
+        val title = conv?.title?.ifBlank { null } ?: snapshot.conversationTitle.ifBlank { "ChatMe 对话" }
+        val prompt = conv?.systemPrompt ?: snapshot.systemPrompt
+        val ext = if (markdown) "md" else "json"
+        val content = if (markdown) {
+            exportConversationMarkdown(title, prompt, export)
+        } else {
+            exportConversationJson(id, title, prompt, export)
+        }
+        return sanitizeExportFileName(title, ext) to content
     }
 
     fun switchBranch(targetMessageId: String) {

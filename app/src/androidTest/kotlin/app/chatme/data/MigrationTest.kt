@@ -32,14 +32,16 @@ class MigrationTest {
                 db.execSQL("INSERT INTO attachments VALUES ('a','msg','c','附件.txt','text/plain','/test',1)")
             }
             helper.runMigrationsAndValidate(
-                name, 8, true,
+                name, 9, true,
                 AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5,
                 AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8,
+                AppDb.MIGRATION_8_9,
             ).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
                 .addMigrations(
                     AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5,
                     AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8,
+                    AppDb.MIGRATION_8_9,
                 ).build()
             try {
                 val conv = db.chat().conversation("c")!!
@@ -175,9 +177,9 @@ class MigrationTest {
                 db.execSQL("INSERT INTO conversations VALUES ('c1','旧标题','p1','m1',1,10,'high','草稿','u1')")
                 db.execSQL("INSERT INTO messages VALUES ('u1','c1',NULL,'user','你好',1,1,'complete','')")
             }
-            helper.runMigrationsAndValidate(name, 8, true, AppDb.MIGRATION_7_8).close()
+            helper.runMigrationsAndValidate(name, 9, true, AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
-                .addMigrations(AppDb.MIGRATION_7_8).build()
+                .addMigrations(AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9).build()
             try {
                 val model = db.models().get("m1")!!
                 assertFalse(model.manual)
@@ -188,6 +190,9 @@ class MigrationTest {
                 assertEquals("", conv.systemPrompt)
                 assertNull(conv.routeModeId)
                 assertNull(conv.routeCaseId)
+                val msg = db.chat().messages("c1").single()
+                assertNull(msg.promptTokens)
+                assertNull(msg.completionTokens)
                 // Verify new tables are writable after migration.
                 saveGlobalSystemPrompt(db, "全局中文提示词")
                 assertEquals("全局中文提示词", db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT))

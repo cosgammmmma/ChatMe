@@ -29,6 +29,9 @@ interface ModelDao {
     @Query("SELECT * FROM models ORDER BY removed, displayName")
     fun observeAll(): Flow<List<ModelEntity>>
 
+    @Query("SELECT * FROM models ORDER BY providerId, id")
+    suspend fun all(): List<ModelEntity>
+
     @Query("DELETE FROM models WHERE providerId = :providerId")
     suspend fun deleteForProvider(providerId: String)
     @Query("SELECT * FROM models WHERE providerId = :providerId ORDER BY removed, displayName")
@@ -95,6 +98,12 @@ interface ChatDao {
 
     @Query("SELECT * FROM conversations ORDER BY updatedAt DESC")
     fun observeConversations(): Flow<List<ConversationEntity>>
+
+    @Query("SELECT * FROM conversations ORDER BY updatedAt DESC")
+    suspend fun allConversations(): List<ConversationEntity>
+
+    @Query("SELECT * FROM messages ORDER BY conversationId, createdAt")
+    suspend fun allMessages(): List<MessageEntity>
 
     @Query(
         """
@@ -197,6 +206,9 @@ interface SettingsDao {
     @Query("SELECT value FROM app_settings WHERE `key` = :key")
     suspend fun get(key: String): String?
 
+    @Query("SELECT * FROM app_settings ORDER BY `key`")
+    suspend fun all(): List<AppSettingEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(row: AppSettingEntity)
 }
@@ -220,6 +232,9 @@ interface RouteDao {
 
     @Query("SELECT * FROM route_cases ORDER BY modeId, position")
     fun observeAllCases(): Flow<List<RouteCaseEntity>>
+
+    @Query("SELECT * FROM route_cases ORDER BY modeId, position")
+    suspend fun allCases(): List<RouteCaseEntity>
 
     @Query("SELECT * FROM route_cases WHERE modeId = :modeId ORDER BY position")
     suspend fun casesForMode(modeId: String): List<RouteCaseEntity>

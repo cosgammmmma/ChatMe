@@ -1,5 +1,8 @@
 package app.chatme.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -53,13 +56,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.chatme.ChatMeApp
+import app.chatme.data.ChatParameters
+import app.chatme.data.KEY_CONTEXT_MESSAGES
 import app.chatme.data.KEY_GLOBAL_SYSTEM_PROMPT
+import app.chatme.data.KEY_MAX_TOKENS
+import app.chatme.data.KEY_TEMPERATURE
+import app.chatme.data.KEY_TOP_P
+import app.chatme.data.MAX_BACKUP_CHARS
 import app.chatme.data.MAX_SYSTEM_PROMPT_CHARS
 import app.chatme.data.ManualModelInput
 import app.chatme.data.ModelEntity
@@ -72,33 +82,54 @@ import app.chatme.data.RouteModeInput
 import app.chatme.data.deleteManualModel
 import app.chatme.data.deleteProvider
 import app.chatme.data.deleteRouteMode
+import app.chatme.data.exportKeylessBackup
 import app.chatme.data.gearsOf
+import app.chatme.data.importKeylessBackup
 import app.chatme.data.refreshOne
 import app.chatme.data.resetKeys
+import app.chatme.data.saveChatParameters
 import app.chatme.data.saveGlobalSystemPrompt
 import app.chatme.data.saveManualModel
 import app.chatme.data.saveProvider
 import app.chatme.data.saveRouteMode
+import app.chatme.data.serializeKeylessBackup
 import app.chatme.data.setModelHidden
+import app.chatme.net.PROVIDER_ANTHROPIC
+import app.chatme.net.PROVIDER_GEMINI
+import app.chatme.net.PROVIDER_OPENAI
+import app.chatme.net.isLocalHttpUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+
+private data class VendorPreset(val label: String, val url: String, val kind: String = PROVIDER_OPENAI)
 
 private val vendors = listOf(
-    "DeepSeek" to "https://api.deepseek.com",
-    "Kimi" to "https://api.moonshot.cn/v1",
-    "智谱" to "https://open.bigmodel.cn/api/paas/v4",
-    "阿里云百炼" to "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    "豆包" to "https://ark.cn-beijing.volces.com/api/v3",
-    "MiniMax" to "https://api.minimax.cn/v1",
-    "阶跃星辰" to "https://api.stepfun.com/v1",
-    "腾讯混元" to "https://api.hunyuan.cloud.tencent.com/v1",
-    "OpenAI" to "https://api.openai.com/v1",
-    "Gemini" to "https://generativelanguage.googleapis.com/v1beta/openai",
-    "xAI" to "https://api.x.ai/v1",
-    "Mistral" to "https://api.mistral.ai/v1",
-    "第三方供应商" to "",
+    VendorPreset("DeepSeek", "https://api.deepseek.com"),
+    VendorPreset("Kimi", "https://api.moonshot.cn/v1"),
+    VendorPreset("智谱", "https://open.bigmodel.cn/api/paas/v4"),
+    VendorPreset("阿里云百炼", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+    VendorPreset("豆包", "https://ark.cn-beijing.volces.com/api/v3"),
+    VendorPreset("MiniMax", "https://api.minimax.cn/v1"),
+    VendorPreset("阶跃星辰", "https://api.stepfun.com/v1"),
+    VendorPreset("腾讯混元", "https://api.hunyuan.cloud.tencent.com/v1"),
+    VendorPreset("OpenAI", "https://api.openai.com/v1"),
+    VendorPreset("Claude (Anthropic)", "https://api.anthropic.com/v1", PROVIDER_ANTHROPIC),
+    VendorPreset("Gemini (原生)", "https://generativelanguage.googleapis.com/v1beta", PROVIDER_GEMINI),
+    VendorPreset("Gemini (OpenAI 兼容)", "https://generativelanguage.googleapis.com/v1beta/openai"),
+    VendorPreset("xAI", "https://api.x.ai/v1"),
+    VendorPreset("Mistral", "https://api.mistral.ai/v1"),
+    VendorPreset("Ollama (本地)", "http://127.0.0.1:11434/v1"),
+    VendorPreset("LM Studio (本地)", "http://127.0.0.1:1234/v1"),
+    VendorPreset("第三方供应商", ""),
+)
+
+private val protocolOptions = listOf(
+    PROVIDER_OPENAI to "OpenAI 兼容",
+    PROVIDER_ANTHROPIC to "Anthropic",
+    PROVIDER_GEMINI to "Gemini",
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -122,12 +153,12 @@ fun SettingsScreen(app: ChatMeApp, onClose: () -> Unit) {
         TabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("服务与模型", maxLines = 1) })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("路由模式", maxLines = 1) })
-            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("背景提示词", maxLines = 1) })
+            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("参数与数据", maxLines = 1) })
         }
         when (tab) {
             0 -> ProvidersAndModelsTab(app, providers, allModels)
             1 -> RouteModesTab(app, providers, allModels, routeModes, allRouteCases)
-            else -> GlobalPromptTab(app, savedGlobalPrompt.orEmpty())
+            else -> ParamsAndDataTab(app, savedGlobalPrompt.orEmpty())
         }
     }
 }
@@ -144,6 +175,7 @@ private fun ProvidersAndModelsTab(
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
+    var kind by remember { mutableStateOf(PROVIDER_OPENAI) }
     var note by remember { mutableStateOf("") }
     var presetOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -170,7 +202,7 @@ private fun ProvidersAndModelsTab(
                 selected = selected == null,
                 onClick = {
                     if (!busy) {
-                        selectedId = null; name = ""; url = ""; key = ""; note = ""; modelSearch = ""
+                        selectedId = null; name = ""; url = ""; key = ""; kind = PROVIDER_OPENAI; note = ""; modelSearch = ""
                     }
                 },
                 label = { Text("+ 添加新服务") },
@@ -183,6 +215,7 @@ private fun ProvidersAndModelsTab(
                             selectedId = provider.id
                             name = provider.name
                             url = provider.baseUrl
+                            kind = provider.kind
                             key = ""
                             note = ""
                             modelSearch = ""
@@ -207,12 +240,13 @@ private fun ProvidersAndModelsTab(
                     modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
                 )
                 ExposedDropdownMenu(presetOpen, { presetOpen = false }) {
-                    vendors.forEach { (label, preset) ->
+                    vendors.forEach { preset ->
                         DropdownMenuItem(
-                            text = { Text(label) },
+                            text = { Text(preset.label) },
                             onClick = {
-                                name = if (label == "第三方供应商") "" else label
-                                url = preset
+                                name = if (preset.label == "第三方供应商") "" else preset.label
+                                url = preset.url
+                                kind = preset.kind
                                 presetOpen = false
                             },
                         )
@@ -220,12 +254,30 @@ private fun ProvidersAndModelsTab(
                 }
             }
         }
+        Text(
+            "接口协议",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            protocolOptions.forEach { (value, label) ->
+                FilterChip(
+                    selected = kind == value,
+                    onClick = { if (!busy) kind = value },
+                    label = { Text(label) },
+                )
+            }
+        }
         OutlinedTextField(
             value = name,
             onValueChange = { name = it },
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             label = { Text("服务名称") },
-            placeholder = { Text("例如 DeepSeek / 第三方中转") },
+            placeholder = { Text("例如 DeepSeek / Ollama / Claude") },
             singleLine = true,
             enabled = !busy,
         )
@@ -236,21 +288,31 @@ private fun ProvidersAndModelsTab(
             enabled = !busy,
             singleLine = true,
             label = { Text("接口地址") },
-            placeholder = { Text("https://api.example.com/v1") },
+            placeholder = { Text("公网 HTTPS 或本机/局域网 HTTP") },
         )
+        val localHttp = isLocalHttpUrl(url)
         OutlinedTextField(
             value = key,
             onValueChange = { key = it },
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             label = { Text("API 密钥") },
-            placeholder = { Text(if (selected != null) "留空表示保留原密钥" else "请输入") },
+            placeholder = {
+                Text(
+                    when {
+                        localHttp -> "本地 HTTP 可留空"
+                        selected != null -> "留空表示保留原密钥"
+                        else -> "请输入"
+                    },
+                )
+            },
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
             enabled = !busy,
         )
-        if (selected != null) {
+        if (selected != null || localHttp) {
             Text(
-                "密钥留空表示保留原密钥；修改接口地址前请确认接收方。",
+                if (localHttp) "本机/局域网 HTTP 仅用于本地推理服务（如 Ollama / LM Studio），公网仍强制 HTTPS。"
+                else "密钥留空表示保留原密钥；修改接口地址前请确认接收方。",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),
@@ -263,13 +325,15 @@ private fun ProvidersAndModelsTab(
                     scope.launch {
                         try {
                             val secret = if (key.isBlank() && selected != null) {
-                                withContext(Dispatchers.IO) { app.keys.get(selected.id) } ?: error("原密钥不可用，请重新填写")
+                                withContext(Dispatchers.IO) { app.keys.get(selected.id) }
+                                    ?: if (isLocalHttpUrl(url)) "" else error("原密钥不可用，请重新填写")
                             } else key
-                            val input = ProviderInput.parse(name, url, secret)
+                            val input = ProviderInput.parse(name, url, secret, kind)
                             val saved = saveProvider(app.db, app.keys, selected?.id, input)
                             selectedId = saved.id
                             name = saved.name
                             url = saved.baseUrl
+                            kind = saved.kind
                             key = ""
                             val result = refreshOne(app.db, app.keys, app.api, saved)
                             note = if (result.ok) result.detail else "已保存，但拉取模型失败：${result.detail}（可下方手动添加模型）"
@@ -282,7 +346,7 @@ private fun ProvidersAndModelsTab(
                         }
                     }
                 },
-                enabled = !busy && name.isNotBlank() && url.isNotBlank() && (key.isNotBlank() || selected != null),
+                enabled = !busy && name.isNotBlank() && url.isNotBlank() && (key.isNotBlank() || selected != null || localHttp),
             ) { Text(if (busy) "处理中…" else "保存服务") }
             if (selected != null) {
                 OutlinedButton(
@@ -981,11 +1045,63 @@ private fun RouteCaseEditorCard(
 }
 
 @Composable
-private fun GlobalPromptTab(app: ChatMeApp, savedPrompt: String) {
+private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String) {
+    val context = LocalContext.current
+    val savedTemp by app.db.settings().observe(KEY_TEMPERATURE).collectAsState(null)
+    val savedTopP by app.db.settings().observe(KEY_TOP_P).collectAsState(null)
+    val savedMaxTokens by app.db.settings().observe(KEY_MAX_TOKENS).collectAsState(null)
+    val savedContextMsgs by app.db.settings().observe(KEY_CONTEXT_MESSAGES).collectAsState(null)
+
     var draft by remember(savedPrompt) { mutableStateOf(savedPrompt) }
+    var tempDraft by remember(savedTemp) { mutableStateOf(savedTemp.orEmpty()) }
+    var topPDraft by remember(savedTopP) { mutableStateOf(savedTopP.orEmpty()) }
+    var maxTokensDraft by remember(savedMaxTokens) { mutableStateOf(savedMaxTokens.orEmpty()) }
+    var contextMsgsDraft by remember(savedContextMsgs) { mutableStateOf(savedContextMsgs.orEmpty()) }
+
     var note by remember { mutableStateOf("") }
+    var paramNote by remember { mutableStateOf("") }
+    var backupNote by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    val saveBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    val json = serializeKeylessBackup(exportKeylessBackup(app.db))
+                    backupNote = writeUtf8ToUri(context, uri, json).let {
+                        if (it == "导出成功") "无密钥备份已保存（不含 API 密钥）" else it
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    backupNote = "导出备份失败：${e.message}"
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    val raw = readUtf8FromUri(context, uri, MAX_BACKUP_CHARS)
+                    val summary = importKeylessBackup(app.db, raw)
+                    backupNote = "恢复成功：${summary.providers} 个服务、${summary.models} 个模型、${summary.conversations} 个对话、${summary.messages} 条消息、${summary.routeModes} 个路由模式。请到「服务与模型」重新填写公网服务 API 密钥。"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    backupNote = "恢复失败：${e.message}"
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
 
     Column(
         Modifier
@@ -1009,8 +1125,8 @@ private fun GlobalPromptTab(app: ChatMeApp, savedPrompt: String) {
             onValueChange = { draft = it },
             modifier = Modifier.fillMaxWidth(),
             placeholder = { Text("例如：请始终用中文简明作答，先给结论再展开细节。") },
-            minLines = 5,
-            maxLines = 12,
+            minLines = 4,
+            maxLines = 10,
             enabled = !busy,
         )
         Text(
@@ -1064,8 +1180,154 @@ private fun GlobalPromptTab(app: ChatMeApp, savedPrompt: String) {
         if (note.isNotBlank()) {
             Text(note, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
         }
+
+        HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+        Text(
+            "高级生成参数与上下文窗口",
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 15.sp,
+        )
+        Text(
+            "留空表示沿用服务端默认行为；上下文消息上限可限制每次请求附带的最近历史消息条数。",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = tempDraft,
+                onValueChange = { tempDraft = it },
+                modifier = Modifier.weight(1f),
+                label = { Text("Temperature") },
+                placeholder = { Text("0.0—2.0") },
+                singleLine = true,
+                enabled = !busy,
+            )
+            OutlinedTextField(
+                value = topPDraft,
+                onValueChange = { topPDraft = it },
+                modifier = Modifier.weight(1f),
+                label = { Text("Top-P") },
+                placeholder = { Text("0.0—1.0") },
+                singleLine = true,
+                enabled = !busy,
+            )
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = maxTokensDraft,
+                onValueChange = { maxTokensDraft = it },
+                modifier = Modifier.weight(1f),
+                label = { Text("最大输出 Token") },
+                placeholder = { Text("如 4096") },
+                singleLine = true,
+                enabled = !busy,
+            )
+            OutlinedTextField(
+                value = contextMsgsDraft,
+                onValueChange = { contextMsgsDraft = it },
+                modifier = Modifier.weight(1f),
+                label = { Text("上下文消息上限") },
+                placeholder = { Text("1—200") },
+                singleLine = true,
+                enabled = !busy,
+            )
+        }
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        try {
+                            val parsed = ChatParameters.parse(tempDraft, topPDraft, maxTokensDraft, contextMsgsDraft)
+                            saveChatParameters(app.db, parsed)
+                            tempDraft = parsed.temperature?.toString().orEmpty()
+                            topPDraft = parsed.topP?.toString().orEmpty()
+                            maxTokensDraft = parsed.maxTokens?.toString().orEmpty()
+                            contextMsgsDraft = parsed.contextMessages?.toString().orEmpty()
+                            paramNote = "已保存高级参数"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            paramNote = "参数无效：${e.message}"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            ) { Text("保存参数") }
+            TextButton(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        try {
+                            saveChatParameters(app.db, ChatParameters())
+                            tempDraft = ""; topPDraft = ""; maxTokensDraft = ""; contextMsgsDraft = ""
+                            paramNote = "已恢复默认参数"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            paramNote = "重置失败：${e.message}"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            ) { Text("恢复默认") }
+        }
+        if (paramNote.isNotBlank()) {
+            Text(paramNote, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+
+        HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+        Text(
+            "无密钥备份与恢复",
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 15.sp,
+        )
+        Text(
+            "备份包含服务地址/协议、模型、路由模式、参数设置与全部对话记录（含历史分支），严格不包含 API 密钥与本地附件原文件。跨设备恢复后需重新填写各公网服务的 API 密钥。",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = !busy,
+                onClick = { saveBackupLauncher.launch("chatme-backup-${System.currentTimeMillis()}.json") },
+            ) { Text("导出无密钥备份") }
+            OutlinedButton(
+                enabled = !busy,
+                onClick = { restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+            ) { Text("从备份恢复") }
+        }
+        if (backupNote.isNotBlank()) {
+            Text(backupNote, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+        }
     }
 }
+
+private suspend fun readUtf8FromUri(context: android.content.Context, uri: Uri, maxBytes: Int): String =
+    withContext(Dispatchers.IO) {
+        val stream = context.contentResolver.openInputStream(uri) ?: error("无法读取所选文件")
+        stream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                require(total <= maxBytes) { "备份文件超过 20 MiB 上限" }
+                out.write(buf, 0, n)
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
+    }
 
 private fun visionShort(vision: String) = when (vision) {
     "YES" -> "可看图"

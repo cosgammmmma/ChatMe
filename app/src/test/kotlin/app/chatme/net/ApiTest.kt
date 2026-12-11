@@ -269,4 +269,174 @@ class ApiTest {
             temp.delete()
         }
     }
+
+    @Test
+    fun openAiSendsAdvancedOptionsAndParsesTrailingUsage() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n" +
+                        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":18,\"completion_tokens\":9}}\n\n" +
+                        "data: [DONE]\n\n",
+                ),
+            )
+            var captured: ChatUsage? = null
+            val reply = Api().streamChat(
+                baseUrl = server.url("/v1").toString(),
+                apiKey = "",
+                model = "llama3",
+                messages = listOf(ChatTurn("user", "hello")),
+                options = ChatOptions(temperature = 0.6f, topP = 0.9f, maxTokens = 512),
+                onUsage = { captured = it },
+            ) {}
+            assertEquals("hi", reply)
+            assertEquals(ChatUsage(18, 9), captured)
+            val req = server.takeRequest(5, TimeUnit.SECONDS)!!
+            assertNull(req.getHeader("Authorization"))
+            val body = req.body.readUtf8()
+            assertTrue(body.contains("\"temperature\":0.6"))
+            assertTrue(body.contains("\"top_p\":0.9"))
+            assertTrue(body.contains("\"max_tokens\":512"))
+        }
+    }
+
+    @Test
+    fun anthropicModelsAndStreamingSupportThinkingImageAndUsage() = runBlocking {
+        val temp = File.createTempFile("anth-img-", ".png")
+        try {
+            temp.writeBytes(byteArrayOf(1, 2, 3, 4))
+            MockWebServer().use { server ->
+                server.enqueue(
+                    MockResponse().setHeader("Content-Type", "application/json")
+                        .setBody("""{"data":[{"id":"claude-sonnet-4","display_name":"Claude Sonnet 4"}]}"""),
+                )
+                val models = Api().listModels(server.url("/v1").toString(), "ant-key", PROVIDER_ANTHROPIC)
+                assertEquals(1, models.size)
+                assertEquals("claude-sonnet-4", models.single().id)
+                assertEquals("Claude Sonnet 4", models.single().displayName)
+                val listReq = server.takeRequest(5, TimeUnit.SECONDS)!!
+                assertEquals("/v1/models", listReq.path)
+                assertEquals("ant-key", listReq.getHeader("x-api-key"))
+                assertEquals("2023-06-01", listReq.getHeader("anthropic-version"))
+
+                server.enqueue(
+                    MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":42}}}\n\n" +
+                            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"plan\"}}\n\n" +
+                            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"answer\"}}\n\n" +
+                            "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":17}}\n\n" +
+                            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+                    ),
+                )
+                val thinking = StringBuilder()
+                var usage: ChatUsage? = null
+                val text = Api().streamChat(
+                    baseUrl = server.url("/v1").toString(),
+                    apiKey = "ant-key",
+                    model = "claude-sonnet-4",
+                    messages = listOf(
+                        ChatTurn("system", "be brief"),
+                        ChatTurn("user", "describe", listOf(ChatImage(temp.path, "image/png"))),
+                    ),
+                    onReasoningDelta = { thinking.append(it) },
+                    kind = PROVIDER_ANTHROPIC,
+                    options = ChatOptions(temperature = 0.5f, maxTokens = 1024),
+                    onUsage = { usage = it },
+                ) {}
+                assertEquals("answer", text)
+                assertEquals("plan", thinking.toString())
+                assertEquals(ChatUsage(42, 17), usage)
+                val chatReq = server.takeRequest(5, TimeUnit.SECONDS)!!
+                assertEquals("/v1/messages", chatReq.path)
+                assertEquals("ant-key", chatReq.getHeader("x-api-key"))
+                val body = chatReq.body.readUtf8()
+                assertTrue(body.contains("\"system\":\"be brief\""))
+                assertTrue(body.contains("\"max_tokens\":1024"))
+                assertTrue(body.contains("\"type\":\"image\""))
+                assertTrue(body.contains("\"media_type\":\"image/png\""))
+            }
+        } finally {
+            temp.delete()
+        }
+    }
+
+    @Test
+    fun geminiModelsAndStreamingSupportThoughtImageAndUsage() = runBlocking {
+        val temp = File.createTempFile("gem-img-", ".webp")
+        try {
+            temp.writeBytes(byteArrayOf(9, 8, 7))
+            MockWebServer().use { server ->
+                server.enqueue(
+                    MockResponse().setHeader("Content-Type", "application/json").setBody(
+                        """{"models":[{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","inputTokenLimit":1000000,"outputTokenLimit":65536,"supportedGenerationMethods":["generateContent"]},{"name":"models/embedding-001","supportedGenerationMethods":["embedContent"]}]}""",
+                    ),
+                )
+                val models = Api().listModels(server.url("/v1beta").toString(), "gem-key", PROVIDER_GEMINI)
+                assertEquals(1, models.size)
+                assertEquals("gemini-2.5-pro", models.single().id)
+                assertEquals(1_000_000, models.single().contextWindow)
+                val listReq = server.takeRequest(5, TimeUnit.SECONDS)!!
+                assertEquals("/v1beta/models", listReq.path)
+                assertEquals("gem-key", listReq.getHeader("x-goog-api-key"))
+
+                server.enqueue(
+                    MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hmm\",\"thought\":true}]}}]}\n\n" +
+                            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"done\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":33,\"candidatesTokenCount\":11}}\n\n",
+                    ),
+                )
+                val thoughts = StringBuilder()
+                var usage: ChatUsage? = null
+                val reply = Api().streamChat(
+                    baseUrl = server.url("/v1beta").toString(),
+                    apiKey = "gem-key",
+                    model = "gemini-2.5-pro",
+                    messages = listOf(
+                        ChatTurn("system", "sys"),
+                        ChatTurn("user", "hi", listOf(ChatImage(temp.path, "image/webp"))),
+                        ChatTurn("assistant", "prev"),
+                        ChatTurn("user", "next"),
+                    ),
+                    onReasoningDelta = { thoughts.append(it) },
+                    kind = PROVIDER_GEMINI,
+                    options = ChatOptions(temperature = 0.7f, topP = 0.8f, maxTokens = 2048),
+                    onUsage = { usage = it },
+                ) {}
+                assertEquals("done", reply)
+                assertEquals("hmm", thoughts.toString())
+                assertEquals(ChatUsage(33, 11), usage)
+                val chatReq = server.takeRequest(5, TimeUnit.SECONDS)!!
+                assertEquals("/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", chatReq.path)
+                assertEquals("gem-key", chatReq.getHeader("x-goog-api-key"))
+                val body = chatReq.body.readUtf8()
+                assertTrue(body.contains("\"systemInstruction\":{\"parts\":[{\"text\":\"sys\"}]}"))
+                assertTrue(body.contains("\"role\":\"model\""))
+                assertTrue(body.contains("\"inlineData\":{\"mimeType\":\"image/webp\""))
+                assertTrue(body.contains("\"maxOutputTokens\":2048"))
+            }
+        } finally {
+            temp.delete()
+        }
+    }
+
+    @Test
+    fun endpointRejectsPublicCleartextHttpAndBlocksRedirects() = runBlocking {
+        assertThrows(IllegalArgumentException::class.java) {
+            endpoint("http://api.openai.com/v1", "models")
+        }
+        assertTrue(endpoint("http://127.0.0.1:11434/v1", "models").startsWith("http://127.0.0.1:11434/v1/models"))
+
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setResponseCode(302).addHeader("Location", "http://evil.example.com/steal"),
+            )
+            try {
+                Api().listModels(server.url("/v1").toString(), "secret-key", PROVIDER_ANTHROPIC)
+                fail("redirect must not be followed")
+            } catch (e: IOException) {
+                assertTrue(e.message!!.contains("302"))
+            }
+            assertEquals(1, server.requestCount)
+        }
+    }
 }

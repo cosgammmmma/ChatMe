@@ -7,8 +7,72 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 
 const val KEY_GLOBAL_SYSTEM_PROMPT = "global_system_prompt"
+const val KEY_TEMPERATURE = "chat_temperature"
+const val KEY_TOP_P = "chat_top_p"
+const val KEY_MAX_TOKENS = "chat_max_tokens"
+const val KEY_CONTEXT_MESSAGES = "chat_context_messages"
 const val MAX_SYSTEM_PROMPT_CHARS = 16_000
+const val MAX_OUTPUT_TOKENS_LIMIT = 1_000_000
+const val MAX_CONTEXT_MESSAGES_LIMIT = 200
 private val VALID_VISIONS = setOf("YES", "NO", "UNKNOWN")
+
+data class ChatParameters(
+    val temperature: Float? = null,
+    val topP: Float? = null,
+    val maxTokens: Int? = null,
+    val contextMessages: Int? = null,
+) {
+    companion object {
+        fun parse(
+            temperatureRaw: String,
+            topPRaw: String,
+            maxTokensRaw: String,
+            contextMessagesRaw: String,
+        ): ChatParameters {
+            val temp = temperatureRaw.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+                val v = raw.toFloatOrNull() ?: throw IllegalArgumentException("Temperature 须为 0.0—2.0 之间的数字")
+                require(v.isFinite() && v in 0.0f..2.0f) { "Temperature 须在 0.0—2.0 之间" }
+                v
+            }
+            val topP = topPRaw.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+                val v = raw.toFloatOrNull() ?: throw IllegalArgumentException("Top-P 须为 0.0—1.0 之间的数字")
+                require(v.isFinite() && v > 0.0f && v <= 1.0f) { "Top-P 须在 (0.0, 1.0] 之间" }
+                v
+            }
+            val maxTokens = maxTokensRaw.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+                val v = raw.toIntOrNull() ?: throw IllegalArgumentException("最大输出 Token 须为正整数")
+                require(v in 1..MAX_OUTPUT_TOKENS_LIMIT) { "最大输出 Token 须在 1—$MAX_OUTPUT_TOKENS_LIMIT 之间" }
+                v
+            }
+            val contextMessages = contextMessagesRaw.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+                val v = raw.toIntOrNull() ?: throw IllegalArgumentException("上下文消息上限须为正整数")
+                require(v in 1..MAX_CONTEXT_MESSAGES_LIMIT) { "上下文消息上限须在 1—$MAX_CONTEXT_MESSAGES_LIMIT 之间" }
+                v
+            }
+            return ChatParameters(temp, topP, maxTokens, contextMessages)
+        }
+    }
+}
+
+internal suspend fun loadChatParameters(db: AppDb): ChatParameters = withContext(Dispatchers.IO) {
+    val settings = db.settings()
+    ChatParameters(
+        temperature = settings.get(KEY_TEMPERATURE)?.toFloatOrNull()?.takeIf { it.isFinite() && it in 0.0f..2.0f },
+        topP = settings.get(KEY_TOP_P)?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0.0f && it <= 1.0f },
+        maxTokens = settings.get(KEY_MAX_TOKENS)?.toIntOrNull()?.takeIf { it in 1..MAX_OUTPUT_TOKENS_LIMIT },
+        contextMessages = settings.get(KEY_CONTEXT_MESSAGES)?.toIntOrNull()?.takeIf { it in 1..MAX_CONTEXT_MESSAGES_LIMIT },
+    )
+}
+
+internal suspend fun saveChatParameters(db: AppDb, params: ChatParameters) =
+    withContext(Dispatchers.IO + NonCancellable) {
+        db.withTransaction {
+            db.settings().upsert(AppSettingEntity(KEY_TEMPERATURE, params.temperature?.toString().orEmpty()))
+            db.settings().upsert(AppSettingEntity(KEY_TOP_P, params.topP?.toString().orEmpty()))
+            db.settings().upsert(AppSettingEntity(KEY_MAX_TOKENS, params.maxTokens?.toString().orEmpty()))
+            db.settings().upsert(AppSettingEntity(KEY_CONTEXT_MESSAGES, params.contextMessages?.toString().orEmpty()))
+        }
+    }
 
 fun gearsOf(model: ModelEntity?): List<String> {
     val listed = model?.efforts?.split(",")?.filter { it.isNotBlank() }.orEmpty()

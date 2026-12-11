@@ -158,15 +158,25 @@ internal fun includedHistory(path: List<MessageEntity>): List<MessageEntity> {
     return path.filter { (it.text.isNotEmpty() || it.role == "user") && it.id !in excluded }
 }
 
+internal fun trimHistoryForContext(included: List<MessageEntity>, maxMessages: Int?): List<MessageEntity> {
+    if (maxMessages == null || maxMessages <= 0) return included
+    if (included.size <= maxMessages) return included
+    val sliced = included.takeLast(maxMessages)
+    // Drop leading assistant messages so protocols requiring a user-first turn (Anthropic/Gemini) stay valid.
+    return sliced.dropWhile { it.role != "user" }
+}
+
 internal fun requestHistoryForPath(
     model: ModelEntity,
     path: List<MessageEntity>,
     attachments: List<AttachmentEntity> = emptyList(),
     systemPrompt: String? = null,
+    maxContextMessages: Int? = null,
 ): List<ChatTurn> {
     val prompt = systemPrompt?.trim()?.ifEmpty { null } ?: "你是 meme，当前模型是 ${model.displayName}。"
+    val selected = trimHistoryForContext(includedHistory(path), maxContextMessages)
     return listOf(ChatTurn("system", prompt)) +
-        includedHistory(path).map { message ->
+        selected.map { message ->
             ChatTurn(
                 message.role,
                 message.text,
@@ -184,7 +194,14 @@ internal fun requestHistory(
     files: List<PendingFile>,
     attachments: List<AttachmentEntity> = emptyList(),
     systemPrompt: String? = null,
+    maxContextMessages: Int? = null,
 ): List<ChatTurn> {
-    return requestHistoryForPath(model, messages, attachments, systemPrompt) +
-        ChatTurn("user", text, files.flatMap { it.attachedImages() })
+    val priorLimit = maxContextMessages?.let { (it - 1).coerceAtLeast(0) }
+    val priorTurns = if (priorLimit == 0) {
+        val prompt = systemPrompt?.trim()?.ifEmpty { null } ?: "你是 meme，当前模型是 ${model.displayName}。"
+        listOf(ChatTurn("system", prompt))
+    } else {
+        requestHistoryForPath(model, messages, attachments, systemPrompt, priorLimit)
+    }
+    return priorTurns + ChatTurn("user", text, files.flatMap { it.attachedImages() })
 }

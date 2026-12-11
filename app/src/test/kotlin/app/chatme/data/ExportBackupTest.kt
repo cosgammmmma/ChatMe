@@ -1,0 +1,135 @@
+package app.chatme.data
+
+import app.chatme.core.Json
+import app.chatme.ui.requestHistory
+import app.chatme.ui.trimHistoryForContext
+import org.junit.Assert.*
+import org.junit.Test
+
+class ExportBackupTest {
+    @Test
+    fun parsesAndValidatesChatParameters() {
+        val empty = ChatParameters.parse("", "", "", "")
+        assertEquals(ChatParameters(), empty)
+
+        val valid = ChatParameters.parse("0.7", "0.95", "4096", "12")
+        assertEquals(0.7f, valid.temperature)
+        assertEquals(0.95f, valid.topP)
+        assertEquals(4096, valid.maxTokens)
+        assertEquals(12, valid.contextMessages)
+
+        assertThrows(IllegalArgumentException::class.java) { ChatParameters.parse("2.5", "", "", "") }
+        assertThrows(IllegalArgumentException::class.java) { ChatParameters.parse("-0.1", "", "", "") }
+        assertThrows(IllegalArgumentException::class.java) { ChatParameters.parse("", "0", "", "") }
+        assertThrows(IllegalArgumentException::class.java) { ChatParameters.parse("", "1.1", "", "") }
+        assertThrows(IllegalArgumentException::class.java) { ChatParameters.parse("", "", "0", "") }
+        assertThrows(IllegalArgumentException::class.java) { ChatParameters.parse("", "", "", "201") }
+    }
+
+    @Test
+    fun trimsContextWindowWhileKeepingUserFirstTurn() {
+        val model = ModelEntity("m1", "p1", "gpt-4o", "GPT-4o", "NO", "manual", null, null, "", false, 1)
+        val path = listOf(
+            MessageEntity("u1", "c1", null, "user", "q1", 1, true),
+            MessageEntity("a1", "c1", "u1", "assistant", "r1", 2, true),
+            MessageEntity("u2", "c1", "a1", "user", "q2", 3, true),
+            MessageEntity("a2", "c1", "u2", "assistant", "r2", 4, true),
+        )
+        // Taking last 3 messages yields [a1, u2, a2] -> leading assistant a1 is dropped -> [u2, a2]
+        val trimmed = trimHistoryForContext(path, 3)
+        assertEquals(listOf("u2", "a2"), trimmed.map { it.id })
+
+        // Single-turn limit (maxContextMessages = 1) keeps only system + current user
+        val singleTurn = requestHistory(model, path, "q3", emptyList(), maxContextMessages = 1)
+        assertEquals(listOf("system", "user"), singleTurn.map { it.role })
+        assertEquals("q3", singleTurn.last().text)
+
+        // Limit = 3 keeps prior [u2, a2] + new user q3
+        val recentTurn = requestHistory(model, path, "q3", emptyList(), maxContextMessages = 3)
+        assertEquals(listOf("system", "user", "assistant", "user"), recentTurn.map { it.role })
+        assertEquals(listOf("q2", "r2", "q3"), recentTurn.drop(1).map { it.text })
+    }
+
+    @Test
+    fun exportsConversationMarkdownAndJsonWithoutLeakingLocalPaths() {
+        val messages = listOf(
+            MessageEntity("u1", "c1", null, "user", "分析附件", 10, true),
+            MessageEntity("a1", "c1", "u1", "assistant", "结论如下", 20, true, "complete", "思考步骤", 120, 45),
+        )
+        val attachments = listOf(
+            AttachmentEntity("att1", "u1", "c1", "report.pdf", "application/pdf", "/data/user/0/app.chatme/files/picked/secret.pdf", 10),
+        )
+        val branch = BranchExport(messages, attachments)
+
+        val md = exportConversationMarkdown("季度复盘", "保持简明", branch)
+        assertTrue(md.contains("# 季度复盘"))
+        assertTrue(md.contains("> 系统提示词：保持简明"))
+        assertTrue(md.contains("<summary>思考过程</summary>"))
+        assertTrue(md.contains("report.pdf (application/pdf)"))
+        assertTrue(md.contains("输入 120 / 输出 45 tokens"))
+        assertFalse(md.contains("/data/user/0"))
+
+        val json = exportConversationJson("c1", "季度复盘", "保持简明", branch, exportedAt = 999L)
+        assertFalse(json.contains("/data/user/0"))
+        val parsed = Json.parse(json) as Json.Obj
+        assertEquals(CONVERSATION_EXPORT_FORMAT_V1, (parsed.map["format"] as Json.Str).value)
+        val arr = parsed.map["messages"] as Json.Arr
+        assertEquals(2, arr.items.size)
+        val second = arr.items[1] as Json.Obj
+        assertEquals(120.0, (second.map["promptTokens"] as Json.Num).value, 0.0)
+        assertEquals(45.0, (second.map["completionTokens"] as Json.Num).value, 0.0)
+    }
+
+    @Test
+    fun keylessBackupRoundTripsAndRejectsUnsafeInputs() {
+        val backup = KeylessBackup(
+            exportedAt = 123456L,
+            providers = listOf(
+                ProviderEntity("p1", "Ollama", "http://127.0.0.1:11434/v1", "openai", 1, 2, 1),
+                ProviderEntity("p2", "Claude", "https://api.anthropic.com/v1", "anthropic", 3, 4, 2),
+            ),
+            models = listOf(
+                ModelEntity("m1", "p1", "llama3", "Llama 3", "NO", "manual", 8192, 2048, "default", false, 2, true, false),
+            ),
+            conversations = listOf(
+                ConversationEntity("c1", "测试", "p1", "m1", 10, 20, "default", "", "a1", "prompt", "rm1", "rc1"),
+            ),
+            messages = listOf(
+                MessageEntity("u1", "c1", null, "user", "hi", 10, true, "complete"),
+                MessageEntity("a1", "c1", "u1", "assistant", "hello", 20, true, "streaming", "think", 10, 5),
+            ),
+            settings = listOf(AppSettingEntity(KEY_TEMPERATURE, "0.5")),
+            routeModes = listOf(RouteModeEntity("rm1", "默认模式", 1, 2)),
+            routeCases = listOf(RouteCaseEntity("rc1", "rm1", 0, "日常", "p1", "m1", "default")),
+        )
+        val json = serializeKeylessBackup(backup)
+        assertTrue(json.contains("\"includesKeys\":false"))
+        val restored = parseKeylessBackup(json)
+        assertEquals(backup.providers, restored.providers)
+        assertEquals(backup.models, restored.models)
+        assertEquals(backup.conversations, restored.conversations)
+        // streaming messages must be normalized to interrupted on import
+        assertEquals("interrupted", restored.messages[1].status)
+        assertEquals(10, restored.messages[1].promptTokens)
+        assertEquals(5, restored.messages[1].completionTokens)
+        assertEquals(backup.settings, restored.settings)
+        assertEquals(backup.routeModes, restored.routeModes)
+        assertEquals(backup.routeCases, restored.routeCases)
+
+        // Reject public cleartext HTTP in backup
+        val unsafeJson = json.replace("https://api.anthropic.com/v1", "http://api.anthropic.com/v1")
+        assertThrows(IllegalArgumentException::class.java) { parseKeylessBackup(unsafeJson) }
+
+        // Reject unsupported version
+        val badVersion = json.replace("\"version\":1", "\"version\":99")
+        assertThrows(IllegalArgumentException::class.java) { parseKeylessBackup(badVersion) }
+
+        // Unknown setting keys are ignored on restore
+        val withUnknownSetting = json.replace(
+            "\"settings\":[{\"key\":\"chat_temperature\",\"value\":\"0.5\"}]",
+            "\"settings\":[{\"key\":\"chat_temperature\",\"value\":\"0.5\"},{\"key\":\"injected_key\",\"value\":\"bad\"}]",
+        )
+        val filtered = parseKeylessBackup(withUnknownSetting)
+        assertEquals(listOf(AppSettingEntity(KEY_TEMPERATURE, "0.5")), filtered.settings)
+    }
+}

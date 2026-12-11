@@ -21,7 +21,7 @@ suspend fun refreshOne(db: AppDb, keys: Keys, api: Api, provider: ProviderEntity
     return try {
         val (current, key) = providerCredentials(db, provider.id, keys::get)
         require(current == provider) { "供应商已变更，请重新刷新" }
-        val listed = api.listModels(provider.baseUrl, key)
+        val listed = api.listModels(provider.baseUrl, key, provider.kind)
         db.withTransaction {
             if (db.providers().get(provider.id) != provider) error("供应商已变更，请重新刷新")
             mergeModels(db, provider.id, listed, System.currentTimeMillis())

@@ -69,6 +69,8 @@ data class MessageEntity(
     val active: Boolean,
     @ColumnInfo(defaultValue = "'complete'") val status: String = "complete",
     @ColumnInfo(defaultValue = "''") val reasoning: String = "",
+    val promptTokens: Int? = null,
+    val completionTokens: Int? = null,
 )
 
 @Entity(tableName = "attachments")
