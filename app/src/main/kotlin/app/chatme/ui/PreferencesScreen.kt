@@ -27,7 +27,7 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun PreferencesScreen(appearance: Appearance, onBack: () -> Unit, canAddModel: Boolean,
-    onAddModel: () -> Unit, onManageModels: () -> Unit) {
+    onAddModel: () -> Unit, onManageModels: () -> Unit, onCustomStyle: () -> Unit) {
     val dark = appearance.mode.isDark(isSystemInDarkTheme())
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
@@ -43,6 +43,9 @@ internal fun PreferencesScreen(appearance: Appearance, onBack: () -> Unit, canAd
             UiStyle.entries.forEach { style ->
                 StyleCard(style, dark, appearance.style == style, Modifier.weight(1f)) { appearance.selectStyle(style) }
             }
+        }
+        if (appearance.style == UiStyle.CUSTOM) {
+            ModelSettingsLink("编辑自定义风格", Icons.Outlined.Palette, true, onCustomStyle)
         }
         Spacer(Modifier.height(28.dp))
         SectionTitle(Icons.Outlined.Contrast, "显示模式")
@@ -121,7 +124,8 @@ private fun StyleCard(style: UiStyle, dark: Boolean, selected: Boolean, modifier
                 }
                 HorizontalDivider(color = sample.outlineVariant)
                 Box(Modifier.align(Alignment.End).fillMaxWidth(.52f).height(13.dp).background(sample.primaryContainer, bubble))
-                Box(Modifier.fillMaxWidth(.74f).height(17.dp).background(sample.surfaceContainerHighest, bubble))
+                Box(Modifier.fillMaxWidth(.74f).height(3.dp).background(sample.onSurfaceVariant.copy(alpha = .65f), bubble))
+                Box(Modifier.fillMaxWidth(.46f).height(3.dp).background(sample.onSurfaceVariant.copy(alpha = .4f), bubble))
             }
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(style.label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)

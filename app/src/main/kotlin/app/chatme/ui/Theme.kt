@@ -62,7 +62,7 @@ private val terminalDay = lightColorScheme(
 )
 
 internal fun palette(style: UiStyle, dark: Boolean): ColorScheme = when (style) {
-    UiStyle.DEFAULT -> if (dark) defaultNight else defaultDay
+    UiStyle.DEFAULT, UiStyle.CUSTOM -> if (dark) defaultNight else defaultDay
     UiStyle.TERMINAL -> if (dark) terminalNight else terminalDay
 }
 

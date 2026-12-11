@@ -168,6 +168,54 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun changingNextModelAndBothStrengthsDuringAStreamKeepsTheCurrentRequest() = runBlocking {
+        val low = ModelTier("fast", "快速", model1.remoteId)
+        val high = ModelTier("deep", "深入", model2.remoteId)
+        val nextProfile = model1.copy(id = "next", isProfile = true, tiers = listOf(low, high), defaultTierId = low.id)
+        db.models().upsert(listOf(nextProfile))
+        open("a")
+        val started = java.util.concurrent.CountDownLatch(1)
+        val finish = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                started.countDown()
+                if (!finish.await(12, TimeUnit.SECONDS)) return MockResponse().setResponseCode(504)
+                return MockResponse().setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+            }
+        }
+        try {
+            withContext(Dispatchers.Main) { vm.editDraft("第一轮"); vm.send() }
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            withContext(Dispatchers.Main) { vm.pickModel("p", nextProfile.id) }
+            waitFor { it.sending && it.model?.id == nextProfile.id && it.tierId == low.id }
+            withContext(Dispatchers.Main) { vm.pickTier(high.id) }
+            waitFor { it.sending && it.tierId == high.id }
+            withContext(Dispatchers.Main) { vm.pickEffort("low") }
+            waitFor { it.sending && it.effort == "low" }
+            assertEquals(1, server.requestCount)
+        } finally {
+            finish.countDown()
+        }
+        waitFor { !it.sending && it.messages.last().status == "complete" }
+        val first = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals(model1.remoteId, first.getString("model"))
+        assertEquals("high", first.getString("reasoning_effort"))
+        open("b")
+        open("a")
+        assertEquals(nextProfile.id, vm.state.value.model?.id)
+        assertEquals(high.id, vm.state.value.tierId)
+        assertEquals("low", vm.state.value.effort)
+        withContext(Dispatchers.Main) { vm.editDraft("第二轮"); vm.send() }
+        waitFor { !it.sending && it.messages.size == 4 }
+        val next = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals(model2.remoteId, next.getString("model"))
+        assertEquals("low", next.getString("reasoning_effort"))
+        assertEquals(listOf(model1.remoteId, model2.remoteId),
+            vm.state.value.messages.filter { it.role == "assistant" }.map { it.actualModelId })
+    }
+
+    @Test
     fun selectionsPersistImmediatelyAndRestoreInFreshViewModel() = runBlocking {
         open("a")
         assertEquals("high", vm.state.value.effort)

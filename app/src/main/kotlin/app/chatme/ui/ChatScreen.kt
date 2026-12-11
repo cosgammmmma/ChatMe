@@ -149,32 +149,28 @@ fun ChatScreen(
                     }, actions = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (message.text.isNotEmpty()) {
-                                TextButton(
+                                IconButton(
                                     onClick = {
                                         copyToClipboard(context, if (message.role == "user") "message" else "reply", message.text)
                                         Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                                     },
                                 ) {
-                                    Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("复制", fontSize = 12.sp)
+                                    Icon(Icons.Default.ContentCopy, "复制", Modifier.size(18.dp))
                                 }
                             }
                             if (message.role == "user") {
-                                TextButton(
+                                IconButton(
                                     enabled = canMutateHistory,
                                     onClick = {
                                         editingMessage = message
                                         editText = message.text
                                     },
                                 ) {
-                                    Icon(Icons.Default.Edit, null, Modifier.size(14.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("编辑", fontSize = 12.sp)
+                                    Icon(Icons.Default.Edit, "编辑", Modifier.size(18.dp))
                                 }
                             } else {
                                 val retryLabel = if (message.status == "failed" || message.status == "interrupted") "重试" else "重新生成"
-                                TextButton(
+                                IconButton(
                                     enabled = canMutateHistory,
                                     onClick = {
                                         val userPrefix = state.messages.takeWhile { it.id != message.id }
@@ -188,18 +184,14 @@ fun ChatScreen(
                                         }
                                     },
                                 ) {
-                                    Icon(Icons.Default.Refresh, null, Modifier.size(14.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(retryLabel, fontSize = 12.sp)
+                                    Icon(Icons.Default.Refresh, retryLabel, Modifier.size(18.dp))
                                 }
                             }
-                            TextButton(
+                            IconButton(
                                 enabled = canMutateHistory,
                                 onClick = { deletingMessage = message },
                             ) {
-                                Icon(Icons.Default.DeleteOutline, null, Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("删除", fontSize = 12.sp)
+                                Icon(Icons.Default.DeleteOutline, "删除", Modifier.size(18.dp))
                             }
                         }
                     })
@@ -239,7 +231,7 @@ fun ChatScreen(
                     fileSession = state.sessionKey
                     files.launch(arrayOf("*/*"))
                 }) { Icon(Icons.Default.AttachFile, "加载文件") }
-                val enabled = !state.loading && !state.sending
+                val enabled = !state.loading
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
                     if (model != null && model.tiers.isNotEmpty()) {
                         SystemRouteButton(model, state.tierId, enabled, Modifier.weight(0.42f, fill = false), onPickTier)
@@ -248,13 +240,14 @@ fun ChatScreen(
                     TextButton(onClick = onPickModel, enabled = enabled, modifier = Modifier.weight(0.58f, fill = false),
                         contentPadding = PaddingValues(horizontal = 6.dp)) {
                         if (model != null) ModelAvatar(model.avatar, state.providerName, 22.dp)
-                        Text(model?.displayName ?: "选择模型",
+                        Text(if (state.sending && model != null) "下轮 · " + model.displayName else model?.displayName ?: "选择模型",
                             Modifier.weight(1f, fill = false).padding(start = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
                     }
                 }
             }
-            Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = colors.surface,
+            Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = colors.surface.chatFill(),
+                contentColor = colors.onSurface,
                 border = BorderStroke(1.dp, colors.outlineVariant)) {
                 Column {
                     TextField(
@@ -277,6 +270,7 @@ fun ChatScreen(
                         else Spacer(Modifier.weight(1f))
                         if (state.sending) {
                             Button(onClick = onStop, Modifier.padding(start = 8.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary.chatFill(), contentColor = colors.onPrimary),
                                 shape = if (terminal) MaterialTheme.shapes.medium else ButtonDefaults.shape) { Text("停止") }
                         } else {
                             Button(
@@ -288,6 +282,8 @@ fun ChatScreen(
                                 },
                                 Modifier.padding(start = 8.dp),
                                 shape = if (terminal) MaterialTheme.shapes.medium else ButtonDefaults.shape,
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary.chatFill(), contentColor = colors.onPrimary,
+                                    disabledContainerColor = colors.onSurface.copy(alpha = .12f).chatFill()),
                                 enabled = (state.draft.isNotBlank() || state.pending.isNotEmpty()) && !state.loading && !state.recovering && !state.importing,
                             ) { Text("发送") }
                         }

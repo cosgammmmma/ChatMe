@@ -23,6 +23,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -35,7 +37,7 @@ import app.chatme.data.AttachmentEntity
 import app.chatme.data.MessageEntity
 
 private val userShape = RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp)
-private val replyShape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp)
+internal fun bubbleInk(fill: Color): Color = if (fill.luminance() > 0.179f) Color.Black else Color.White
 
 @Composable
 internal fun MessageBubble(
@@ -63,7 +65,7 @@ internal fun MessageBubble(
     }
     Column(
         modifier = Modifier.fillMaxWidth()
-            .padding(start = if (fromUser) 48.dp else 0.dp, end = if (fromUser) 0.dp else 20.dp)
+            .padding(start = if (fromUser) 40.dp else 0.dp)
             .semantics {
                 isTraversalGroup = true
                 contentDescription = if (fromUser) "我的消息" else "助手的回复"
@@ -76,39 +78,23 @@ internal fun MessageBubble(
             ReasoningCard(reasoning = message.reasoning, streaming = message.status == "streaming")
         }
         if (body.isNotEmpty() || attachments.isNotEmpty()) {
-            Surface(
-                modifier = Modifier.widthIn(max = if (fromUser) 480.dp else 640.dp),
-                shape = if (terminal) CutCornerShape(topStart = if (fromUser) 0.dp else 8.dp,
-                    bottomEnd = if (fromUser) 8.dp else 0.dp) else if (fromUser) userShape else replyShape,
-                border = if (terminal) BorderStroke(1.dp, if (fromUser) colors.primary.copy(alpha = .56f)
-                    else colors.outlineVariant) else null,
-                color = if (fromUser) colors.primaryContainer else colors.surface,
-                contentColor = if (fromUser) colors.onPrimaryContainer else colors.onSurface,
-            ) {
-                Column(
-                    Modifier.padding(horizontal = 14.dp, vertical = if (body.isEmpty()) 2.dp else 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+            if (fromUser) {
+                val fill = LocalBubbleColor.current
+                Surface(
+                    modifier = Modifier.widthIn(max = 480.dp),
+                    shape = if (terminal) CutCornerShape(bottomEnd = 8.dp) else userShape,
+                    border = if (terminal) BorderStroke(1.dp, colors.primary.copy(alpha = .56f)) else null,
+                    color = (if (fill == Color.Unspecified) colors.primaryContainer else fill).chatFill(),
+                    contentColor = if (fill == Color.Unspecified) colors.onPrimaryContainer else bubbleInk(fill),
                 ) {
-                    if (body.isNotEmpty()) {
-                        if (fromUser) SelectionContainer { Text(body, style = MaterialTheme.typography.bodyLarge) }
-                        else MessageMarkdown(text = body, onCopyCode = onCopyCode)
-                    }
-                    attachments.forEach { file ->
-                        Row(
-                            Modifier.clickable(role = Role.Button, onClickLabel = "预览附件") { onPreview(file) }
-                                .heightIn(min = 48.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                if (file.mime.startsWith("image/")) Icons.Outlined.Image else Icons.Outlined.AttachFile,
-                                contentDescription = null, modifier = Modifier.size(20.dp),
-                            )
-                            Text(file.name, style = MaterialTheme.typography.labelLarge,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = if (body.isEmpty()) 2.dp else 10.dp)) {
+                        if (body.isNotEmpty()) SelectionContainer { Text(body, style = MaterialTheme.typography.bodyLarge) }
+                        MessageFiles(attachments, onPreview)
                     }
                 }
+            } else {
+                if (body.isNotEmpty()) MessageMarkdown(text = body, onCopyCode = onCopyCode)
+                MessageFiles(attachments, onPreview)
             }
         }
         message.actualModelId?.let {
@@ -123,5 +109,24 @@ internal fun MessageBubble(
             )
         }
         actions()
+    }
+}
+
+@Composable
+private fun MessageFiles(attachments: List<AttachmentEntity>, onPreview: (AttachmentEntity) -> Unit) {
+    attachments.forEach { file ->
+        Row(
+            Modifier.clickable(role = Role.Button, onClickLabel = "预览附件") { onPreview(file) }
+                .heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                if (file.mime.startsWith("image/")) Icons.Outlined.Image else Icons.Outlined.AttachFile,
+                contentDescription = null, modifier = Modifier.size(20.dp),
+            )
+            Text(file.name, style = MaterialTheme.typography.labelLarge,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
     }
 }

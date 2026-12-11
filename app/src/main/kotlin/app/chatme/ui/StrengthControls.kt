@@ -67,7 +67,7 @@ internal fun ReasoningEffortButton(state: ChatState, modifier: Modifier, onChoos
     var open by remember(state.sessionKey, state.model?.id, target?.id) { mutableStateOf(false) }
     val choices = state.availableEfforts
     val colors = MaterialTheme.colorScheme
-    val enabled = target != null && !state.loading && !state.sending
+    val enabled = target != null && !state.loading
     val current = when {
         target == null -> "模型不可用"
         state.effort in choices -> effortLabel(state.effort)
@@ -79,7 +79,7 @@ internal fun ReasoningEffortButton(state: ChatState, modifier: Modifier, onChoos
         Spacer(Modifier.width(6.dp))
         Text("思考强度", style = MaterialTheme.typography.labelLarge)
         Spacer(Modifier.width(6.dp))
-        Surface(Modifier.weight(1f, fill = false), shape = MaterialTheme.shapes.small, color = colors.secondaryContainer) {
+        Surface(Modifier.weight(1f, fill = false), shape = MaterialTheme.shapes.small, color = colors.secondaryContainer.chatFill()) {
             Text(current, Modifier.padding(horizontal = 7.dp, vertical = 2.dp), style = MaterialTheme.typography.labelMedium,
                 color = colors.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

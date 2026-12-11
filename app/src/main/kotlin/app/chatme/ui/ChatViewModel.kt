@@ -306,7 +306,7 @@ class ChatViewModel internal constructor(
 
     private fun selectModel(providerId: String, modelId: String, requestedTier: String?, requestedEffort: String? = null) {
         val snapshot = _state.value
-        if (snapshot.loading || snapshot.sending) return
+        if (snapshot.loading) return
         val session = snapshot.sessionKey
         updateSession(session) { it.copy(loading = true) }
         viewModelScope.launch {
@@ -1036,7 +1036,9 @@ class ChatViewModel internal constructor(
         val issue = routingIssue(profile, snapshot.effort, snapshot.tierId, catalog, provider.baseUrl)
         val actual = profile?.resolveTarget(snapshot.tierId, catalog)
         if (issue.isNotEmpty() || actual == null || actual.remoteId != snapshot.targetModel?.remoteId) {
-            updateSession(snapshot.sessionKey) { it.copy(model = profile, models = catalog) }
+            updateSession(snapshot.sessionKey) {
+                if (it.model?.id == snapshot.model?.id && it.tierId == snapshot.tierId) it.copy(model = profile, models = catalog) else it
+            }
             error(issue.ifEmpty { "模型绑定已更改，请确认后重新发送" })
         }
         return actual
