@@ -25,7 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,7 +38,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.chatme.data.ConversationEntity
 import app.chatme.data.ConversationSearchHit
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+
+private const val SEARCH_DEBOUNCE_MS = 250L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -46,7 +49,7 @@ fun HistoryDrawer(
     conversations: List<ConversationEntity>,
     onSearch: (String) -> Flow<List<ConversationSearchHit>>,
     onDismiss: () -> Unit,
-    onOpen: (String) -> Unit,
+    onOpen: (String, String?) -> Unit,
     onNew: (String) -> Unit,
     onRename: (String, String) -> Unit = { _, _ -> },
     onDelete: (String) -> Unit,
@@ -57,12 +60,34 @@ fun HistoryDrawer(
     var naming by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
+    var debouncedQuery by remember { mutableStateOf("") }
+    LaunchedEffect(query) {
+        if (query.isBlank()) {
+            debouncedQuery = ""
+        } else {
+            delay(SEARCH_DEBOUNCE_MS)
+            debouncedQuery = query
+        }
+    }
     val initialHits = remember(conversations) {
         conversations.map { ConversationSearchHit(it.id, it.title, it.updatedAt, null) }
     }
-    val hits by remember(query) { onSearch(query) }.collectAsState(
-        initial = if (query.isBlank()) initialHits else emptyList(),
-    )
+    var hits by remember { mutableStateOf(initialHits) }
+    var settledQuery by remember { mutableStateOf("") }
+    LaunchedEffect(conversations, debouncedQuery) {
+        if (debouncedQuery.isBlank()) {
+            hits = initialHits
+            settledQuery = ""
+        }
+    }
+    LaunchedEffect(debouncedQuery) {
+        if (debouncedQuery.isNotBlank()) {
+            onSearch(debouncedQuery).collect { result ->
+                hits = result
+                settledQuery = debouncedQuery
+            }
+        }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Button(onClick = { name = ""; naming = true }, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Icon(Icons.Default.Add, null)
@@ -71,7 +96,7 @@ fun HistoryDrawer(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("搜索标题或消息内容") },
+            placeholder = { Text("搜索标题或全部分支消息") },
             singleLine = true,
             leadingIcon = { Icon(Icons.Default.Search, "搜索历史") },
             trailingIcon = {
@@ -83,7 +108,7 @@ fun HistoryDrawer(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
         )
-        if (query.isNotBlank() && hits.isEmpty()) {
+        if (debouncedQuery.isNotBlank() && settledQuery == debouncedQuery && hits.isEmpty()) {
             Text(
                 "未找到匹配对话",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -96,7 +121,10 @@ fun HistoryDrawer(
                     Column(
                         Modifier
                             .weight(1f)
-                            .clickable { onOpen(row.id) }
+                            .clickable {
+                                val targetMsg = row.matchedMessageId.takeIf { debouncedQuery.isNotBlank() && !row.matchedActive }
+                                onOpen(row.id, targetMsg)
+                            }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                     ) {
                         Text(
@@ -104,9 +132,10 @@ fun HistoryDrawer(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (query.isNotBlank() && !row.matchedText.isNullOrBlank()) {
+                        if (debouncedQuery.isNotBlank() && !row.matchedText.isNullOrBlank()) {
+                            val prefix = if (!row.matchedActive) "[历史分支] " else ""
                             Text(
-                                extractSearchSnippet(row.matchedText, query),
+                                prefix + extractSearchSnippet(row.matchedText, debouncedQuery),
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,

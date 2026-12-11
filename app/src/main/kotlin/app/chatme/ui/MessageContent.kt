@@ -2,6 +2,7 @@ package app.chatme.ui
 
 import android.content.Context
 import android.util.LruCache
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,16 +49,20 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,11 +83,26 @@ private val markdownCache = LruCache<String, List<MdBlock>>(128)
 private val highlightCache = LruCache<String, AnnotatedString>(128)
 private val mathCache = LruCache<String, MathRenderResult>(256)
 
+internal fun parseMarkdownCached(text: String, cacheable: Boolean): List<MdBlock> {
+    markdownCache.get(text)?.let { return it }
+    val parsed = parseMarkdown(text)
+    if (cacheable) markdownCache.put(text, parsed)
+    return parsed
+}
+
+internal fun markdownCacheSizeForTest(): Int = markdownCache.size()
+internal fun clearMarkdownCachesForTest() {
+    markdownCache.evictAll()
+    highlightCache.evictAll()
+    mathCache.evictAll()
+}
+
 internal suspend fun renderLatexCached(
     context: Context,
     latex: String,
     displayMode: Boolean,
     colorArgb: Int,
+    cacheable: Boolean = true,
 ): MathRenderResult {
     val trimmed = latex.trim()
     if (trimmed.isEmpty()) return MathRenderResult.Failed("公式为空")
@@ -99,7 +119,7 @@ internal suspend fun renderLatexCached(
             MathRenderResult.Failed(e.message ?: "公式语法错误")
         }
     }
-    mathCache.put(key, result)
+    if (cacheable) mathCache.put(key, result)
     return result
 }
 
@@ -160,17 +180,23 @@ internal fun MessageMarkdown(
     text: String,
     onCopyCode: (String) -> Unit,
     modifier: Modifier = Modifier,
+    streaming: Boolean = false,
 ) {
     if (text.isEmpty()) return
+    val cacheable = !streaming
     var blocks by remember { mutableStateOf(markdownCache.get(text)) }
-    LaunchedEffect(text) {
+    var parsedSource by remember { mutableStateOf(if (blocks != null) text else "") }
+    LaunchedEffect(text, cacheable) {
         val cached = markdownCache.get(text)
         if (cached != null) {
             blocks = cached
+            parsedSource = text
+        } else if (cacheable && blocks != null && parsedSource == text) {
+            markdownCache.put(text, blocks!!)
         } else {
-            val parsed = withContext(Dispatchers.Default) { parseMarkdown(text) }
-            markdownCache.put(text, parsed)
+            val parsed = withContext(Dispatchers.Default) { parseMarkdownCached(text, cacheable) }
             blocks = parsed
+            parsedSource = text
         }
     }
     val current = blocks
@@ -182,13 +208,13 @@ internal fun MessageMarkdown(
     }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         current.forEach { block ->
-            MdBlockView(block = block, onCopyCode = onCopyCode)
+            MdBlockView(block = block, onCopyCode = onCopyCode, cacheable = cacheable)
         }
     }
 }
 
 @Composable
-private fun MdBlockView(block: MdBlock, onCopyCode: (String) -> Unit) {
+private fun MdBlockView(block: MdBlock, onCopyCode: (String) -> Unit, cacheable: Boolean) {
     val bodyStyle = MaterialTheme.typography.bodyLarge
     when (block) {
         is MdBlock.Heading -> {
@@ -201,11 +227,12 @@ private fun MdBlockView(block: MdBlock, onCopyCode: (String) -> Unit) {
             InlineFlowText(
                 inlines = block.inlines,
                 style = bodyStyle.copy(fontSize = size, fontWeight = FontWeight.Bold, lineHeight = (size.value + 6f).sp),
+                cacheable = cacheable,
             )
         }
-        is MdBlock.Paragraph -> InlineFlowText(inlines = block.inlines, style = bodyStyle)
-        is MdBlock.CodeBlock -> CodeBlockCard(language = block.language, code = block.code, onCopy = { onCopyCode(block.code) })
-        is MdBlock.MathBlock -> BlockMathView(latex = block.latex)
+        is MdBlock.Paragraph -> InlineFlowText(inlines = block.inlines, style = bodyStyle, cacheable = cacheable)
+        is MdBlock.CodeBlock -> CodeBlockCard(language = block.language, code = block.code, onCopy = { onCopyCode(block.code) }, cacheable = cacheable)
+        is MdBlock.MathBlock -> BlockMathView(latex = block.latex, cacheable = cacheable)
         is MdBlock.BlockQuote -> {
             Row(
                 Modifier
@@ -221,7 +248,7 @@ private fun MdBlockView(block: MdBlock, onCopyCode: (String) -> Unit) {
                 )
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    block.blocks.forEach { child -> MdBlockView(child, onCopyCode) }
+                    block.blocks.forEach { child -> MdBlockView(child, onCopyCode, cacheable) }
                 }
             }
         }
@@ -231,7 +258,7 @@ private fun MdBlockView(block: MdBlock, onCopyCode: (String) -> Unit) {
                     Row(Modifier.fillMaxWidth().padding(start = 4.dp)) {
                         Text("• ", style = bodyStyle)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            itemBlocks.forEach { child -> MdBlockView(child, onCopyCode) }
+                            itemBlocks.forEach { child -> MdBlockView(child, onCopyCode, cacheable) }
                         }
                     }
                 }
@@ -243,13 +270,13 @@ private fun MdBlockView(block: MdBlock, onCopyCode: (String) -> Unit) {
                     Row(Modifier.fillMaxWidth().padding(start = 4.dp)) {
                         Text("${block.start + idx}. ", style = bodyStyle)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            itemBlocks.forEach { child -> MdBlockView(child, onCopyCode) }
+                            itemBlocks.forEach { child -> MdBlockView(child, onCopyCode, cacheable) }
                         }
                     }
                 }
             }
         }
-        is MdBlock.Table -> TableView(block)
+        is MdBlock.Table -> TableView(block, cacheable)
         MdBlock.ThematicBreak -> HorizontalDivider(Modifier.padding(vertical = 4.dp))
     }
 }
@@ -259,12 +286,14 @@ private fun CodeBlockCard(
     language: String,
     code: String,
     onCopy: () -> Unit,
+    cacheable: Boolean,
 ) {
     val darkTheme = isSystemInDarkTheme()
     val cacheKey = "$darkTheme|$language|$code"
     var highlighted by remember(cacheKey) { mutableStateOf(highlightCache.get(cacheKey)) }
-    LaunchedEffect(cacheKey) {
-        if (highlighted == null) {
+    LaunchedEffect(cacheKey, cacheable) {
+        val current = highlighted
+        if (current == null) {
             val styled = withContext(Dispatchers.Default) {
                 val spans = highlightCodeSpans(code, language, darkTheme)
                 buildAnnotatedString {
@@ -281,8 +310,10 @@ private fun CodeBlockCard(
                     }
                 }
             }
-            highlightCache.put(cacheKey, styled)
+            if (cacheable) highlightCache.put(cacheKey, styled)
             highlighted = styled
+        } else if (cacheable && highlightCache.get(cacheKey) == null) {
+            highlightCache.put(cacheKey, current)
         }
     }
     val bgColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
@@ -330,7 +361,7 @@ private fun CodeBlockCard(
 }
 
 @Composable
-private fun BlockMathView(latex: String) {
+private fun BlockMathView(latex: String, cacheable: Boolean) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val textColor = MaterialTheme.colorScheme.onSurface
@@ -338,8 +369,8 @@ private fun BlockMathView(latex: String) {
     val fontSizePx = with(density) { 18.sp.toPx() }
     var state by remember(latex, colorArgb) { mutableStateOf<MathRenderResult?>(null) }
 
-    LaunchedEffect(latex, colorArgb) {
-        state = renderLatexCached(context, latex, displayMode = true, colorArgb = colorArgb)
+    LaunchedEffect(latex, colorArgb, cacheable) {
+        state = renderLatexCached(context, latex, displayMode = true, colorArgb = colorArgb, cacheable = cacheable)
     }
 
     when (val current = state) {
@@ -400,9 +431,10 @@ private fun BlockMathView(latex: String) {
 }
 
 @Composable
-private fun InlineFlowText(inlines: List<MdInline>, style: TextStyle) {
+private fun InlineFlowText(inlines: List<MdInline>, style: TextStyle, cacheable: Boolean) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val uriHandler = LocalUriHandler.current
     val textColor = MaterialTheme.colorScheme.onSurface
     val colorArgb = textColor.toArgb()
     val codeBg = MaterialTheme.colorScheme.surfaceVariant
@@ -414,11 +446,11 @@ private fun InlineFlowText(inlines: List<MdInline>, style: TextStyle) {
     var parsedMath by remember(inlineFormulas, colorArgb) {
         mutableStateOf<Map<String, MathRenderResult>>(emptyMap())
     }
-    LaunchedEffect(inlineFormulas, colorArgb) {
+    LaunchedEffect(inlineFormulas, colorArgb, cacheable) {
         if (inlineFormulas.isEmpty()) return@LaunchedEffect
         val loaded = LinkedHashMap<String, MathRenderResult>(inlineFormulas.size)
         for (latex in inlineFormulas) {
-            loaded[latex] = renderLatexCached(context, latex, displayMode = false, colorArgb = colorArgb)
+            loaded[latex] = renderLatexCached(context, latex, displayMode = false, colorArgb = colorArgb, cacheable = cacheable)
         }
         parsedMath = loaded
     }
@@ -462,9 +494,18 @@ private fun InlineFlowText(inlines: List<MdInline>, style: TextStyle) {
     val formulaIds = remember(inlineFormulas) {
         inlineFormulas.mapIndexed { idx, latex -> latex to "math_$idx" }.toMap()
     }
-    val annotated = remember(inlines, parsedMath, codeBg, linkColor) {
+    val openUrl: (String) -> Unit = remember(uriHandler, context) {
+        { url ->
+            try {
+                uriHandler.openUri(url)
+            } catch (_: Exception) {
+                Toast.makeText(context, "无法打开链接：$url", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val annotated = remember(inlines, parsedMath, codeBg, linkColor, openUrl) {
         buildAnnotatedString {
-            appendInlines(inlines, codeBg, linkColor, formulaIds, parsedMath)
+            appendInlines(inlines, codeBg, linkColor, formulaIds, parsedMath, openUrl)
         }
     }
 
@@ -502,23 +543,24 @@ private fun AnnotatedString.Builder.appendInlines(
     linkColor: Color,
     formulaIds: Map<String, String>,
     parsedMath: Map<String, MathRenderResult>,
+    onOpenUrl: (String) -> Unit,
 ) {
     for (item in inlines) {
         when (item) {
             is MdInline.Text -> append(item.value)
             is MdInline.Strong -> {
                 pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                appendInlines(item.children, codeBg, linkColor, formulaIds, parsedMath)
+                appendInlines(item.children, codeBg, linkColor, formulaIds, parsedMath, onOpenUrl)
                 pop()
             }
             is MdInline.Emphasis -> {
                 pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                appendInlines(item.children, codeBg, linkColor, formulaIds, parsedMath)
+                appendInlines(item.children, codeBg, linkColor, formulaIds, parsedMath, onOpenUrl)
                 pop()
             }
             is MdInline.Strikethrough -> {
                 pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                appendInlines(item.children, codeBg, linkColor, formulaIds, parsedMath)
+                appendInlines(item.children, codeBg, linkColor, formulaIds, parsedMath, onOpenUrl)
                 pop()
             }
             is MdInline.Code -> {
@@ -527,9 +569,22 @@ private fun AnnotatedString.Builder.appendInlines(
                 pop()
             }
             is MdInline.Link -> {
-                pushStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
-                appendInlines(item.text, codeBg, linkColor, formulaIds, parsedMath)
-                pop()
+                val safeUrl = safeExternalLinkUrl(item.destination)
+                if (safeUrl != null) {
+                    withLink(
+                        LinkAnnotation.Url(
+                            url = safeUrl,
+                            styles = TextLinkStyles(
+                                style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+                            ),
+                            linkInteractionListener = { onOpenUrl(safeUrl) },
+                        ),
+                    ) {
+                        appendInlines(item.text, codeBg, linkColor, formulaIds, parsedMath, onOpenUrl)
+                    }
+                } else {
+                    appendInlines(item.text, codeBg, linkColor, formulaIds, parsedMath, onOpenUrl)
+                }
             }
             is MdInline.Math -> {
                 val id = formulaIds[item.latex]
@@ -547,7 +602,7 @@ private fun AnnotatedString.Builder.appendInlines(
 }
 
 @Composable
-private fun TableView(table: MdBlock.Table) {
+private fun TableView(table: MdBlock.Table, cacheable: Boolean) {
     val borderColor = MaterialTheme.colorScheme.outlineVariant
     val headerBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
     val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0)
@@ -565,6 +620,7 @@ private fun TableView(table: MdBlock.Table) {
                         InlineFlowText(
                             inlines = table.headers.getOrElse(c) { emptyList() },
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                            cacheable = cacheable,
                         )
                     }
                 }
@@ -577,6 +633,7 @@ private fun TableView(table: MdBlock.Table) {
                         InlineFlowText(
                             inlines = row.getOrElse(c) { emptyList() },
                             style = MaterialTheme.typography.bodyMedium,
+                            cacheable = cacheable,
                         )
                     }
                 }

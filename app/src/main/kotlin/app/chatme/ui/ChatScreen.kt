@@ -9,17 +9,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -38,13 +42,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -96,6 +104,42 @@ fun ChatScreen(
         onAttach(fileSession, context.applicationContext, uris, false)
     }
     val canMutateHistory = !state.sending && !state.loading && !state.recovering && !state.importing
+    val listState = rememberLazyListState()
+    var followBottom by remember(state.sessionKey) { mutableStateOf(true) }
+    var programmaticScrolling by remember(state.sessionKey) { mutableStateOf(false) }
+    val isAtBottom by remember(listState) { derivedStateOf { !listState.canScrollForward } }
+    LaunchedEffect(listState, state.sessionKey) {
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }.collect { (scrolling, canScrollDown) ->
+            if (!programmaticScrolling) {
+                if (scrolling && canScrollDown) {
+                    followBottom = false
+                } else if (!canScrollDown) {
+                    followBottom = true
+                }
+            }
+        }
+    }
+    LaunchedEffect(state.sending) {
+        if (state.sending) followBottom = true
+    }
+    val lastMessage = state.messages.lastOrNull()
+    LaunchedEffect(
+        state.sessionKey,
+        state.messages.size,
+        lastMessage?.id,
+        lastMessage?.text?.length,
+        lastMessage?.reasoning?.length,
+        followBottom,
+    ) {
+        if (followBottom && state.messages.isNotEmpty()) {
+            programmaticScrolling = true
+            try {
+                listState.scrollToItem(state.messages.size)
+            } finally {
+                programmaticScrolling = false
+            }
+        }
+    }
     Column(modifier.fillMaxSize().imePadding()) {
         val model = state.model
         val routeMode = state.routeMode
@@ -141,12 +185,14 @@ fun ChatScreen(
             Text(state.notice, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
         if (state.importing) Text("正在读取附件…", Modifier.padding(horizontal = 16.dp))
-        LazyColumn(
-            Modifier
-                .weight(1f)
-                .padding(horizontal = 16.dp),
-        ) {
-            items(state.messages, key = { it.id }) { message ->
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+            ) {
+                items(state.messages, key = { it.id }) { message ->
                 val branch = state.branches[message.id]
                 Column(Modifier.padding(vertical = 8.dp).fillMaxWidth()) {
                     Row(
@@ -198,6 +244,7 @@ fun ChatScreen(
                                     copyToClipboard(context, "code", code)
                                     Toast.makeText(context, "已复制代码", Toast.LENGTH_SHORT).show()
                                 },
+                                streaming = message.status == "streaming",
                             )
                         } else if (message.status == "streaming" && message.reasoning.isBlank()) {
                             Text("正在生成…", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -286,6 +333,22 @@ fun ChatScreen(
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            }
+            if (state.messages.isNotEmpty()) {
+                item(key = "__bottom_anchor__") {
+                    Spacer(Modifier.height(1.dp))
+                }
+            }
+        }
+            if (state.messages.isNotEmpty() && !followBottom && !isAtBottom) {
+                SmallFloatingActionButton(
+                    onClick = { followBottom = true },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp),
+                ) {
+                    Icon(Icons.Default.KeyboardArrowDown, "回到底部")
+                }
             }
         }
         if (state.pending.isNotEmpty()) {

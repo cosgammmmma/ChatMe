@@ -13,10 +13,13 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody
 import okhttp3.Response
+import okio.BufferedSink
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -24,6 +27,13 @@ import kotlin.coroutines.resumeWithException
 
 data class ChatImage(val path: String, val mime: String)
 data class ChatTurn(val role: String, val text: String, val images: List<ChatImage> = emptyList())
+
+private val ALLOWED_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
+private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+private const val MAX_IMAGES_PER_REQUEST = 4
+private const val MAX_SINGLE_IMAGE_BYTES = 5L * 1024 * 1024
+private const val MAX_TOTAL_IMAGE_BYTES = 12L * 1024 * 1024
+private const val STREAM_ENCODE_CHUNK_BYTES = 24 * 1024
 
 class Api(private val http: OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(20, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build()) {
@@ -47,35 +57,20 @@ class Api(private val http: OkHttpClient = OkHttpClient.Builder()
         onDelta: (String) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         val images = messages.flatMap { it.images }
-        require(images.size <= 4) { "每次请求最多 4 张图片" }
-        require(images.sumOf { File(it.path).length() } <= 12L * 1024 * 1024) { "图片总量超过 12 MiB" }
-        val payload = buildString {
-            append("{\"model\":").append(jsonString(model))
-            if (effort != null) append(",\"reasoning_effort\":").append(jsonString(effort))
-            append(",\"stream\":true,\"messages\":[")
-            messages.forEachIndexed { i, turn ->
-                if (i > 0) append(',')
-                append("{\"role\":").append(jsonString(turn.role)).append(",\"content\":")
-                if (turn.images.isEmpty()) append(jsonString(turn.text)) else {
-                    append("[{\"type\":\"text\",\"text\":").append(jsonString(turn.text)).append('}')
-                    turn.images.forEach { image ->
-                        ensureActive()
-                        val file = File(image.path)
-                        require(image.mime in setOf("image/png", "image/jpeg", "image/webp", "image/gif")) { "不支持的图片格式" }
-                        require(file.length() in 1..5L * 1024 * 1024) { "图片为空或超过 5 MiB" }
-                        val data = Base64.getEncoder().encodeToString(file.readBytes())
-                        append(",{\"type\":\"image_url\",\"image_url\":{\"url\":")
-                        append(jsonString("data:${image.mime};base64,$data")).append("}}")
-                    }
-                    append(']')
-                }
-                append('}')
-            }
-            append("]}")
+        require(images.size <= MAX_IMAGES_PER_REQUEST) { "每次请求最多 4 张图片" }
+        var totalImageBytes = 0L
+        images.forEach { image ->
+            ensureActive()
+            require(image.mime in ALLOWED_IMAGE_MIMES) { "不支持的图片格式" }
+            val file = File(image.path)
+            val len = if (file.isFile) file.length() else 0L
+            require(len in 1..MAX_SINGLE_IMAGE_BYTES) { "图片为空或超过 5 MiB" }
+            totalImageBytes += len
         }
+        require(totalImageBytes <= MAX_TOTAL_IMAGE_BYTES) { "图片总量超过 12 MiB" }
         ensureActive()
         val request = Request.Builder().url(chatUrl(baseUrl)).header("Authorization", "Bearer $apiKey")
-            .post(payload.toRequestBody("application/json".toMediaType())).build()
+            .post(ChatRequestBody(model, effort, messages)).build()
         val delivery = Any()
         receive(http, request, delivery) { response, active ->
             if (!response.isSuccessful) throw IOException(formatHttpError("对话失败", response))
@@ -150,19 +145,90 @@ internal fun endpoint(baseUrl: String, path: String): String {
     return root.newBuilder().addPathSegments(path).build().toString()
 }
 
-private fun jsonString(value: String): String = buildString {
-    append('"')
-    value.forEach { ch ->
-        when (ch) {
-            '\\' -> append("\\\\")
-            '"' -> append("\\\"")
-            '\n' -> append("\\n")
-            '\r' -> append("\\r")
-            '\t' -> append("\\t")
-            else -> if (ch.code < 32) append("\\u%04x".format(ch.code)) else append(ch)
+private class ChatRequestBody(
+    private val model: String,
+    private val effort: String?,
+    private val messages: List<ChatTurn>,
+) : RequestBody() {
+    override fun contentType() = JSON_MEDIA_TYPE
+
+    override fun writeTo(sink: BufferedSink) {
+        sink.writeUtf8("{\"model\":")
+        sink.writeJsonString(model)
+        if (effort != null) {
+            sink.writeUtf8(",\"reasoning_effort\":")
+            sink.writeJsonString(effort)
+        }
+        sink.writeUtf8(",\"stream\":true,\"messages\":[")
+        messages.forEachIndexed { i, turn ->
+            if (i > 0) sink.writeByte(','.code)
+            sink.writeUtf8("{\"role\":")
+            sink.writeJsonString(turn.role)
+            sink.writeUtf8(",\"content\":")
+            if (turn.images.isEmpty()) {
+                sink.writeJsonString(turn.text)
+            } else {
+                sink.writeUtf8("[{\"type\":\"text\",\"text\":")
+                sink.writeJsonString(turn.text)
+                sink.writeByte('}'.code)
+                turn.images.forEach { image ->
+                    sink.writeUtf8(",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:")
+                    sink.writeUtf8(image.mime)
+                    sink.writeUtf8(";base64,")
+                    streamBase64Image(File(image.path), sink)
+                    sink.writeUtf8("\"}}")
+                }
+                sink.writeByte(']'.code)
+            }
+            sink.writeByte('}'.code)
+        }
+        sink.writeUtf8("]}")
+    }
+}
+
+private fun streamBase64Image(file: File, sink: BufferedSink) {
+    if (!file.isFile) throw IOException("图片文件已不存在")
+    val nonClosingSink = object : OutputStream() {
+        override fun write(b: Int) { sink.writeByte(b) }
+        override fun write(b: ByteArray, off: Int, len: Int) { sink.write(b, off, len) }
+    }
+    var totalRead = 0L
+    val buf = ByteArray(STREAM_ENCODE_CHUNK_BYTES)
+    FileInputStream(file).use { input ->
+        Base64.getEncoder().wrap(nonClosingSink).use { encoder ->
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                totalRead += n
+                if (totalRead > MAX_SINGLE_IMAGE_BYTES) throw IOException("图片超过 5 MiB")
+                encoder.write(buf, 0, n)
+            }
         }
     }
-    append('"')
+    if (totalRead == 0L) throw IOException("图片文件为空")
+}
+
+private fun BufferedSink.writeJsonString(value: String) {
+    writeByte('"'.code)
+    var chunkStart = 0
+    for (i in value.indices) {
+        val ch = value[i]
+        val escaped = when (ch) {
+            '\\' -> "\\\\"
+            '"' -> "\\\""
+            '\n' -> "\\n"
+            '\r' -> "\\r"
+            '\t' -> "\\t"
+            else -> if (ch.code < 32) "\\u%04x".format(ch.code) else null
+        }
+        if (escaped != null) {
+            if (i > chunkStart) writeUtf8(value, chunkStart, i)
+            writeUtf8(escaped)
+            chunkStart = i + 1
+        }
+    }
+    if (chunkStart < value.length) writeUtf8(value, chunkStart, value.length)
+    writeByte('"'.code)
 }
 
 internal data class Delta(val text: String, val reasoning: String, val finished: Boolean)

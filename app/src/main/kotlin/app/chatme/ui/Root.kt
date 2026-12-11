@@ -153,9 +153,9 @@ fun Root(app: ChatMeApp) {
             conversations = state.conversations,
             onSearch = vm::searchHistory,
             onDismiss = { history = false },
-            onOpen = { id ->
+            onOpen = { id, targetMessageId ->
                 history = false
-                vm.open(id)
+                vm.open(id, targetMessageId)
             },
             onNew = { name ->
                 history = false

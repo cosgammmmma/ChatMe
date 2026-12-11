@@ -226,4 +226,47 @@ class ApiTest {
             }
         }
     }
+
+    @Test
+    fun streamChatStreamsMultiChunkBase64ImageAndValidatesLimits() = runBlocking {
+        val temp = File.createTempFile("stream-img-", ".png")
+        try {
+            // 70 KiB random-ish bytes spanning multiple 24 KiB streaming chunks (non-multiple of 3 too)
+            val raw = ByteArray(70_001) { idx -> ((idx * 31 + 17) and 0xFF).toByte() }
+            temp.writeBytes(raw)
+            val expectedB64 = java.util.Base64.getEncoder().encodeToString(raw)
+
+            MockWebServer().use { server ->
+                server.enqueue(
+                    MockResponse().setHeader("Content-Type", "text/event-stream")
+                        .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"seen\"}}]}\n\ndata: [DONE]\n\n"),
+                )
+                val result = Api().streamChat(
+                    server.url("/v1").toString(),
+                    "test-key",
+                    "vision-model",
+                    listOf(ChatTurn("user", "看图\n\"引号\"", listOf(ChatImage(temp.path, "image/png")))),
+                ) {}
+                assertEquals("seen", result)
+                val req = server.takeRequest(5, TimeUnit.SECONDS)!!
+                val body = req.body.readUtf8()
+                assertTrue(body.contains("\"text\":\"看图\\n\\\"引号\\\"\""))
+                assertTrue(body.contains("\"url\":\"data:image/png;base64,$expectedB64\""))
+            }
+
+            try {
+                Api().streamChat(
+                    "https://127.0.0.1/v1",
+                    "test-key",
+                    "vision-model",
+                    listOf(ChatTurn("user", "bad", listOf(ChatImage(temp.path, "image/svg+xml")))),
+                ) {}
+                fail("unsupported mime must fail")
+            } catch (e: IllegalArgumentException) {
+                assertTrue(e.message!!.contains("不支持的图片格式"))
+            }
+        } finally {
+            temp.delete()
+        }
+    }
 }

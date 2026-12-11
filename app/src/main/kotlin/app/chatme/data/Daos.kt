@@ -100,14 +100,22 @@ interface ChatDao {
         """
         SELECT c.id, c.title, c.updatedAt,
                (SELECT m.text FROM messages m
-                WHERE m.conversationId = c.id AND m.active = 1
+                WHERE m.conversationId = c.id
                   AND m.text LIKE '%' || :escaped || '%' ESCAPE '\'
-                ORDER BY m.createdAt DESC LIMIT 1) AS matchedText
+                ORDER BY m.active DESC, m.createdAt DESC LIMIT 1) AS matchedText,
+               (SELECT m.id FROM messages m
+                WHERE m.conversationId = c.id
+                  AND m.text LIKE '%' || :escaped || '%' ESCAPE '\'
+                ORDER BY m.active DESC, m.createdAt DESC LIMIT 1) AS matchedMessageId,
+               COALESCE((SELECT m.active FROM messages m
+                WHERE m.conversationId = c.id
+                  AND m.text LIKE '%' || :escaped || '%' ESCAPE '\'
+                ORDER BY m.active DESC, m.createdAt DESC LIMIT 1), 1) AS matchedActive
         FROM conversations c
         WHERE c.title LIKE '%' || :escaped || '%' ESCAPE '\'
            OR EXISTS (
                SELECT 1 FROM messages m
-               WHERE m.conversationId = c.id AND m.active = 1
+               WHERE m.conversationId = c.id
                  AND m.text LIKE '%' || :escaped || '%' ESCAPE '\'
            )
         ORDER BY c.updatedAt DESC
@@ -231,6 +239,8 @@ data class ConversationSearchHit(
     val title: String,
     val updatedAt: Long,
     val matchedText: String?,
+    val matchedMessageId: String? = null,
+    val matchedActive: Boolean = true,
 )
 
 private const val MAX_SEARCH_QUERY_CHARS = 200

@@ -1,0 +1,221 @@
+package app.chatme.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import app.chatme.data.AppDb
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+
+internal suspend fun cleanupUnusedFiles(
+    db: AppDb,
+    pickedDir: File,
+    candidatePaths: Iterable<String>,
+    extraRetained: Set<String> = emptySet(),
+) {
+    val distinct = candidatePaths.distinct()
+    if (distinct.isEmpty()) return
+    val retained = db.chat().allAttachments().map { it.localPath }.toSet() + extraRetained
+    val toDelete = distinct.filter { it !in retained }
+    if (toDelete.isNotEmpty()) {
+        withContext(Dispatchers.IO) { toDelete.forEach { deletePickedFile(pickedDir, it) } }
+    }
+}
+
+internal class ChatAttachmentManager(
+    private val db: AppDb,
+    private val pickedDir: File,
+    private val ocr: suspend (Bitmap) -> String,
+    private val scope: CoroutineScope,
+    private val writes: Mutex,
+    private val state: MutableStateFlow<ChatState>,
+    private val inputs: MutableMap<String, SessionInput>,
+    private val deletedSessions: Set<String>,
+    private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
+    private val notice: (String, String) -> Unit,
+    private val saveInput: suspend (String, ChatState, SessionInput?) -> Unit,
+) {
+    private var imports = 0
+
+    fun importFiles(session: String, context: Context, uris: List<Uri>, image: Boolean) {
+        if (imports != 0) {
+            notice(session, "请等待当前附件读取完成")
+            return
+        }
+        if (uris.size > MAX_FILES) {
+            notice(session, "每次最多选择 4 个附件，未导入任何文件")
+            return
+        }
+        uris.forEach { uri -> importFile(session, context, uri, image) }
+    }
+
+    private fun importFile(session: String, context: Context, uri: Uri, image: Boolean) {
+        imports++
+        state.update { it.copy(importing = true) }
+        scope.launch {
+            var copied: PendingFile? = null
+            var transferred = false
+            try {
+                withContext(Dispatchers.IO) { copied = copyPicked(context, uri, image) }
+                transferred = true
+                storeAttachment(session, checkNotNull(copied))
+            } catch (e: TimeoutCancellationException) {
+                notice(session, "附件读取超过 30 秒，未添加此文件")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notice(session, "附件读取失败：${e.message}")
+            } finally {
+                imports--
+                state.update { it.copy(importing = imports != 0) }
+                if (!transferred) withContext(Dispatchers.IO + NonCancellable) {
+                    copied?.let { deletePickedFile(pickedDir, it.path) }
+                }
+            }
+        }
+    }
+
+    fun attach(session: String, file: PendingFile) {
+        scope.launch { storeAttachment(session, file) }
+    }
+
+    private suspend fun storeAttachment(session: String, file: PendingFile) {
+        var kept = false
+        try {
+            writes.withLock {
+                require(!state.value.recovering) { "本地数据尚未恢复" }
+                require(session !in deletedSessions) { "原对话已删除或已放弃" }
+                require(File(file.path).canonicalFile.parentFile == pickedDir.canonicalFile) { "附件路径无效" }
+                val existing = if (state.value.sessionKey == session) state.value.pending else inputs[session]?.files.orEmpty()
+                val inspected = withContext(Dispatchers.IO) {
+                    validateFiles(existing + file)
+                    val digest = fileDigest(file.path)
+                    require(existing.none { fileDigest(it.path) == digest }) { "同一内容的附件已添加，请勿重复选择" }
+                    if (file.doc != null) file else inspectPicked(file)
+                }
+                require(session !in deletedSessions) { "原对话已删除或已放弃" }
+                withContext(NonCancellable) {
+                    val currentInput = if (state.value.sessionKey == session) SessionInput(state.value.draft, state.value.pending)
+                        else inputs[session] ?: SessionInput("", emptyList())
+                    saveInput(session, state.value, currentInput.copy(files = currentInput.files + inspected))
+                    if (state.value.sessionKey == session) {
+                        updateSession(session) {
+                            it.copy(
+                                pending = it.pending + inspected,
+                                notice = if (inspected.doc?.ready == false) inspected.doc.blockingReason else it.notice,
+                            )
+                        }
+                    } else {
+                        val input = inputs[session] ?: SessionInput("", emptyList())
+                        inputs[session] = input.copy(files = input.files + inspected)
+                    }
+                    kept = true
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            notice(session, "附件未添加：${e.message}")
+        } finally {
+            if (!kept) withContext(Dispatchers.IO + NonCancellable) {
+                try {
+                    if (db.chat().allAttachments().none { it.localPath == file.path }) deletePickedFile(pickedDir, file.path)
+                } catch (e: Exception) {
+                    state.update { it.copy(notice = "附件清理失败，请重启重试：${e.message}") }
+                }
+            }
+        }
+    }
+
+    fun configureDocument(path: String, mode: PdfMode, rangeSpec: String) {
+        val snapshot = state.value
+        if (snapshot.recovering || snapshot.loading || snapshot.sending || imports != 0) return
+        val session = snapshot.sessionKey
+        val target = snapshot.pending.firstOrNull { it.path == path } ?: return
+        val meta = target.doc ?: return
+        imports++
+        state.update { it.copy(importing = true, notice = "") }
+        scope.launch {
+            var createdImages = emptyList<String>()
+            var applied = false
+            try {
+                val parsed = withContext(Dispatchers.IO) {
+                    if (meta.kind == "pdf") {
+                        inspectPdf(File(target.path), pageSpec = rangeSpec, mode = mode, pickedDir = pickedDir, ocr = ocr)
+                    } else {
+                        inspectDocx(File(target.path), rangeSpec = rangeSpec)
+                    }
+                }
+                createdImages = parsed.meta.renderedImages
+                val updated = target.copy(bytes = File(target.path).length(), text = parsed.text, doc = parsed.meta)
+                withContext(NonCancellable) {
+                    writes.withLock {
+                        val currentList = if (state.value.sessionKey == session) state.value.pending else inputs[session]?.files.orEmpty()
+                        if (session in deletedSessions || currentList.none { it.path == path }) return@withLock
+                        val oldImages = currentList.first { it.path == path }.doc?.renderedImages.orEmpty()
+                        val replaced = currentList.map { if (it.path == path) updated else it }
+                        if (state.value.sessionKey == session) {
+                            updateSession(session) {
+                                it.copy(
+                                    pending = replaced,
+                                    notice = if (!parsed.meta.ready) parsed.meta.blockingReason else "",
+                                )
+                            }
+                        } else {
+                            val input = inputs[session] ?: SessionInput("", emptyList())
+                            inputs[session] = input.copy(files = replaced)
+                        }
+                        applied = true
+                        cleanupUnusedFiles(db, pickedDir, oldImages, extraRetained = createdImages.toSet())
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                notice(session, "文档处理超过 30 秒，请缩小页码范围后重试")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notice(session, "文档处理失败：${e.message}")
+            } finally {
+                imports--
+                state.update { it.copy(importing = imports != 0) }
+                if (!applied && createdImages.isNotEmpty()) withContext(Dispatchers.IO + NonCancellable) {
+                    createdImages.forEach { runCatching { deletePickedFile(pickedDir, it) } }
+                }
+            }
+        }
+    }
+
+    fun removeAttachment(path: String) {
+        val session = state.value.sessionKey
+        if (state.value.sending || state.value.loading || state.value.recovering) return
+        scope.launch {
+            try {
+                writes.withLock {
+                    val target = state.value.pending.firstOrNull { it.path == path }
+                        ?: inputs[session]?.files?.firstOrNull { it.path == path }
+                    val pathsToClean = target?.allLocalPaths() ?: listOf(path)
+                    db.chat().deleteDraftAttachment(path)
+                    // A restored failed draft may also reference a saved message attachment.
+                    cleanupUnusedFiles(db, pickedDir, pathsToClean)
+                    updateSession(session) { it.copy(pending = it.pending.filterNot { file -> file.path == path }) }
+                    inputs[session]?.let { inputs[session] = it.copy(files = it.files.filterNot { file -> file.path == path }) }
+                    saveInput(session, state.value, null)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notice(session, "移除附件失败：${e.message}")
+            }
+        }
+    }
+}

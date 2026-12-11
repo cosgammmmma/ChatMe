@@ -161,4 +161,30 @@ class MarkdownParserTest {
         assertEquals("_a_b.webp", suggestedExportName("../a:b", "image/webp"))
         assertEquals("chatme-image.png", suggestedExportName("   ", "image/png"))
     }
+
+    @Test
+    fun parsesAutoLinksAndValidatesSafeExternalUrls() {
+        val md = """
+            访问 https://example.com/docs(v1)，或者 [官网](https://openai.com/api)。
+            恶意链接：[点我](javascript:alert(1)) 和 [文件](file:///etc/passwd)。
+            `https://in-code.example.com` 不应变成链接。
+        """.trimIndent()
+        val blocks = parseMarkdown(md)
+        val links = blocks.filterIsInstance<MdBlock.Paragraph>()
+            .flatMap { it.inlines }
+            .filterIsInstance<MdInline.Link>()
+        assertTrue(links.any { it.destination == "https://example.com/docs(v1)" })
+        assertTrue(links.any { it.destination == "https://openai.com/api" })
+        assertFalse(links.any { it.destination.contains("in-code.example.com") })
+
+        assertEquals("https://example.com/path?a=1", safeExternalLinkUrl("https://example.com/path?a=1"))
+        assertEquals("http://localhost:8080/test", safeExternalLinkUrl("http://localhost:8080/test"))
+        assertEquals("mailto:hi@example.com", safeExternalLinkUrl("mailto:hi@example.com"))
+        assertNull(safeExternalLinkUrl("javascript:alert(1)"))
+        assertNull(safeExternalLinkUrl("file:///data/data/app.chatme"))
+        assertNull(safeExternalLinkUrl("content://app.chatme.files/a"))
+        assertNull(safeExternalLinkUrl("intent://scan/#Intent;end"))
+        assertNull(safeExternalLinkUrl("https://user:pass@evil.com"))
+        assertNull(safeExternalLinkUrl("https://example.com\nfoo"))
+    }
 }

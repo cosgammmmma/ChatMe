@@ -24,6 +24,7 @@ import io.ratex.RaTeXRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -124,8 +125,21 @@ class Phase4IntegrationTest {
         val backslashOnly = vm.searchHistory("""C:\路径""").first()
         assertEquals(listOf("t-body"), backslashOnly.map { it.id })
 
-        // Inactive messages are excluded
-        assertTrue(vm.searchHistory("INACTIVE_ONLY").first().isEmpty())
+        // Inactive historical branch messages are now searchable and carry branch metadata
+        val inactiveHits = vm.searchHistory("INACTIVE_ONLY").first()
+        assertEquals(listOf("t-title"), inactiveHits.map { it.id })
+        val inactiveHit = inactiveHits.single()
+        assertEquals("m-inactive", inactiveHit.matchedMessageId)
+        assertFalse(inactiveHit.matchedActive)
+        assertTrue(inactiveHit.matchedText!!.contains("INACTIVE_ONLY"))
+
+        // Opening a conversation with a matched historical branch message switches to that branch
+        db.chat().upsertMessage(MessageEntity("m-active-branch", "t-title", null, "assistant", "当前活跃分支内容", 12, true, "complete"))
+        db.chat().updateCurrentLeaf("t-title", "m-active-branch", 12)
+        withContext(Dispatchers.Main) { vm.open("t-title", inactiveHit.matchedMessageId) }
+        val switched = waitFor { it.conversationId == "t-title" && !it.loading }
+        assertTrue(switched.messages.any { it.id == "m-inactive" })
+        assertEquals("m-inactive", switched.currentLeafId)
 
         // Abnormal queries: control chars, blank, overlong
         val allOnBlank = vm.searchHistory("  \u0000  ").first()
@@ -134,6 +148,53 @@ class Phase4IntegrationTest {
 
         val elapsedMs = System.currentTimeMillis() - startMs
         assertTrue("search over 200+ chats took too long: ${elapsedMs}ms", elapsedMs < 3000)
+    }
+
+    @Test
+    fun streamingDoesNotPolluteMarkdownCacheAndCoalescesUiUpdates() = runBlocking {
+        clearMarkdownCachesForTest()
+        assertEquals(0, markdownCacheSizeForTest())
+        for (i in 1..40) {
+            parseMarkdownCached("正在流式输出第 $i 段内容 **加粗**", cacheable = false)
+        }
+        assertEquals("streaming frames must not pollute markdownCache", 0, markdownCacheSizeForTest())
+        parseMarkdownCached("最终完成正文 **加粗**", cacheable = true)
+        assertEquals(1, markdownCacheSizeForTest())
+        clearMarkdownCachesForTest()
+
+        withContext(Dispatchers.Main) { vm.open("c1") }
+        waitFor { it.conversationId == "c1" && !it.loading }
+        val burstBody = buildString {
+            for (i in 1..60) {
+                append("data: {\"choices\":[{\"delta\":{\"content\":\"T$i \"}}]}\n\n")
+            }
+            append("data: [DONE]\n\n")
+        }
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(burstBody))
+        val observedTextSnapshots = mutableListOf<String>()
+        val collector = launch {
+            vm.state.collect { s ->
+                val streamingText = s.messages.lastOrNull()?.text.orEmpty()
+                if (streamingText.isNotEmpty() && observedTextSnapshots.lastOrNull() != streamingText) {
+                    observedTextSnapshots.add(streamingText)
+                }
+            }
+        }
+        try {
+            withContext(Dispatchers.Main) {
+                vm.editDraft("高频流式测试")
+                vm.send()
+            }
+            val expected = (1..60).joinToString("") { "T$it " }
+            waitFor { !it.sending && it.messages.any { m -> m.text == expected && m.status == "complete" } }
+            assertEquals(expected, observedTextSnapshots.last())
+            assertTrue(
+                "expected throttled UI updates (< 30 snapshots for 60 rapid tokens), got ${observedTextSnapshots.size}",
+                observedTextSnapshots.size < 30,
+            )
+        } finally {
+            collector.cancel()
+        }
     }
 
     @Test

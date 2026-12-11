@@ -460,27 +460,33 @@ private fun splitTextByBlockMath(text: String, math: MathExtraction, emit: (Stri
     }
 }
 
-private fun collectInlines(parent: Node, math: MathExtraction, depth: Int, allowBlockMath: Boolean = false): List<MdInline> {
+private fun collectInlines(
+    parent: Node,
+    math: MathExtraction,
+    depth: Int,
+    allowBlockMath: Boolean = false,
+    inLink: Boolean = false,
+): List<MdInline> {
     val out = mutableListOf<MdInline>()
     var child = parent.firstChild
     while (child != null) {
         when (child) {
-            is Text -> appendTextWithMath(child.literal.orEmpty(), math, allowBlockMath, out)
+            is Text -> appendTextWithMath(child.literal.orEmpty(), math, allowBlockMath, autoLink = !inLink, out = out)
             is Code -> out.add(MdInline.Code(child.literal.orEmpty()))
             is StrongEmphasis -> {
-                val children = if (depth < MAX_NEST_DEPTH) collectInlines(child, math, depth + 1, allowBlockMath = false) else listOf(MdInline.Text(collectPlainText(child, math)))
+                val children = if (depth < MAX_NEST_DEPTH) collectInlines(child, math, depth + 1, allowBlockMath = false, inLink = inLink) else listOf(MdInline.Text(collectPlainText(child, math)))
                 if (children.isNotEmpty()) out.add(MdInline.Strong(children))
             }
             is Emphasis -> {
-                val children = if (depth < MAX_NEST_DEPTH) collectInlines(child, math, depth + 1, allowBlockMath = false) else listOf(MdInline.Text(collectPlainText(child, math)))
+                val children = if (depth < MAX_NEST_DEPTH) collectInlines(child, math, depth + 1, allowBlockMath = false, inLink = inLink) else listOf(MdInline.Text(collectPlainText(child, math)))
                 if (children.isNotEmpty()) out.add(MdInline.Emphasis(children))
             }
             is Strikethrough -> {
-                val children = if (depth < MAX_NEST_DEPTH) collectInlines(child, math, depth + 1, allowBlockMath = false) else listOf(MdInline.Text(collectPlainText(child, math)))
+                val children = if (depth < MAX_NEST_DEPTH) collectInlines(child, math, depth + 1, allowBlockMath = false, inLink = inLink) else listOf(MdInline.Text(collectPlainText(child, math)))
                 if (children.isNotEmpty()) out.add(MdInline.Strikethrough(children))
             }
             is Link -> {
-                val label = if (depth < MAX_NEST_DEPTH) collectInlines(child, math, depth + 1, allowBlockMath = false) else listOf(MdInline.Text(collectPlainText(child, math)))
+                val label = if (depth < MAX_NEST_DEPTH) collectInlines(child, math, depth + 1, allowBlockMath = false, inLink = true) else listOf(MdInline.Text(collectPlainText(child, math)))
                 out.add(MdInline.Link(label.ifEmpty { listOf(MdInline.Text(child.destination.orEmpty())) }, child.destination.orEmpty()))
             }
             is Image -> {
@@ -495,7 +501,7 @@ private fun collectInlines(parent: Node, math: MathExtraction, depth: Int, allow
             }
             is SoftLineBreak, is HardLineBreak -> out.add(MdInline.LineBreak)
             else -> {
-                val nested = collectInlines(child, math, depth + 1, allowBlockMath = false)
+                val nested = collectInlines(child, math, depth + 1, allowBlockMath = false, inLink = inLink)
                 out.addAll(nested)
             }
         }
@@ -504,16 +510,83 @@ private fun collectInlines(parent: Node, math: MathExtraction, depth: Int, allow
     return out
 }
 
-private fun appendTextWithMath(text: String, math: MathExtraction, allowBlockMath: Boolean, out: MutableList<MdInline>) {
+private val BARE_URL_REGEX = Regex("""https?://[^\s<>"'`\u3000-\u303F\uFF00-\uFFEF]+""")
+
+private fun appendPlainText(text: String, autoLink: Boolean, out: MutableList<MdInline>) {
+    if (text.isEmpty()) return
+    if (!autoLink || (!text.contains("http://") && !text.contains("https://"))) {
+        out.add(MdInline.Text(text))
+        return
+    }
+    var cursor = 0
+    for (match in BARE_URL_REGEX.findAll(text)) {
+        val raw = match.value
+        val trimmed = trimTrailingUrlPunctuation(raw)
+        val safe = safeExternalLinkUrl(trimmed)
+        if (safe == null) continue
+        if (match.range.first > cursor) {
+            out.add(MdInline.Text(text.substring(cursor, match.range.first)))
+        }
+        out.add(MdInline.Link(listOf(MdInline.Text(trimmed)), safe))
+        cursor = match.range.first + trimmed.length
+    }
+    if (cursor < text.length) {
+        out.add(MdInline.Text(text.substring(cursor)))
+    }
+}
+
+private fun trimTrailingUrlPunctuation(raw: String): String {
+    var end = raw.length
+    while (end > 0) {
+        val ch = raw[end - 1]
+        val strip = when (ch) {
+            '.', ',', ';', ':', '!', '?' -> true
+            ')' -> raw.substring(0, end).count { it == ')' } > raw.substring(0, end).count { it == '(' }
+            ']' -> raw.substring(0, end).count { it == ']' } > raw.substring(0, end).count { it == '[' }
+            else -> false
+        }
+        if (strip) end-- else break
+    }
+    return raw.substring(0, end)
+}
+
+internal fun safeExternalLinkUrl(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.any { it.code < 32 }) return null
+    val colon = trimmed.indexOf(':')
+    if (colon <= 0) return null
+    val scheme = trimmed.substring(0, colon).lowercase()
+    return when (scheme) {
+        "http", "https" -> {
+            val rest = trimmed.substring(colon + 1)
+            if (!rest.startsWith("//")) return null
+            val host = rest.removePrefix("//").substringBefore('/').substringBefore('?').substringBefore('#')
+            if (host.isBlank() || host.contains('@')) null else trimmed
+        }
+        "mailto" -> {
+            val addr = trimmed.substring(colon + 1).substringBefore('?')
+            if (addr.contains('@') && addr.length >= 3) trimmed else null
+        }
+        else -> null
+    }
+}
+
+private fun appendTextWithMath(
+    text: String,
+    math: MathExtraction,
+    allowBlockMath: Boolean,
+    autoLink: Boolean,
+    out: MutableList<MdInline>,
+) {
     if (!text.contains(math.sentinel)) {
-        if (text.isNotEmpty()) out.add(MdInline.Text(text))
+        appendPlainText(text, autoLink, out)
         return
     }
     var cursor = 0
     while (cursor < text.length) {
         val hit = text.indexOf(math.sentinel, cursor)
         if (hit < 0) {
-            if (cursor < text.length) out.add(MdInline.Text(text.substring(cursor)))
+            if (cursor < text.length) appendPlainText(text.substring(cursor), autoLink, out)
             return
         }
         val kindPos = hit + math.sentinel.length
@@ -522,23 +595,24 @@ private fun appendTextWithMath(text: String, math: MathExtraction, allowBlockMat
         val endMark = if (numStart < text.length) text.indexOf('E', numStart) else -1
         val idx = if (endMark > numStart) text.substring(numStart, endMark).toIntOrNull() else null
         if (kind == 'I' && idx != null && idx in math.inlines.indices) {
-            if (hit > cursor) out.add(MdInline.Text(text.substring(cursor, hit)))
+            if (hit > cursor) appendPlainText(text.substring(cursor, hit), autoLink, out)
             out.add(MdInline.Math(math.inlines[idx]))
             cursor = endMark + 1
         } else if (kind == 'B' && idx != null && idx in math.blocks.indices) {
             if (allowBlockMath) {
                 // Preserve top-level block math sentinel for emitParagraphOrMathBlocks
                 val tokenEnd = endMark + 1
-                out.add(MdInline.Text(text.substring(cursor, tokenEnd)))
+                if (hit > cursor) appendPlainText(text.substring(cursor, hit), autoLink, out)
+                out.add(MdInline.Text(text.substring(hit, tokenEnd)))
                 cursor = tokenEnd
             } else {
-                if (hit > cursor) out.add(MdInline.Text(text.substring(cursor, hit)))
+                if (hit > cursor) appendPlainText(text.substring(cursor, hit), autoLink, out)
                 out.add(MdInline.Math(math.blocks[idx]))
                 cursor = endMark + 1
             }
         } else {
             val nextPos = hit + math.sentinel.length
-            out.add(MdInline.Text(text.substring(cursor, nextPos)))
+            appendPlainText(text.substring(cursor, nextPos), autoLink, out)
             cursor = nextPos
         }
     }
