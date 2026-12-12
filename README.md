@@ -2,9 +2,12 @@
 
 给自己和朋友用的安卓聊天应用。手机直接连你自己的 DeepSeek、Anthropic、Gemini、OpenAI 兼容接口或本机/局域网本地推理服务（如 Ollama / LM Studio）。没有账号，也没有额外服务器。
 
-当前版本：GitHub [v1.7](https://github.com/cosgammmmma/ChatMe/releases/tag/v1.7)（1.7.0 / versionCode 8）。安装包使用与 v1.0–v1.6 相同的调试签名，不上架应用商店；原 v1.0–v1.6 保留。
+当前版本：GitHub [v1.7.1](https://github.com/cosgammmmma/ChatMe/releases/tag/v1.7.1)（1.7.1 / versionCode 9）。安装包使用与 v1.0–v1.7 相同的调试签名，不上架应用商店；原 v1.0–v1.7 保留。
 
-## v1.7 功能
+## v1.7.1 功能
+
+- **全新定制应用图标（v1.7.1 新增）**：
+  - 更换为全新设计的 ChatMe 自适应桌面图标（含 mdpi–xxxhdpi 5 套无损 WebP 前景资源，适配圆形/圆角矩形桌面裁切）。
 
 - **新版聊天排版、厂商头像与外观系统（v1.7 新增）**：
   - 用户消息采用右侧气泡，助手回复采用全宽 Markdown / 公式排版，内置 14 枚 MIT 许可厂商头像。
@@ -28,12 +31,12 @@
 
 ## 安装
 
-需要 Android 8.0 及以上。从 [v1.7 发布页](https://github.com/cosgammmmma/ChatMe/releases/tag/v1.7) 下载安装包，传到手机并允许安装未知来源应用后安装：
+需要 Android 8.0 及以上。从 [v1.7.1 发布页](https://github.com/cosgammmmma/ChatMe/releases/tag/v1.7.1) 下载安装包，传到手机并允许安装未知来源应用后安装：
 
-- `ChatMe-v1.7-arm64-r8.apk`（**推荐日常手机使用**，约 24.7 MiB，仅含 `arm64-v8a` 并启用 R8 代码与资源压缩）。
-- `ChatMe-v1.7.apk`（全 ABI 调试版，约 78.7 MiB，已在模拟器完成 71/71 全套插桩测试，可作兼容兜底）。
+- `ChatMe-v1.7.1-arm64-r8.apk`（**推荐日常手机使用**，约 24.7 MiB，仅含 `arm64-v8a` 并启用 R8 代码与资源压缩）。
+- `ChatMe-v1.7.1.apk`（全 ABI 调试版，约 78.7 MiB，可作兼容兜底）。
 
-两个包均使用与 v1.0–v1.6 相同的调试签名，可直接覆盖升级，无需卸载；数据库升级至 Room v10 后请勿直接降级到旧版 APK。
+两个包均使用与 v1.0–v1.7 相同的调试签名，可直接覆盖升级，无需卸载；数据库升级至 Room v10 后请勿直接降级到旧版 APK。
 
 ## 自己编译
 
@@ -46,10 +49,10 @@ gradlew.bat :app:assembleRelease
 
 调试包在 `app/build/outputs/apk/debug/app-debug.apk`，精简发布包在 `app/build/outputs/apk/release/app-release-unsigned.apk`。
 
-v1.7 本地副本：`dist/ChatMe-v1.7.apk` 与 `dist/ChatMe-v1.7-arm64-r8.apk`。数据库为 Room v10，保留 `v2 → v10` 无损迁移链；**不要用旧 APK 降级打开 v10 数据库**。
+v1.7.1 本地副本：`dist/ChatMe-v1.7.1.apk` 与 `dist/ChatMe-v1.7.1-arm64-r8.apk`。数据库为 Room v10，保留 `v2 → v10` 无损迁移链；**不要用旧 APK 降级打开 v10 数据库**。
 
 ## 已知限制
 
 - 无密钥备份恢复采用按 ID 合并（upsert）策略，不含本地附件原文件；跨设备恢复后需重新填写公网服务 API 密钥。
 - 为防止密钥泄漏与降级，网络请求禁用 HTTP 3xx 自动重定向；强杀瞬间尚未写盘的草稿或检查点之后的回复仍可能丢失。
-- R8 精简 `arm64-v8a` 包已完成构建、静态检查与签名校验，但尚未在实体 `arm64-v8a` 手机上实装验收，若遇混淆兼容问题请回退使用全量版 `ChatMe-v1.7.apk`。
+- R8 精简 `arm64-v8a` 包已完成构建、静态检查与签名校验，但尚未在实体 `arm64-v8a` 手机上实装验收，若遇混淆兼容问题请回退使用全量版 `ChatMe-v1.7.1.apk`。
