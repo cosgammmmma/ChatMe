@@ -1,5 +1,9 @@
 package app.chatme.ui
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.MoreHoriz
+import app.chatme.core.ExtensionRegistry
+import app.chatme.core.ExtensionPoint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -98,7 +102,9 @@ private fun isImageUri(context: Context, uri: Uri): Boolean {
 }
 
 @Composable
-fun ChatScreen(
+internal fun ChatScreen(
+    extensions: ExtensionRegistry,
+    onInsert: (ActionPreview) -> Unit,
     state: ChatState,
     modifier: Modifier = Modifier,
     onSend: () -> Unit,
@@ -131,7 +137,12 @@ fun ChatScreen(
     var deletingMessage by remember { mutableStateOf<MessageEntity?>(null) }
     var editingPrompt by remember { mutableStateOf(false) }
     var promptDraft by remember { mutableStateOf("") }
-    var exportingDialog by remember { mutableStateOf(false) }
+    val actions = remember(extensions) { extensions.entries.filter { it.point == ExtensionPoint.MESSAGE } }
+    val formats = remember(extensions) { extensions.entries.filter { it.point == ExtensionPoint.EXPORT } }
+    var exportingDialog by remember(state.sessionKey, extensions) { mutableStateOf(false) }
+    var selectedMessage by remember(state.sessionKey, extensions, state.currentLeafId) { mutableStateOf<String?>(null) }
+    var request by remember(state.sessionKey, extensions, state.currentLeafId) { mutableStateOf<ActionRequest?>(null) }
+    var pendingRequest by remember { mutableStateOf<ActionRequest?>(null) }
 
     val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -158,7 +169,8 @@ fun ChatScreen(
     var formatting by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<ExportDocument?>(null) }
     val saveDocument = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val document = pendingExport
+        val document = pendingExport?.takeIf { pendingRequest?.valid(state, extensions) != false }
+        pendingRequest = null
         pendingExport = null
         if (result.resultCode != android.app.Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val uri = result.data?.data ?: return@rememberLauncherForActivityResult
@@ -171,7 +183,8 @@ fun ChatScreen(
             }
         }
     }
-    fun save(document: ExportDocument) {
+    fun save(document: ExportDocument, owner: ActionRequest? = null) {
+        pendingRequest = owner
         pendingExport = document
         saveDocument.launch(android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(android.content.Intent.CATEGORY_OPENABLE)
@@ -390,6 +403,14 @@ fun ChatScreen(
                                             },
                                         ) {
                                             Icon(Icons.Default.Refresh, retryLabel, Modifier.size(18.dp))
+                                        }
+                                    }
+                                    if (actions.isNotEmpty()) {
+                                        IconButton(
+                                            enabled = canMutateHistory,
+                                            onClick = { selectedMessage = message.id },
+                                        ) {
+                                            Icon(Icons.Default.MoreHoriz, "消息操作", Modifier.size(18.dp))
                                         }
                                     }
                                     IconButton(
@@ -742,12 +763,38 @@ fun ChatScreen(
             dismissButton = { TextButton(onClick = { editingPrompt = false }) { Text("取消") } },
         )
     }
+    selectedMessage?.let { messageId ->
+        MessageActionPicker(actions, onChoose = {
+            selectedMessage = null
+            request = ActionRequest(extensions, it, state, messageId)
+        }, dismiss = { selectedMessage = null })
+    }
+    request?.let { action ->
+        if (action.valid(state, extensions)) {
+            ActionDialog(action, confirm = { preview ->
+                request = null
+                if (action.entry.point == ExtensionPoint.MESSAGE) {
+                    onInsert(preview)
+                } else {
+                    try {
+                        save(preview.document(), action)
+                    } catch (e: Exception) {
+                        pendingRequest = null
+                        pendingExport = null
+                        Toast.makeText(context, "无法选择文件：${e.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }, dismiss = { request = null })
+        } else {
+            LaunchedEffect(action) { request = null }
+        }
+    }
     if (exportingDialog) {
         AlertDialog(
             onDismissRequest = { exportingDialog = false },
             title = { Text("导出当前对话分支") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("仅导出当前活跃分支，不包含 API 密钥或附件原件。")
                     BuiltInFormat.entries.forEach { format ->
                         TextButton(onClick = {
@@ -769,6 +816,17 @@ fun ChatScreen(
                                 }
                             }
                         }) { Text(format.label) }
+                    }
+                    formats.forEach { format ->
+                        TextButton(onClick = {
+                            exportingDialog = false
+                            request = ActionRequest(extensions, format, state)
+                        }) {
+                            Column {
+                                Text("${format.name} (.${format.extension})")
+                                Text(format.id, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
                 }
             },

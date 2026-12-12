@@ -592,6 +592,16 @@ class ChatViewModel internal constructor(
         }
     }
 
+    internal fun insertPreview(preview: ActionPreview, registry: app.chatme.core.ExtensionRegistry) {
+        val current = _state.value
+        val next = preview.appendTo(current, registry)
+        if (next == null) {
+            notice(current.sessionKey, "对话或操作已变化，请重新预览")
+            return
+        }
+        editDraft(next)
+    }
+
     fun editDraft(text: String) {
         if (_state.value.recovering || _state.value.loading) return
         _state.update { it.copy(draft = text) }

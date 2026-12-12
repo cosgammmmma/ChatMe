@@ -1,0 +1,59 @@
+package app.chatme.ui
+
+import app.chatme.core.BuiltInExtensions
+import app.chatme.core.ExtensionRegistry
+import app.chatme.data.MessageEntity
+import org.junit.Assert.*
+import org.junit.Test
+
+class ExtensionActionsTest {
+    private val registry = ExtensionRegistry().apply {
+        BuiltInExtensions.entries.forEach { register(it, builtIn = true) }
+    }
+    private val ask = MessageEntity("q", "c", null, "user", "hello", 1, true)
+    private val reply = MessageEntity("r", "c", "q", "assistant", "selected", 2, true, reasoning = "private")
+    private val state = ChatState(
+        recovering = false, conversationId = "c", sessionKey = "c", currentLeafId = "r",
+        messages = listOf(ask, reply), systemPrompt = "system secret", draft = "original",
+    )
+
+    @Test fun selectedMessageOnlyAndDraftAlwaysAppendedToLatestText() {
+        val entry = registry.entries.single { it.id == "chatme.quote" }
+        val preview = ActionRequest(registry, entry, state, "r").render()
+        assertTrue(preview.content.contains("selected"))
+        assertFalse(preview.content.contains("hello"))
+        assertFalse(preview.content.contains("private"))
+        assertEquals("original", state.draft)
+        assertEquals("changed\n\n" + preview.content, preview.appendTo(state.copy(draft = "changed"), registry))
+        assertNull(preview.appendTo(state.copy(sessionKey = "other"), registry))
+        assertNull(preview.appendTo(state.copy(currentLeafId = "q"), registry))
+        assertNull(preview.appendTo(state.copy(messages = listOf(ask)), registry))
+        assertNull(preview.appendTo(state.copy(sending = true), registry))
+        registry.remove(entry.id)
+        assertNull(preview.appendTo(state, registry))
+    }
+
+    @Test fun removedOrReplacedEntriesInvalidateOutstandingActions() {
+        val host = app.chatme.ExtensionHost()
+        val old = host.active.value
+        val entry = old.entries.single { it.id == "chatme.quote" }
+        val preview = ActionRequest(old, entry, state, "r").render()
+        host.replace(emptyList())
+        assertTrue(host.active.value.entries.isEmpty())
+        assertNull(preview.appendTo(state, host.active.value))
+        host.replace(listOf(entry))
+        assertNull(preview.appendTo(state, host.active.value))
+        assertThrows(IllegalArgumentException::class.java) { host.replace(listOf(entry, entry)) }
+        assertEquals(listOf(entry), host.active.value.entries)
+    }
+
+    @Test fun textExportSeesOnlyVisibleMessageBody() {
+        val entry = registry.entries.single { it.id == "chatme.text" }
+        val branch = state.copy(messages = state.messages + reply.copy(id = "s", text = "sibling"))
+        val preview = ActionRequest(registry, entry, branch).render()
+        assertTrue(preview.document().fileName.endsWith(".txt"))
+        assertTrue(preview.content.contains("selected"))
+        listOf("sibling", "system secret", "original", "private").forEach { assertFalse(preview.content.contains(it)) }
+        assertNull(preview.appendTo(branch, registry))
+    }
+}

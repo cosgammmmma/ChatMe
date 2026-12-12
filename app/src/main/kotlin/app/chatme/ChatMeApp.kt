@@ -20,6 +20,7 @@ class ChatMeApp : Application() {
     lateinit var keys: Keys
     lateinit var appearance: Appearance
     val api = Api()
+    val extensions by lazy { ExtensionHost() }
     lateinit var storageReady: Deferred<String>
 
     override fun onCreate() {

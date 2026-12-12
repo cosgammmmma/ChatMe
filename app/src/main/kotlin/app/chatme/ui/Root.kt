@@ -52,6 +52,7 @@ private enum class SettingsPage { HOME, CUSTOM_STYLE }
 fun Root(app: ChatMeApp) {
     val vm: ChatViewModel = viewModel(factory = ChatViewModel.factory(app))
     val state by vm.state.collectAsState()
+    val extensions by app.extensions.active.collectAsState()
     var history by remember { mutableStateOf(false) }
     var prompts by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
@@ -161,6 +162,8 @@ fun Root(app: ChatMeApp) {
                 },
             ) { padding ->
                 ChatScreen(
+                    extensions = extensions,
+                    onInsert = { vm.insertPreview(it, app.extensions.active.value) },
                     state = state,
                     modifier = Modifier.padding(padding),
                     onSend = { vm.send() },

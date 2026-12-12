@@ -20,6 +20,10 @@ internal class ExportSnapshot(
     private val prompt: String,
     private val branch: BranchExport,
 ) {
+    fun visibleBranch() = app.chatme.core.ConversationSnapshot(
+        title, branch.messages.map { app.chatme.core.MessageSnapshot(it.role, it.text) },
+    )
+
     fun format(format: BuiltInFormat, exportedAt: Long = System.currentTimeMillis()): ExportDocument {
         val content = when (format) {
             BuiltInFormat.MARKDOWN -> exportConversationMarkdown(title, prompt, branch)

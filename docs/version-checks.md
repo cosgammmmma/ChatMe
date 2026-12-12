@@ -10,3 +10,11 @@
 - 新增万条消息导出、5000 条消息备份、旧备份、分支冲突、附件共享、恢复重载和断流重试测试。Windows 上原版 14 个网络单测把本机服务器误当公网，测试固定使用数字回环地址，生产网络策略未变。
 - 设备验收与基准复测见 [device-checks.md](device-checks.md)。
 实测 JVM 69/69。API 35 原版 71/71，v1.8 首轮 2 项分支测试超时，未改超时，分支组 4/4、全套复跑 76/76。覆盖安装保留草稿、3 条消息、当前叶与中断状态。ARM64 真机未连接。
+
+## v1.9.0 · versionCode 11
+
+- 在纯 Kotlin core 模块定义 ExtensionManifest、ExtensionPoint、ExtensionRegistry、CommandRegistry、ExtensionValidator 和 TemplateRenderer。注册完整校验通过后统一发布给菜单，移除不保留旧命令。
+- MessageSnapshot 只含角色与正文，ConversationSnapshot 只含标题与可见消息的不可变副本。插件不能取得数据库、Context、系统提示词、思考字段或本机路径。
+- 内置纯文本导出与引用追问使用同一套注册接口。宿主持有选中文本和会话归属，预览后确认，切换分支、会话或更新注册表令旧结果失效。追加保留确认时的草稿。
+- 自查覆盖重复 ID、非法字段与变量、输出上限、单遍渲染、分支过滤、草稿保留和禁用后重新注册的过期预览。
+实测 JVM 78/78，API 35 设备测试 76/76。顺序升级后分支与草稿仍在，通过界面验证引用追问追加到 DRAFT-KEEP 之后，TXT 预览仅展示当前分支两条消息。
