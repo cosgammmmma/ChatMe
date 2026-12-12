@@ -1,11 +1,15 @@
 package app.chatme.ui
 
+import app.chatme.data.DEFAULT_SYSTEM_TEXT
 import app.chatme.data.MessageEntity
 import app.chatme.data.ModelEntity
 import app.chatme.data.AttachmentEntity
+import app.chatme.data.PromptEntity
 import app.chatme.data.ProviderEntity
 import app.chatme.data.RouteCaseEntity
 import app.chatme.data.RouteModeEntity
+import app.chatme.data.SYSTEM_PROMPT_ID
+import app.chatme.data.compilePrompts
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -81,5 +85,64 @@ class ChatLogicTest {
         assertTrue(ChatViewModel.resolveSelectionIssue("mode1", "case1", mode, rc, null, model, "high").contains("供应商已删除"))
         assertTrue(ChatViewModel.resolveSelectionIssue("mode1", "case1", mode, rc, provider, model.copy(removed = true), "high").contains("路由情况「low」"))
         assertTrue(ChatViewModel.resolveSelectionIssue("mode1", "case1", mode, rc, provider, model, "max").contains("重新选择档位"))
+    }
+
+    @Test fun emptyStoppedAssistantTurnIsExcludedWhilePartialStoppedIsKept() {
+        val u1 = MessageEntity("u1", "c", null, "user", "first", 1, true)
+        val r1Empty = MessageEntity("r1", "c", "u1", "assistant", "", 2, true, "stopped")
+        val turns = ChatViewModel.requestHistory(model, listOf(u1, r1Empty), "second", emptyList())
+        assertEquals(listOf("system", "user"), turns.map { it.role })
+        assertEquals("second", turns.last().text)
+    }
+
+    @Test fun visionContextIdsExcludeOldMessagesOutsideContextWindow() {
+        val u1 = MessageEntity("u1", "c", null, "user", "old image", 1, true)
+        val a1 = MessageEntity("a1", "c", "u1", "assistant", "ok", 2, true)
+        val u2 = MessageEntity("u2", "c", "a1", "user", "text only", 3, true)
+        val a2 = MessageEntity("a2", "c", "u2", "assistant", "sure", 4, true)
+        val path = listOf(u1, a1, u2, a2)
+        assertEquals(setOf("u2", "a2"), ChatViewModel.includedHistoryIdsForContext(path, 3, reserveForNewUser = true))
+        assertEquals(emptySet<String>(), ChatViewModel.includedHistoryIdsForContext(path, 1, reserveForNewUser = true))
+        assertEquals(setOf("u2", "a2"), ChatViewModel.includedHistoryIdsForContext(path, 2, reserveForNewUser = false))
+    }
+
+    @Test fun applyCatalogSnapshotClearsProviderNameWhenProviderDeleted() {
+        val initial = ChatState(providerId = "p1", providerName = "OldProvider", model = model)
+        val updated = applyCatalogSnapshot(initial, CatalogSnapshot(emptyList(), emptyList(), emptyList(), emptyList()))
+        assertEquals("", updated.providerName)
+        assertNull(updated.model)
+    }
+
+    @Test fun firstSentenceTitleExtractsFirstSentenceAndTruncates() {
+        assertEquals("你好，请问今天天气怎么样？", firstSentenceTitle("你好，请问今天天气怎么样？第二句话不要。"))
+        assertEquals("Hello world.", firstSentenceTitle("Hello world. Second sentence."))
+        assertEquals("第一行", firstSentenceTitle("  第一行\n第二行"))
+        assertEquals("", firstSentenceTitle("   \n  "))
+        assertEquals(48, firstSentenceTitle("a".repeat(80)).length)
+    }
+
+    @Test fun promptCompilationAndPrecedence() {
+        val prompts = listOf(
+            PromptEntity(SYSTEM_PROMPT_ID, "系统", DEFAULT_SYSTEM_TEXT, enabled = true),
+            PromptEntity(2, "风格", "请简明回答。", enabled = true),
+            PromptEntity(3, "停用", "不应出现", enabled = false),
+        )
+        assertEquals("你是 meme，当前模型是 Model。\n\n请简明回答。", compilePrompts(prompts, "Model"))
+        assertEquals("你是 meme，当前模型是 Model。\n\n请简明回答。", resolveSystemPrompt(model, "", "", prompts))
+        assertEquals("全局覆盖", resolveSystemPrompt(model, "", "全局覆盖", prompts))
+        assertEquals("对话覆盖 Model", resolveSystemPrompt(model, "对话覆盖 {模型显示名称}", "全局覆盖", prompts))
+
+        val allOff = prompts.map { it.copy(enabled = false) }
+        assertEquals("", resolveSystemPrompt(model, "", "", allOff))
+        val turnsWithoutSystem = ChatViewModel.requestHistory(model, emptyList(), "hi", emptyList(), systemPrompt = "")
+        assertEquals(listOf("user"), turnsWithoutSystem.map { it.role })
+    }
+
+    @Test fun bubbleColorHexParsingRoundTrip() {
+        assertEquals(0x4D6BFE, parseBubbleColor("#4D6BFE"))
+        assertEquals(0x4D6BFE, parseBubbleColor("4d6bfe"))
+        assertNull(parseBubbleColor("#12345"))
+        assertNull(parseBubbleColor("zzzzzz"))
+        assertEquals("#4D6BFE", hexColor(0xFF4D6BFE.toInt()))
     }
 }

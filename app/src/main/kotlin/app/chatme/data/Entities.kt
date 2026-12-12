@@ -71,6 +71,7 @@ data class MessageEntity(
     @ColumnInfo(defaultValue = "''") val reasoning: String = "",
     val promptTokens: Int? = null,
     val completionTokens: Int? = null,
+    val actualModelId: String? = null,
 )
 
 @Entity(tableName = "attachments")

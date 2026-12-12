@@ -4,14 +4,17 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,7 +28,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.ChevronLeft
@@ -36,17 +40,21 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.automirrored.outlined.AltRoute
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -60,7 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.chatme.data.MessageEntity
@@ -74,6 +82,20 @@ private sealed interface PendingVisionAction {
     data object Send : PendingVisionAction
     data class Edit(val messageId: String, val text: String) : PendingVisionAction
     data class Regenerate(val assistantMessageId: String) : PendingVisionAction
+}
+
+private val imageExtensions = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif")
+
+private fun isImageUri(context: Context, uri: Uri): Boolean {
+    val mime = context.contentResolver.getType(uri)
+    if (mime != null && mime.startsWith("image/", ignoreCase = true)) return true
+    val name = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return ext in imageExtensions
 }
 
 @Composable
@@ -94,68 +116,95 @@ fun ChatScreen(
     onDeleteMessage: (String) -> Unit = {},
     onUpdateSystemPrompt: (String) -> Unit = {},
     onBuildExport: (suspend (Boolean) -> Pair<String, String>)? = null,
+    onCycleEffort: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val colors = MaterialTheme.colorScheme
+    val terminal = LocalTerminal.current
     var imageSession by remember { mutableStateOf(state.sessionKey) }
     var fileSession by remember { mutableStateOf(state.sessionKey) }
-    var pendingVisionAction by remember(state.sessionKey) { mutableStateOf<PendingVisionAction?>(null) }
-    var editingMessage by remember(state.sessionKey) { mutableStateOf<MessageEntity?>(null) }
-    var editText by remember(state.sessionKey) { mutableStateOf("") }
-    var deletingMessage by remember(state.sessionKey) { mutableStateOf<MessageEntity?>(null) }
-    var editingPrompt by remember(state.sessionKey) { mutableStateOf(false) }
-    var promptDraft by remember(state.sessionKey) { mutableStateOf("") }
-    var exportingDialog by remember(state.sessionKey) { mutableStateOf(false) }
+    var pendingVisionAction by remember { mutableStateOf<PendingVisionAction?>(null) }
+    var nonVisionImageAlert by remember { mutableStateOf(false) }
+    var previewPendingPath by remember { mutableStateOf<String?>(null) }
+    var previewHistory by remember { mutableStateOf<PendingFile?>(null) }
+    var editingMessage by remember { mutableStateOf<MessageEntity?>(null) }
+    var editText by remember { mutableStateOf("") }
+    var deletingMessage by remember { mutableStateOf<MessageEntity?>(null) }
+    var editingPrompt by remember { mutableStateOf(false) }
+    var promptDraft by remember { mutableStateOf("") }
+    var exportingDialog by remember { mutableStateOf(false) }
 
-    val saveMarkdown = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
-        if (uri != null && onBuildExport != null) {
-            scope.launch {
-                val msg = try {
-                    val (_, content) = onBuildExport(true)
-                    writeUtf8ToUri(context, uri, content)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    "导出失败：${e.message}"
-                }
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            }
+    val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (state.model?.vision == "NO") {
+            nonVisionImageAlert = true
+            return@rememberLauncherForActivityResult
         }
-    }
-    val saveJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null && onBuildExport != null) {
-            scope.launch {
-                val msg = try {
-                    val (_, content) = onBuildExport(false)
-                    writeUtf8ToUri(context, uri, content)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    "导出失败：${e.message}"
-                }
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-    var previewPendingPath by remember(state.sessionKey) { mutableStateOf<String?>(null) }
-    var previewHistory by remember(state.sessionKey) { mutableStateOf<PendingFile?>(null) }
-    val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_FILES)) { uris ->
         onAttach(imageSession, context.applicationContext, uris, true)
     }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (state.model?.vision == "NO") {
+            val (imgUris, otherUris) = uris.partition { isImageUri(context, it) }
+            if (imgUris.isNotEmpty()) {
+                nonVisionImageAlert = true
+                if (otherUris.isNotEmpty()) {
+                    onAttach(fileSession, context.applicationContext, otherUris, false)
+                }
+                return@rememberLauncherForActivityResult
+            }
+        }
         onAttach(fileSession, context.applicationContext, uris, false)
     }
+    val saveMarkdown = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        if (uri == null || onBuildExport == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val msg = try {
+                val (_, content) = onBuildExport(false)
+                writeUtf8ToUri(context, uri, content)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "导出失败：${e.message}"
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+    val saveJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null || onBuildExport == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val msg = try {
+                val (_, content) = onBuildExport(true)
+                writeUtf8ToUri(context, uri, content)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "导出失败：${e.message}"
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val attachmentsByMessage = remember(state.attachments) { state.attachments.groupBy { it.messageId } }
     val canMutateHistory = !state.sending && !state.loading && !state.recovering && !state.importing
     val listState = rememberLazyListState()
     var followBottom by remember(state.sessionKey) { mutableStateOf(true) }
     var programmaticScrolling by remember(state.sessionKey) { mutableStateOf(false) }
-    val isAtBottom by remember(listState) { derivedStateOf { !listState.canScrollForward } }
+    val isAtBottom by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+            last.index >= info.totalItemsCount - 1 &&
+                last.offset + last.size <= info.viewportEndOffset + 48
+        }
+    }
     LaunchedEffect(listState, state.sessionKey) {
-        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }.collect { (scrolling, canScrollDown) ->
+        snapshotFlow { listState.isScrollInProgress to isAtBottom }.collect { (scrolling, atBottom) ->
             if (!programmaticScrolling) {
-                if (scrolling && canScrollDown) {
+                if (scrolling && !atBottom) {
                     followBottom = false
-                } else if (!canScrollDown) {
+                } else if (atBottom) {
                     followBottom = true
                 }
             }
@@ -182,233 +231,190 @@ fun ChatScreen(
             }
         }
     }
+
+    val model = state.model
+    val routeMode = state.routeMode
+    val routeCase = state.routeCase
+
     Column(modifier.fillMaxSize().imePadding()) {
-        val model = state.model
-        val routeMode = state.routeMode
-        val routeCase = state.routeCase
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             if (state.routeModeId != null) {
                 val targetSummary = if (routeCase != null && model != null) {
-                    "情况：${routeCase.caseName} → ${state.providerName.ifBlank { "未知服务" }} / ${model.displayName} (${state.effort})"
+                    "情况：${routeCase.caseName} → ${model.displayName}"
                 } else {
-                    "自定义模式 · 当前情况未就绪"
+                    "自定义模式 · 未就绪"
                 }
-                Text(targetSummary, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-            } else if (state.providerName.isNotBlank()) {
-                Text(state.providerName, color = Color.Gray, fontSize = 12.sp)
+                Text(
+                    targetSummary,
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(end = 6.dp),
+                )
+            } else if (model != null) {
+                Text(
+                    visionLabel(model.vision),
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            TextButton(
+                onClick = {
+                    promptDraft = state.systemPrompt
+                    editingPrompt = true
+                },
+                enabled = !state.loading,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
             ) {
-                TextButton(onClick = onPickModel, enabled = !state.loading) {
-                    Text(
-                        if (state.routeModeId != null) "模式：${routeMode?.name ?: "已删除"}"
-                        else model?.displayName ?: "选择模型",
-                    )
-                }
-                if (model != null) {
-                    AssistChip(
-                        onClick = {},
-                        label = { Text(visionLabel(model.vision)) },
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
-                }
+                Text(
+                    if (state.systemPrompt.isNotBlank()) "本对话提示词*" else "本对话提示词",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            if (onBuildExport != null && state.conversationId != null && state.messages.isNotEmpty()) {
                 TextButton(
-                    onClick = {
-                        promptDraft = state.systemPrompt
-                        editingPrompt = true
-                    },
-                    enabled = !state.loading,
-                    modifier = Modifier.padding(start = 4.dp),
+                    onClick = { exportingDialog = true },
+                    enabled = !state.loading && !state.sending,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 ) {
-                    Text(if (state.systemPrompt.isNotBlank()) "提示词*" else "提示词")
-                }
-                if (onBuildExport != null && state.conversationId != null && state.messages.isNotEmpty()) {
-                    TextButton(
-                        onClick = { exportingDialog = true },
-                        enabled = !state.loading && !state.sending,
-                        modifier = Modifier.padding(start = 2.dp),
-                    ) {
-                        Text("导出")
-                    }
+                    Text("导出", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
         if (state.notice.isNotBlank()) {
-            Text(state.notice, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            Text(
+                state.notice,
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                color = colors.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
-        if (state.importing) Text("正在读取附件…", Modifier.padding(horizontal = 16.dp))
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-            ) {
-                items(state.messages, key = { it.id }) { message ->
-                val branch = state.branches[message.id]
-                Column(Modifier.padding(vertical = 8.dp).fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = if (message.role == "user") "我" else "meme",
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (branch != null) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = { branch.prevId?.let(onSwitchBranch) },
-                                    enabled = branch.canPrev && canMutateHistory,
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(Icons.Default.ChevronLeft, "上一分支", Modifier.size(18.dp))
-                                }
-                                Text(
-                                    text = "${branch.currentIndex + 1}/${branch.count}",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                IconButton(
-                                    onClick = { branch.nextId?.let(onSwitchBranch) },
-                                    enabled = branch.canNext && canMutateHistory,
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(Icons.Default.ChevronRight, "下一分支", Modifier.size(18.dp))
-                                }
-                            }
-                        }
-                    }
-                    if (message.role == "assistant" && message.reasoning.isNotBlank()) {
-                        ReasoningCard(
-                            reasoning = message.reasoning,
-                            streaming = message.status == "streaming",
-                        )
-                    }
-                    if (message.role == "assistant") {
-                        if (message.text.isNotEmpty()) {
-                            MessageMarkdown(
-                                text = message.text,
-                                onCopyCode = { code ->
-                                    copyToClipboard(context, "code", code)
-                                    Toast.makeText(context, "已复制代码", Toast.LENGTH_SHORT).show()
-                                },
-                                streaming = message.status == "streaming",
-                            )
-                        } else if (message.status == "streaming" && message.reasoning.isBlank()) {
-                            Text("正在生成…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    } else if (message.text.isNotEmpty()) {
-                        SelectionContainer {
-                            Text(message.text, Modifier.fillMaxWidth())
-                        }
-                    }
-                    val statusHint = when (message.status) {
-                        "failed" -> "[失败，此轮不会进入后续请求]"
-                        "stopped" -> "[已停止]"
-                        "interrupted" -> "[已中断，此轮不会进入后续请求]"
-                        else -> ""
-                    }
-                    if (statusHint.isNotEmpty()) {
-                        Text(
-                            statusHint,
-                            fontSize = 12.sp,
-                            color = if (message.status == "failed" || message.status == "interrupted") Color(0xFFB3261E) else Color.Gray,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                    if (message.role == "assistant" && (message.promptTokens != null || message.completionTokens != null)) {
-                        val usageLabel = buildString {
-                            append("用量：")
-                            message.promptTokens?.let { append("输入 $it") }
-                            if (message.promptTokens != null && message.completionTokens != null) append(" / ")
-                            message.completionTokens?.let { append("输出 $it") }
-                            append(" tokens")
-                        }
-                        Text(
-                            usageLabel,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    state.attachments.filter { it.messageId == message.id }.forEach { attachment ->
-                        TextButton(onClick = { previewHistory = PendingFile(attachment.name, attachment.mime, attachment.localPath) }) {
-                            Text("查看附件：${attachment.name}")
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (message.text.isNotEmpty()) {
-                            TextButton(
-                                onClick = {
-                                    copyToClipboard(context, if (message.role == "user") "message" else "reply", message.text)
-                                    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                                },
-                            ) {
-                                Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("复制", fontSize = 12.sp)
-                            }
-                        }
-                        if (message.role == "user") {
-                            TextButton(
-                                enabled = canMutateHistory,
-                                onClick = {
-                                    editingMessage = message
-                                    editText = message.text
-                                },
-                            ) {
-                                Icon(Icons.Default.Edit, null, Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("编辑", fontSize = 12.sp)
-                            }
-                        } else {
-                            val retryLabel = if (message.status == "failed" || message.status == "interrupted") "重试" else "重新生成"
-                            TextButton(
-                                enabled = canMutateHistory,
-                                onClick = {
-                                    val userPrefix = state.messages.takeWhile { it.id != message.id }
-                                    val ids = ChatViewModel.includedHistory(userPrefix).map { it.id }.toSet()
-                                    val needsConfirm = state.model?.vision == "UNKNOWN" &&
-                                        state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") }
-                                    if (needsConfirm) {
-                                        pendingVisionAction = PendingVisionAction.Regenerate(message.id)
-                                    } else {
-                                        onRegenerate(message.id, false)
+        if (state.importing) {
+            Text("正在读取附件…", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+        }
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .then(if (terminal) Modifier.terminalGrid(colors.outline.copy(alpha = .24f)) else Modifier),
+        ) {
+            if (terminal && state.messages.isEmpty() && !state.loading) {
+                TerminalWelcome(
+                    hasProviders = state.providers.isNotEmpty(),
+                    hasModel = model != null || state.routeModeId != null,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(state.messages, key = { it.id }) { message ->
+                        val branch = state.branches[message.id]
+                        MessageBubble(
+                            message = message,
+                            attachments = attachmentsByMessage[message.id].orEmpty(),
+                            onPreview = { file ->
+                                previewHistory = PendingFile(file.name, file.mime, file.localPath)
+                            },
+                            onCopyCode = { code ->
+                                copyToClipboard(context, "code", code)
+                                Toast.makeText(context, "已复制代码", Toast.LENGTH_SHORT).show()
+                            },
+                            branchControls = {
+                                if (branch != null) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { branch.prevId?.let(onSwitchBranch) },
+                                            enabled = branch.canPrev && canMutateHistory,
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(Icons.Default.ChevronLeft, "上一分支", Modifier.size(18.dp))
+                                        }
+                                        Text(
+                                            text = "${branch.currentIndex + 1}/${branch.count}",
+                                            fontSize = 12.sp,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                        IconButton(
+                                            onClick = { branch.nextId?.let(onSwitchBranch) },
+                                            enabled = branch.canNext && canMutateHistory,
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(Icons.Default.ChevronRight, "下一分支", Modifier.size(18.dp))
+                                        }
                                     }
-                                },
-                            ) {
-                                Icon(Icons.Default.Refresh, null, Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(retryLabel, fontSize = 12.sp)
-                            }
-                        }
-                        TextButton(
-                            enabled = canMutateHistory,
-                            onClick = { deletingMessage = message },
-                        ) {
-                            Icon(Icons.Default.DeleteOutline, null, Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("删除", fontSize = 12.sp)
+                                }
+                            },
+                            actions = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (message.text.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = {
+                                                copyToClipboard(context, if (message.role == "user") "message" else "reply", message.text)
+                                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                                            },
+                                        ) {
+                                            Icon(Icons.Default.ContentCopy, "复制", Modifier.size(18.dp))
+                                        }
+                                    }
+                                    if (message.role == "user") {
+                                        IconButton(
+                                            enabled = canMutateHistory,
+                                            onClick = {
+                                                editingMessage = message
+                                                editText = message.text
+                                            },
+                                        ) {
+                                            Icon(Icons.Default.Edit, "编辑", Modifier.size(18.dp))
+                                        }
+                                    } else {
+                                        val retryLabel = if (message.status == "failed" || message.status == "interrupted") "重试" else "重新生成"
+                                        IconButton(
+                                            enabled = canMutateHistory,
+                                            onClick = {
+                                                val userPrefix = state.messages.takeWhile { it.id != message.id }
+                                                val ids = ChatViewModel.includedHistoryIdsForContext(userPrefix, state.contextMessages)
+                                                val needsConfirm = state.model?.vision == "UNKNOWN" &&
+                                                    state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") }
+                                                if (needsConfirm) {
+                                                    pendingVisionAction = PendingVisionAction.Regenerate(message.id)
+                                                } else {
+                                                    onRegenerate(message.id, false)
+                                                }
+                                            },
+                                        ) {
+                                            Icon(Icons.Default.Refresh, retryLabel, Modifier.size(18.dp))
+                                        }
+                                    }
+                                    IconButton(
+                                        enabled = canMutateHistory,
+                                        onClick = { deletingMessage = message },
+                                    ) {
+                                        Icon(Icons.Default.DeleteOutline, "删除", Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    if (state.messages.isNotEmpty()) {
+                        item(key = "__bottom_anchor__") {
+                            Spacer(Modifier.height(1.dp))
                         }
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
-            if (state.messages.isNotEmpty()) {
-                item(key = "__bottom_anchor__") {
-                    Spacer(Modifier.height(1.dp))
-                }
-            }
-        }
             if (state.messages.isNotEmpty() && !followBottom && !isAtBottom) {
                 SmallFloatingActionButton(
                     onClick = { followBottom = true },
@@ -421,7 +427,12 @@ fun ChatScreen(
             }
         }
         if (state.pending.isNotEmpty()) {
-            Text("图片/PDF/DOCX ≤5 MiB，UTF-8 文本 ≤128 KiB；最多 4 个/12 MiB（请求含历史图片）。", Modifier.padding(horizontal = 16.dp), fontSize = 12.sp, color = Color.Gray)
+            Text(
+                "图片/PDF/DOCX ≤5 MiB，UTF-8 文本 ≤128 KiB；最多 4 个/12 MiB（请求含历史图片）。",
+                Modifier.padding(horizontal = 16.dp),
+                fontSize = 12.sp,
+                color = colors.onSurfaceVariant,
+            )
             state.pending.forEach { file ->
                 TextButton(onClick = { previewPendingPath = file.path }) {
                     Text(pendingLabel(file))
@@ -434,50 +445,171 @@ fun ChatScreen(
                             detail,
                             Modifier.padding(horizontal = 16.dp),
                             fontSize = 12.sp,
-                            color = if (!doc.ready) Color(0xFFB3261E) else Color.Gray,
+                            color = if (!doc.ready) colors.error else colors.onSurfaceVariant,
                         )
                     }
                 }
-                TextButton(enabled = !state.sending, onClick = { onRemoveAttachment(file.path) }) { Text("移除：${file.name}") }
+                TextButton(enabled = !state.sending, onClick = { onRemoveAttachment(file.path) }) {
+                    Text("移除：${file.name}")
+                }
             }
         }
-        Row(Modifier.padding(horizontal = 4.dp)) {
-            IconButton(enabled = !state.loading && !state.recovering && !state.importing, onClick = {
-                imageSession = state.sessionKey
-                images.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }) {
-                Icon(Icons.Default.Image, "加载图片")
-            }
-            IconButton(enabled = !state.loading && !state.recovering && !state.importing, onClick = {
-                fileSession = state.sessionKey
-                files.launch(arrayOf("*/*"))
-            }) { Icon(Icons.Default.AttachFile, "加载文件") }
-        }
-        Row(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-            OutlinedTextField(
-                value = state.draft,
-                onValueChange = onDraft,
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("给 meme 发消息") },
-                maxLines = 6,
-                enabled = !state.loading && !state.recovering,
-            )
-            if (state.sending) {
-                Button(onClick = onStop, Modifier.padding(start = 8.dp)) { Text("停止") }
-            } else {
-                Button(
+        Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    enabled = !state.loading && !state.recovering && !state.importing,
                     onClick = {
-                        val ids = ChatViewModel.includedHistory(state.messages).map { it.id }.toSet()
-                        val needsConfirmation = state.model?.vision == "UNKNOWN" &&
-                            (state.pending.any { it.attachedImages().isNotEmpty() } || state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") })
-                        if (needsConfirmation) pendingVisionAction = PendingVisionAction.Send else onSend()
+                        if (state.model?.vision == "NO") {
+                            nonVisionImageAlert = true
+                        } else {
+                            imageSession = state.sessionKey
+                            images.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
                     },
-                    Modifier.padding(start = 8.dp),
-                    enabled = (state.draft.isNotBlank() || state.pending.isNotEmpty()) && !state.loading && !state.recovering && !state.importing,
-                ) { Text("发送") }
+                ) {
+                    Icon(Icons.Default.Image, "加载图片")
+                }
+                IconButton(
+                    enabled = !state.loading && !state.recovering && !state.importing,
+                    onClick = {
+                        fileSession = state.sessionKey
+                        files.launch(arrayOf("*/*"))
+                    },
+                ) {
+                    Icon(Icons.Default.AttachFile, "加载文件")
+                }
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    if (state.routeModeId != null || model != null) {
+                        TextButton(
+                            onClick = onCycleEffort,
+                            enabled = !state.loading,
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                        ) {
+                            Text(
+                                state.activeGearLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    val modelLabel = when {
+                        state.routeModeId != null -> routeMode?.name ?: "模式已删除"
+                        model != null -> if (state.sending) "下轮 · ${model.displayName}" else model.displayName
+                        else -> "选择模型"
+                    }
+                    TextButton(
+                        onClick = onPickModel,
+                        enabled = !state.loading,
+                        modifier = Modifier.weight(1f, fill = false),
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) {
+                        if (state.routeModeId != null) {
+                            Icon(Icons.AutoMirrored.Outlined.AltRoute, null, Modifier.size(18.dp))
+                        } else if (model != null) {
+                            ModelAvatar(state.providerName, 22.dp)
+                        }
+                        Text(
+                            modelLabel,
+                            Modifier.weight(1f, fill = false).padding(start = 6.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
+                    }
+                }
+            }
+            val composerShape = if (terminal) CutCornerShape(topStart = 8.dp, bottomEnd = 8.dp) else RoundedCornerShape(22.dp)
+            Surface(
+                shape = composerShape,
+                color = colors.surface.chatFill(),
+                border = BorderStroke(
+                    1.dp,
+                    if (terminal) colors.primary.copy(alpha = 0.56f) else colors.outlineVariant.chatFill(),
+                ),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    TextField(
+                        value = state.draft,
+                        onValueChange = onDraft,
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("给 meme 发消息") },
+                        maxLines = 6,
+                        enabled = !state.loading && !state.recovering,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            disabledContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent,
+                        ),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    if (state.sending) {
+                        Button(
+                            onClick = onStop,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.error.chatFill(),
+                                contentColor = colors.onError,
+                            ),
+                        ) { Text("停止") }
+                    } else {
+                        Button(
+                            onClick = {
+                                val ids = ChatViewModel.includedHistoryIdsForContext(
+                                    state.messages,
+                                    state.contextMessages,
+                                    reserveForNewUser = true,
+                                )
+                                val needsConfirmation = state.model?.vision == "UNKNOWN" &&
+                                    (state.pending.any { it.attachedImages().isNotEmpty() } || state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") })
+                                if (needsConfirmation) pendingVisionAction = PendingVisionAction.Send else onSend()
+                            },
+                            modifier = Modifier.padding(bottom = 4.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.primary.chatFill(),
+                                contentColor = colors.onPrimary,
+                                disabledContainerColor = colors.onSurface.copy(alpha = .12f).chatFill(),
+                            ),
+                            enabled = (state.draft.isNotBlank() || state.pending.isNotEmpty()) && !state.loading && !state.recovering && !state.importing,
+                        ) { Text("发送") }
+                    }
+                }
             }
         }
     }
+
+    if (nonVisionImageAlert) {
+        AlertDialog(
+            onDismissRequest = { nonVisionImageAlert = false },
+            title = { Text("当前模型不支持识图") },
+            text = {
+                Text("当前所选模型「${state.model?.displayName ?: "当前模型"}」不支持识图，无法发送包含图片的消息。请先切换支持看图的模型。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    nonVisionImageAlert = false
+                    onPickModel()
+                }) { Text("切换模型") }
+            },
+            dismissButton = {
+                TextButton(onClick = { nonVisionImageAlert = false }) { Text("知道了") }
+            },
+        )
+    }
+
     pendingVisionAction?.let { action ->
         AlertDialog(
             onDismissRequest = { pendingVisionAction = null },
@@ -506,7 +638,7 @@ fun ChatScreen(
                     Text(
                         "原问题及其后续回复会保留为独立分支，可随时切回。",
                         fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
                     OutlinedTextField(
@@ -525,7 +657,7 @@ fun ChatScreen(
                         val submitted = editText
                         editingMessage = null
                         val ancestorPrefix = state.messages.takeWhile { it.id != message.id }
-                        val ids = ChatViewModel.includedHistory(ancestorPrefix).map { it.id }.toSet() + message.id
+                        val ids = ChatViewModel.includedHistoryIdsForContext(ancestorPrefix + message, state.contextMessages)
                         val needsConfirm = state.model?.vision == "UNKNOWN" &&
                             state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") }
                         if (needsConfirm) {
@@ -563,7 +695,14 @@ fun ChatScreen(
                 file = file,
                 editable = file.doc != null && !state.sending,
                 busy = state.importing,
-                onConfigure = { mode, range -> onConfigureDocument(file.path, mode, range) },
+                onConfigure = { mode, range ->
+                    if (mode == PdfMode.IMAGES && state.model?.vision == "NO") {
+                        previewPendingPath = null
+                        nonVisionImageAlert = true
+                    } else {
+                        onConfigureDocument(file.path, mode, range)
+                    }
+                },
                 onClose = { previewPendingPath = null },
             )
         }
@@ -579,12 +718,12 @@ fun ChatScreen(
                         "留空则继承全局提示词：${state.globalSystemPrompt.take(48)}" +
                             if (state.globalSystemPrompt.length > 48) "…" else ""
                     } else {
-                        "留空则使用全局/默认背景提示词。"
+                        "留空则使用 Prompt 提示词库中已启用的条目。"
                     }
                     Text(
                         hint,
                         fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
                     OutlinedTextField(
@@ -596,7 +735,7 @@ fun ChatScreen(
                         maxLines = 8,
                     )
                     if (promptDraft.isNotEmpty()) {
-                        TextButton(onClick = { promptDraft = "" }) { Text("清空（跟随全局）") }
+                        TextButton(onClick = { promptDraft = "" }) { Text("清空（跟随提示词库）") }
                     }
                 }
             },

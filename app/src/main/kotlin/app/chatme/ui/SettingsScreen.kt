@@ -4,7 +4,9 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,19 +14,35 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Contrast
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.automirrored.outlined.Notes
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.SettingsBrightness
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -40,6 +58,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -56,7 +75,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -134,30 +157,40 @@ private val protocolOptions = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(app: ChatMeApp, onClose: () -> Unit) {
+fun SettingsScreen(
+    app: ChatMeApp,
+    initialTab: Int = 0,
+    onCustomStyle: () -> Unit = {},
+    onOpenPrompts: () -> Unit = {},
+    onClose: () -> Unit,
+) {
     val providers by app.db.providers().observe().collectAsState(emptyList())
     val allModels by app.db.models().observeAll().collectAsState(emptyList())
     val routeModes by app.db.routes().observeModes().collectAsState(emptyList())
     val allRouteCases by app.db.routes().observeAllCases().collectAsState(emptyList())
     val savedGlobalPrompt by app.db.settings().observe(KEY_GLOBAL_SYSTEM_PROMPT).collectAsState(null)
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
 
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onClose) { Text("返回") }
-            Text("设置", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.padding(start = 4.dp))
+            IconButton(onClick = onClose) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回聊天")
+            }
+            Text("设置", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 4.dp))
         }
         TabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("服务与模型", maxLines = 1) })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("路由模式", maxLines = 1) })
-            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("参数与数据", maxLines = 1) })
+            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("外观", maxLines = 1) })
+            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("服务", maxLines = 1) })
+            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("路由", maxLines = 1) })
+            Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("参数", maxLines = 1) })
         }
         when (tab) {
-            0 -> ProvidersAndModelsTab(app, providers, allModels)
-            1 -> RouteModesTab(app, providers, allModels, routeModes, allRouteCases)
+            0 -> AppearanceTab(app.appearance, onCustomStyle = onCustomStyle, onOpenPrompts = onOpenPrompts)
+            1 -> ProvidersAndModelsTab(app, providers, allModels)
+            2 -> RouteModesTab(app, providers, allModels, routeModes, allRouteCases)
             else -> ParamsAndDataTab(app, savedGlobalPrompt.orEmpty())
         }
     }
@@ -1115,7 +1148,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String) {
             fontSize = 15.sp,
         )
         Text(
-            "优先级：本对话单独提示词 > 全局背景提示词 > 内置默认提示词。留空则使用内置默认提示词。",
+            "优先级：本对话单独提示词 > 全局背景提示词 > Prompt 提示词库。留空则使用 Prompt 提示词库中已启用的条目。",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
@@ -1290,7 +1323,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String) {
             fontSize = 15.sp,
         )
         Text(
-            "备份包含服务地址/协议、模型、路由模式、参数设置与全部对话记录（含历史分支），严格不包含 API 密钥与本地附件原文件。跨设备恢复后需重新填写各公网服务的 API 密钥。",
+            "备份包含服务地址/协议、模型、路由模式、提示词库、参数设置与全部对话记录（含历史分支），严格不包含 API 密钥与本地附件原文件。跨设备恢复后需重新填写各公网服务的 API 密钥。",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
@@ -1333,4 +1366,155 @@ private fun visionShort(vision: String) = when (vision) {
     "YES" -> "可看图"
     "NO" -> "仅文字"
     else -> "看图未确认"
+}
+
+@Composable
+private fun AppearanceTab(
+    appearance: Appearance,
+    onCustomStyle: () -> Unit,
+    onOpenPrompts: () -> Unit,
+) {
+    val dark = appearance.mode.isDark(isSystemInDarkTheme())
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+    ) {
+        AppearanceSectionTitle(Icons.Outlined.Palette, "界面风格")
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .selectableGroup()
+                .padding(top = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            UiStyle.entries.forEach { style ->
+                StyleCard(style, dark, appearance.style == style, Modifier.weight(1f)) {
+                    appearance.selectStyle(style)
+                }
+            }
+        }
+        if (appearance.style == UiStyle.CUSTOM) {
+            AppearanceLink("编辑自定义风格", Icons.Outlined.Palette, onCustomStyle)
+        }
+        Spacer(Modifier.height(24.dp))
+        AppearanceSectionTitle(Icons.Outlined.Contrast, "显示模式")
+        Surface(
+            Modifier.fillMaxWidth().padding(top = 12.dp),
+            shape = MaterialTheme.shapes.medium,
+            color = colors.surfaceContainer,
+            border = BorderStroke(1.dp, colors.outlineVariant),
+        ) {
+            Row(Modifier.selectableGroup().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                DisplayMode.entries.forEach { mode ->
+                    val selected = appearance.mode == mode
+                    val icon = when (mode) {
+                        DisplayMode.SYSTEM -> Icons.Outlined.SettingsBrightness
+                        DisplayMode.LIGHT -> Icons.Outlined.LightMode
+                        DisplayMode.DARK -> Icons.Outlined.DarkMode
+                    }
+                    val fill = if (selected) colors.primaryContainer else Color.Transparent
+                    val ink = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clip(MaterialTheme.shapes.small)
+                            .background(fill)
+                            .selectable(selected, role = Role.RadioButton) { appearance.selectMode(mode) }
+                            .heightIn(min = 58.dp)
+                            .padding(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(icon, null, Modifier.size(19.dp), tint = ink)
+                        Text(mode.label, style = MaterialTheme.typography.labelMedium, color = ink)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+        AppearanceSectionTitle(Icons.AutoMirrored.Outlined.Notes, "提示词库")
+        AppearanceLink("管理 Prompt 提示词库", Icons.AutoMirrored.Outlined.Notes, onOpenPrompts)
+    }
+}
+
+@Composable
+private fun AppearanceSectionTitle(icon: ImageVector, title: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+        Text(title, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+private fun AppearanceLink(label: String, icon: ImageVector, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+    ) {
+        Row(
+            Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(icon, null, tint = colors.primary)
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun StyleCard(
+    style: UiStyle,
+    dark: Boolean,
+    selected: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val sample = palette(style, dark)
+    val terminal = style == UiStyle.TERMINAL
+    val shape = if (terminal) CutCornerShape(8.dp) else RoundedCornerShape(14.dp)
+    val bubble = if (terminal) CutCornerShape(3.dp) else RoundedCornerShape(6.dp)
+    Surface(
+        modifier.clip(shape).selectable(selected, role = Role.RadioButton, onClick = onClick),
+        shape = shape,
+        color = colors.surface,
+        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) colors.primary else colors.outlineVariant),
+    ) {
+        Column(Modifier.padding(10.dp)) {
+            Column(
+                Modifier.fillMaxWidth().clip(bubble).background(sample.background).padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (terminal) Icons.Outlined.Terminal else Icons.Outlined.ChatBubbleOutline,
+                        null,
+                        Modifier.size(15.dp),
+                        tint = sample.primary,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    for (swatch in listOf(sample.primary, sample.secondary, sample.tertiary)) {
+                        Box(Modifier.padding(start = 3.dp).size(6.dp).background(swatch, CircleShape))
+                    }
+                }
+                HorizontalDivider(color = sample.outlineVariant)
+                Box(Modifier.align(Alignment.End).fillMaxWidth(.52f).height(13.dp).background(sample.primaryContainer, bubble))
+                Box(Modifier.fillMaxWidth(.74f).height(3.dp).background(sample.onSurfaceVariant.copy(alpha = .65f), bubble))
+                Box(Modifier.fillMaxWidth(.46f).height(3.dp).background(sample.onSurfaceVariant.copy(alpha = .4f), bubble))
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(style.label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                RadioButton(selected = selected, onClick = null, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
 }

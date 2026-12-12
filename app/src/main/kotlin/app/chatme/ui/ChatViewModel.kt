@@ -13,7 +13,9 @@ import app.chatme.data.AttachmentEntity
 import app.chatme.data.BranchExport
 import app.chatme.data.ConversationEntity
 import app.chatme.data.ConversationSearchHit
+import app.chatme.data.KEY_CONTEXT_MESSAGES
 import app.chatme.data.KEY_GLOBAL_SYSTEM_PROMPT
+import app.chatme.data.MAX_CONTEXT_MESSAGES_LIMIT
 import app.chatme.data.MessageEntity
 import app.chatme.data.ModelEntity
 import app.chatme.data.ProviderEntity
@@ -115,6 +117,12 @@ class ChatViewModel internal constructor(
             }
         }
         viewModelScope.launch {
+            db.settings().observe(KEY_CONTEXT_MESSAGES).collect { raw ->
+                val limit = raw?.toIntOrNull()?.takeIf { it in 1..MAX_CONTEXT_MESSAGES_LIMIT }
+                _state.update { it.copy(contextMessages = limit) }
+            }
+        }
+        viewModelScope.launch {
             combine(
                 db.providers().observe(),
                 db.models().observeAll(),
@@ -160,7 +168,7 @@ class ChatViewModel internal constructor(
                 db.chat().upsertConversation(
                     ConversationEntity(
                         session,
-                        selection.conversationTitle.ifBlank { input.text.take(24).ifBlank { input.files.firstOrNull()?.name?.take(24) ?: "草稿" } },
+                        selection.conversationTitle,
                         selection.providerId,
                         selection.model?.id,
                         now,
@@ -218,6 +226,7 @@ class ChatViewModel internal constructor(
                 allRouteCases = it.allRouteCases,
                 routeModeId = it.routeModeId,
                 routeCaseId = it.routeCaseId,
+                contextMessages = it.contextMessages,
                 notice = inheritedIssue,
             )
         }
@@ -270,6 +279,7 @@ class ChatViewModel internal constructor(
                 globalSystemPrompt = it.globalSystemPrompt,
                 routeModes = it.routeModes,
                 allRouteCases = it.allRouteCases,
+                contextMessages = it.contextMessages,
             )
         }
         loadJob = viewModelScope.launch {
@@ -779,8 +789,11 @@ class ChatViewModel internal constructor(
             globalPrompt: String,
         ): String = app.chatme.ui.resolveSystemPrompt(model, conversationPrompt, globalPrompt)
 
-        internal fun includedHistory(path: List<MessageEntity>): List<MessageEntity> =
-            app.chatme.ui.includedHistory(path)
+        internal fun includedHistoryIdsForContext(
+            path: List<MessageEntity>,
+            maxContextMessages: Int?,
+            reserveForNewUser: Boolean = false,
+        ): Set<String> = app.chatme.ui.includedHistoryIdsForContext(path, maxContextMessages, reserveForNewUser)
 
         internal fun requestHistoryForPath(
             model: ModelEntity,

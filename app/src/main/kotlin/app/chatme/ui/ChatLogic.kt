@@ -3,11 +3,14 @@ package app.chatme.ui
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.BranchInfo
 import app.chatme.data.ConversationEntity
+import app.chatme.data.MODEL_NAME_TOKEN
 import app.chatme.data.MessageEntity
 import app.chatme.data.ModelEntity
+import app.chatme.data.PromptEntity
 import app.chatme.data.ProviderEntity
 import app.chatme.data.RouteCaseEntity
 import app.chatme.data.RouteModeEntity
+import app.chatme.data.compilePrompts
 import app.chatme.data.gearsOf as dataGearsOf
 import app.chatme.net.ChatImage
 import app.chatme.net.ChatTurn
@@ -41,6 +44,7 @@ data class ChatState(
     val allRouteCases: List<RouteCaseEntity> = emptyList(),
     val routeModeId: String? = null,
     val routeCaseId: String? = null,
+    val contextMessages: Int? = null,
 ) {
     val routeMode: RouteModeEntity?
         get() = routeModeId?.let { id -> routeModes.firstOrNull { it.id == id } }
@@ -103,7 +107,7 @@ internal fun applyCatalogSnapshot(state: ChatState, catalog: CatalogSnapshot): C
             providers = catalog.providers,
             routeModes = catalog.modes,
             allRouteCases = catalog.cases,
-            providerName = provider?.name ?: if (state.providerId == null) "" else state.providerName,
+            providerName = provider?.name.orEmpty(),
             model = selected,
             models = catalog.models.filter { it.providerId == state.providerId },
             notice = if (state.model != selected) selectionIssue(selected, state.effort) else state.notice,
@@ -148,12 +152,23 @@ internal fun resolveSystemPrompt(
     model: ModelEntity,
     conversationPrompt: String,
     globalPrompt: String,
-): String = conversationPrompt.trim().ifEmpty {
-    globalPrompt.trim().ifEmpty { "你是 meme，当前模型是 ${model.displayName}。" }
+    prompts: List<PromptEntity> = emptyList(),
+): String {
+    val conv = conversationPrompt.trim()
+    if (conv.isNotEmpty()) return conv.replace(MODEL_NAME_TOKEN, model.displayName)
+    val global = globalPrompt.trim()
+    if (global.isNotEmpty()) return global.replace(MODEL_NAME_TOKEN, model.displayName)
+    if (prompts.isNotEmpty()) return compilePrompts(prompts, model.displayName)
+    return "你是 meme，当前模型是 ${model.displayName}。"
 }
 
 internal fun includedHistory(path: List<MessageEntity>): List<MessageEntity> {
-    val failed = path.filter { it.role == "assistant" && it.status in setOf("failed", "interrupted", "streaming") }
+    val failed = path.filter {
+        it.role == "assistant" && (
+            it.status in setOf("failed", "interrupted", "streaming") ||
+                (it.status == "stopped" && it.text.isEmpty())
+            )
+    }
     val excluded = failed.flatMap { listOfNotNull(it.id, it.parentId) }.toSet()
     return path.filter { (it.text.isNotEmpty() || it.role == "user") && it.id !in excluded }
 }
@@ -166,6 +181,16 @@ internal fun trimHistoryForContext(included: List<MessageEntity>, maxMessages: I
     return sliced.dropWhile { it.role != "user" }
 }
 
+internal fun includedHistoryIdsForContext(
+    path: List<MessageEntity>,
+    maxContextMessages: Int?,
+    reserveForNewUser: Boolean = false,
+): Set<String> {
+    val limit = if (reserveForNewUser) maxContextMessages?.let { (it - 1).coerceAtLeast(0) } else maxContextMessages
+    if (limit == 0) return emptySet()
+    return trimHistoryForContext(includedHistory(path), limit).map { it.id }.toSet()
+}
+
 internal fun requestHistoryForPath(
     model: ModelEntity,
     path: List<MessageEntity>,
@@ -173,9 +198,10 @@ internal fun requestHistoryForPath(
     systemPrompt: String? = null,
     maxContextMessages: Int? = null,
 ): List<ChatTurn> {
-    val prompt = systemPrompt?.trim()?.ifEmpty { null } ?: "你是 meme，当前模型是 ${model.displayName}。"
+    val prompt = if (systemPrompt == null) "你是 meme，当前模型是 ${model.displayName}。" else systemPrompt.trim()
     val selected = trimHistoryForContext(includedHistory(path), maxContextMessages)
-    return listOf(ChatTurn("system", prompt)) +
+    val head = if (prompt.isEmpty()) emptyList() else listOf(ChatTurn("system", prompt))
+    return head +
         selected.map { message ->
             ChatTurn(
                 message.role,
@@ -198,8 +224,8 @@ internal fun requestHistory(
 ): List<ChatTurn> {
     val priorLimit = maxContextMessages?.let { (it - 1).coerceAtLeast(0) }
     val priorTurns = if (priorLimit == 0) {
-        val prompt = systemPrompt?.trim()?.ifEmpty { null } ?: "你是 meme，当前模型是 ${model.displayName}。"
-        listOf(ChatTurn("system", prompt))
+        val prompt = if (systemPrompt == null) "你是 meme，当前模型是 ${model.displayName}。" else systemPrompt.trim()
+        if (prompt.isEmpty()) emptyList() else listOf(ChatTurn("system", prompt))
     } else {
         requestHistoryForPath(model, messages, attachments, systemPrompt, priorLimit)
     }

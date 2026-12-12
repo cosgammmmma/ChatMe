@@ -34,8 +34,6 @@ interface ModelDao {
 
     @Query("DELETE FROM models WHERE providerId = :providerId")
     suspend fun deleteForProvider(providerId: String)
-    @Query("SELECT * FROM models WHERE providerId = :providerId ORDER BY removed, displayName")
-    fun observe(providerId: String): Flow<List<ModelEntity>>
 
     @Query("SELECT * FROM models WHERE providerId = :providerId")
     suspend fun forProvider(providerId: String): List<ModelEntity>
@@ -84,8 +82,6 @@ interface ChatDao {
 
     @Query("UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'")
     suspend fun interruptUnfinished()
-    @Query("SELECT * FROM attachments WHERE messageId IS NULL")
-    suspend fun draftAttachments(): List<AttachmentEntity>
 
     @Query("SELECT * FROM attachments")
     suspend fun allAttachments(): List<AttachmentEntity>
@@ -138,9 +134,6 @@ interface ChatDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertConversation(row: ConversationEntity)
 
-    @Query("UPDATE conversations SET providerId = :providerId, modelId = :modelId, effort = :effort, updatedAt = :now WHERE id = :id")
-    suspend fun updateSelection(id: String, providerId: String?, modelId: String?, effort: String, now: Long)
-
     @Query("UPDATE conversations SET providerId = :providerId, modelId = :modelId, effort = :effort, routeModeId = :routeModeId, routeCaseId = :routeCaseId, updatedAt = :now WHERE id = :id")
     suspend fun updateSelectionWithRoute(
         id: String,
@@ -158,9 +151,6 @@ interface ChatDao {
     @Query("UPDATE conversations SET systemPrompt = :systemPrompt, updatedAt = :now WHERE id = :id")
     suspend fun updateSystemPrompt(id: String, systemPrompt: String, now: Long)
 
-    @Query("UPDATE conversations SET updatedAt = :now WHERE id = :id")
-    suspend fun touch(id: String, now: Long)
-
     @Query("UPDATE conversations SET currentLeafId = :leafId, updatedAt = :now WHERE id = :id")
     suspend fun updateCurrentLeaf(id: String, leafId: String?, now: Long)
 
@@ -175,9 +165,6 @@ interface ChatDao {
 
     @Query("DELETE FROM attachments WHERE conversationId = :conversationId AND messageId IN (:messageIds)")
     suspend fun deleteAttachmentsForMessages(conversationId: String, messageIds: List<String>)
-
-    @Query("SELECT * FROM messages WHERE conversationId = :id ORDER BY createdAt")
-    fun observeMessages(id: String): Flow<List<MessageEntity>>
 
     @Query("SELECT * FROM messages WHERE conversationId = :id ORDER BY createdAt")
     suspend fun messages(id: String): List<MessageEntity>
@@ -238,9 +225,6 @@ interface RouteDao {
 
     @Query("SELECT * FROM route_cases WHERE modeId = :modeId ORDER BY position")
     suspend fun casesForMode(modeId: String): List<RouteCaseEntity>
-
-    @Query("SELECT * FROM route_cases WHERE id = :id")
-    suspend fun getCase(id: String): RouteCaseEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCases(rows: List<RouteCaseEntity>)

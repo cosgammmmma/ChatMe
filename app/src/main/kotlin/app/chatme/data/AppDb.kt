@@ -17,8 +17,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AppSettingEntity::class,
         RouteModeEntity::class,
         RouteCaseEntity::class,
+        PromptEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = true,
 )
 abstract class AppDb : RoomDatabase() {
@@ -27,8 +28,27 @@ abstract class AppDb : RoomDatabase() {
     abstract fun chat(): ChatDao
     abstract fun settings(): SettingsDao
     abstract fun routes(): RouteDao
+    abstract fun prompts(): PromptDao
 
     companion object {
+        private fun insertSystemPrompt(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "INSERT OR IGNORE INTO prompts (id, name, body, enabled) VALUES (?, ?, ?, 1)",
+                arrayOf(SYSTEM_PROMPT_ID, "系统提示词", DEFAULT_SYSTEM_TEXT),
+            )
+        }
+
+        val DEFAULT_PROMPTS = object : Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) = insertSystemPrompt(db)
+        }
+
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN actualModelId TEXT")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `prompts` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `body` TEXT NOT NULL, `enabled` INTEGER NOT NULL)")
+                insertSystemPrompt(db)
+            }
+        }
         val MIGRATION_8_9 = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE messages ADD COLUMN promptTokens INTEGER")
@@ -92,6 +112,10 @@ abstract class AppDb : RoomDatabase() {
             context.applicationContext,
             AppDb::class.java,
             "chatme.db",
-        ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build()
+        ).addCallback(DEFAULT_PROMPTS)
+            .addMigrations(
+                MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
+                MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
+            ).build()
     }
 }

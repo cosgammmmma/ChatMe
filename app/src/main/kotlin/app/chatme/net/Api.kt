@@ -684,4 +684,3 @@ private fun formatHttpError(prefix: String, response: Response): String {
 }
 
 internal fun deltaText(json: String): String = parseDelta(json).text
-internal fun deltaReasoning(json: String): String = parseDelta(json).reasoning

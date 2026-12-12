@@ -32,16 +32,16 @@ class MigrationTest {
                 db.execSQL("INSERT INTO attachments VALUES ('a','msg','c','附件.txt','text/plain','/test',1)")
             }
             helper.runMigrationsAndValidate(
-                name, 9, true,
+                name, 10, true,
                 AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5,
                 AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8,
-                AppDb.MIGRATION_8_9,
+                AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10,
             ).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
                 .addMigrations(
                     AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5,
                     AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8,
-                    AppDb.MIGRATION_8_9,
+                    AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10,
                 ).build()
             try {
                 val conv = db.chat().conversation("c")!!
@@ -61,6 +61,9 @@ class MigrationTest {
                 assertEquals("附件.txt", db.chat().attachments("c").single().name)
                 assertEquals("供应商", db.providers().get("migration-provider")!!.name)
                 assertEquals("test-migration-key", Keys(context).get("migration-provider"))
+                assertNull(db.chat().messages("c").single().actualModelId)
+                assertEquals(1, db.prompts().all().size)
+                assertEquals(SYSTEM_PROMPT_ID, db.prompts().all().single().id)
             } finally {
                 db.close()
             }
@@ -177,9 +180,9 @@ class MigrationTest {
                 db.execSQL("INSERT INTO conversations VALUES ('c1','旧标题','p1','m1',1,10,'high','草稿','u1')")
                 db.execSQL("INSERT INTO messages VALUES ('u1','c1',NULL,'user','你好',1,1,'complete','')")
             }
-            helper.runMigrationsAndValidate(name, 9, true, AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9).close()
+            helper.runMigrationsAndValidate(name, 10, true, AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
-                .addMigrations(AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9).build()
+                .addMigrations(AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10).build()
             try {
                 val model = db.models().get("m1")!!
                 assertFalse(model.manual)
@@ -204,6 +207,9 @@ class MigrationTest {
                 assertEquals("实验", db.routes().getMode(mode.id)!!.name)
                 assertEquals(1, db.routes().casesForMode(mode.id).size)
                 assertEquals(cases.single().id, db.routes().casesForMode(mode.id).single().id)
+                val insertedId = db.prompts().insert(PromptEntity(name = "自定义", body = "简洁回答"))
+                assertTrue(insertedId > SYSTEM_PROMPT_ID)
+                assertEquals(2, db.prompts().all().size)
             } finally {
                 db.close()
             }

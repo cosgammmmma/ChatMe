@@ -88,7 +88,9 @@ fun HistoryDrawer(
             }
         }
     }
+    val byId = remember(conversations) { conversations.associateBy { it.id } }
     ModalBottomSheet(onDismissRequest = onDismiss) {
+        DialogSystemBars()
         Button(onClick = { name = ""; naming = true }, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Icon(Icons.Default.Add, null)
             Text("新建对话")
@@ -127,8 +129,11 @@ fun HistoryDrawer(
                             }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                     ) {
+                        val displayTitle = row.title.ifBlank {
+                            firstSentenceTitle(byId[row.id]?.draftText.orEmpty()).ifBlank { "未命名草稿" }
+                        }
                         Text(
-                            row.title.ifBlank { "未命名" },
+                            displayTitle,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

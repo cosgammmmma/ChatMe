@@ -5,6 +5,7 @@ import app.chatme.data.AppDb
 import app.chatme.net.Api
 import app.chatme.secure.Keys
 import app.chatme.data.recoverStorage
+import app.chatme.ui.Appearance
 import app.chatme.ui.ensurePdfBoxInit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,12 +18,14 @@ import kotlinx.coroutines.CancellationException
 class ChatMeApp : Application() {
     lateinit var db: AppDb
     lateinit var keys: Keys
+    lateinit var appearance: Appearance
     val api = Api()
     lateinit var storageReady: Deferred<String>
 
     override fun onCreate() {
         super.onCreate()
         ensurePdfBoxInit(this)
+        appearance = Appearance(this)
         db = AppDb.open(this)
         keys = Keys(this)
         storageReady = CoroutineScope(SupervisorJob() + Dispatchers.IO).async {

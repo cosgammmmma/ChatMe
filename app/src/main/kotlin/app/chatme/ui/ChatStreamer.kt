@@ -61,6 +61,7 @@ internal class ChatStreamer(
         val effort: String,
         val systemPrompt: String,
         val params: ChatParameters,
+        val actualModelLabel: String,
     )
 
     private var sendJob: Job? = null
@@ -83,6 +84,7 @@ internal class ChatStreamer(
 
     private suspend fun resolveSendTarget(snapshot: ChatState): SendTarget {
         val globalPrompt = db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT).orEmpty()
+        val prompts = db.prompts().all()
         val params = loadChatParameters(db)
         val convPrompt = db.chat().conversation(snapshot.conversationId ?: snapshot.sessionKey)?.systemPrompt ?: snapshot.systemPrompt
         val modeId = snapshot.routeModeId
@@ -108,7 +110,15 @@ internal class ChatStreamer(
             checkNotNull(routeCase)
             checkNotNull(currentModel)
             val (provider, key) = providerCredentials(db, routeCase.providerId, keyFor)
-            return SendTarget(provider, key, currentModel, routeCase.effort, resolveSystemPrompt(currentModel, convPrompt, globalPrompt), params)
+            return SendTarget(
+                provider,
+                key,
+                currentModel,
+                routeCase.effort,
+                resolveSystemPrompt(currentModel, convPrompt, globalPrompt, prompts),
+                params,
+                "${currentModel.displayName} · ${routeCase.caseName}",
+            )
         }
         val model = checkNotNull(snapshot.model)
         val providerId = checkNotNull(snapshot.providerId)
@@ -120,7 +130,15 @@ internal class ChatStreamer(
             error(currentIssue)
         }
         checkNotNull(currentModel)
-        return SendTarget(provider, key, currentModel, snapshot.effort, resolveSystemPrompt(currentModel, convPrompt, globalPrompt), params)
+        return SendTarget(
+            provider,
+            key,
+            currentModel,
+            snapshot.effort,
+            resolveSystemPrompt(currentModel, convPrompt, globalPrompt, prompts),
+            params,
+            currentModel.displayName,
+        )
     }
 
     fun editMessage(messageId: String, newText: String, confirmed: Boolean = false) {
@@ -141,7 +159,7 @@ internal class ChatStreamer(
             return
         }
         val ancestorPrefix = snapshot.messages.takeWhile { it.id != origMsg.id }
-        val preCheckIds = includedHistory(ancestorPrefix).map { it.id }.toSet() + origMsg.id
+        val preCheckIds = includedHistoryIdsForContext(ancestorPrefix + origMsg, snapshot.contextMessages)
         val preImages = snapshot.attachments.any { it.mime.startsWith("image/") && it.messageId in preCheckIds }
         if (preImages && model.vision == "NO") {
             notice(snapshot.sessionKey, "当前模型仅支持文字，不能发送图片；请自行选择其他模型")
@@ -172,13 +190,16 @@ internal class ChatStreamer(
                 val ancestorAttachments = branchAttachments(ancestorPath, allAttachments)
                 val now = System.currentTimeMillis()
                 val newUser = MessageEntity(UUID.randomUUID().toString(), id, target.parentId, "user", trimmed, now, true)
-                val newReply = MessageEntity(UUID.randomUUID().toString(), id, newUser.id, "assistant", "", now + 1, true, "streaming")
+                val newReply = MessageEntity(
+                    UUID.randomUUID().toString(), id, newUser.id, "assistant", "", now + 1, true, "streaming",
+                    actualModelId = sendTarget.actualModelLabel,
+                )
                 val clonedAttachments = targetAttachments.map { att ->
                     AttachmentEntity(UUID.randomUUID().toString(), newUser.id, id, att.name, att.mime, att.localPath, now)
                 }
                 val requestPath = ancestorPath + newUser
                 val requestAttachments = ancestorAttachments + clonedAttachments
-                val includedIds = trimHistoryForContext(includedHistory(requestPath), sendTarget.params.contextMessages).map { it.id }.toSet()
+                val includedIds = includedHistoryIdsForContext(requestPath, sendTarget.params.contextMessages)
                 val hasImages = requestAttachments.any { it.mime.startsWith("image/") && it.messageId in includedIds }
                 if (hasImages && currentModel.vision == "NO") error("当前模型仅支持文字，不能发送图片")
                 if (hasImages && currentModel.vision == "UNKNOWN" && !confirmed) error("看图能力已变化，请确认后重新发送")
@@ -236,7 +257,7 @@ internal class ChatStreamer(
         val model = checkNotNull(snapshot.model)
         val targetOnPath = snapshot.messages.firstOrNull { it.id == assistantMessageId && it.role == "assistant" } ?: return
         val userPrefix = snapshot.messages.takeWhile { it.id != targetOnPath.id }
-        val preCheckIds = includedHistory(userPrefix).map { it.id }.toSet()
+        val preCheckIds = includedHistoryIdsForContext(userPrefix, snapshot.contextMessages)
         val preImages = snapshot.attachments.any { it.mime.startsWith("image/") && it.messageId in preCheckIds }
         if (preImages && model.vision == "NO") {
             notice(snapshot.sessionKey, "当前模型仅支持文字，不能发送图片；请自行选择其他模型")
@@ -265,7 +286,7 @@ internal class ChatStreamer(
                     ?: error("找不到对应的提问消息")
                 val userPath = resolveBranchPath(allMessages, userMsg.id)
                 val pathAttachments = branchAttachments(userPath, allAttachments)
-                val includedIds = trimHistoryForContext(includedHistory(userPath), sendTarget.params.contextMessages).map { it.id }.toSet()
+                val includedIds = includedHistoryIdsForContext(userPath, sendTarget.params.contextMessages)
                 val hasImages = pathAttachments.any { it.mime.startsWith("image/") && it.messageId in includedIds }
                 if (hasImages && currentModel.vision == "NO") error("当前模型仅支持文字，不能发送图片")
                 if (hasImages && currentModel.vision == "UNKNOWN" && !confirmed) error("看图能力已变化，请确认后重新发送")
@@ -278,7 +299,10 @@ internal class ChatStreamer(
                 )
                 withContext(Dispatchers.IO) { validateRequest(history, pickedDir) }
                 val now = System.currentTimeMillis()
-                val newReply = MessageEntity(UUID.randomUUID().toString(), id, userMsg.id, "assistant", "", now, true, "streaming")
+                val newReply = MessageEntity(
+                    UUID.randomUUID().toString(), id, userMsg.id, "assistant", "", now, true, "streaming",
+                    actualModelId = sendTarget.actualModelLabel,
+                )
                 writes.withLock {
                     require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
                     val newPath = userPath + newReply
@@ -325,8 +349,9 @@ internal class ChatStreamer(
             notice(snapshot.sessionKey, unready.doc?.blockingReason.orEmpty().ifBlank { "附件 ${unready.name} 尚未完成范围或模式选择" })
             return
         }
+        val preCheckIds = includedHistoryIdsForContext(snapshot.messages, snapshot.contextMessages, reserveForNewUser = true)
         val images = snapshot.pending.any { it.attachedImages().isNotEmpty() } ||
-            snapshot.attachments.any { it.mime.startsWith("image/") && it.messageId in includedHistory(snapshot.messages).map { m -> m.id } }
+            snapshot.attachments.any { it.mime.startsWith("image/") && it.messageId in preCheckIds }
         if (images && model.vision == "NO") {
             notice(snapshot.sessionKey, "当前模型仅支持文字，不能发送图片；请移除图片或自行选择其他模型")
             return
@@ -384,10 +409,7 @@ internal class ChatStreamer(
                 }
                 val allAttachments = db.chat().attachments(id)
                 val currentAttachments = branchAttachments(currentPath, allAttachments)
-                val priorLimit = sendTarget.params.contextMessages?.let { (it - 1).coerceAtLeast(0) }
-                val includedIds = if (priorLimit == 0) emptySet() else {
-                    trimHistoryForContext(includedHistory(currentPath), priorLimit).map { m -> m.id }.toSet()
-                }
+                val includedIds = includedHistoryIdsForContext(currentPath, sendTarget.params.contextMessages, reserveForNewUser = true)
                 val actualImages = currentFiles.any { it.attachedImages().isNotEmpty() } ||
                     currentAttachments.any { it.mime.startsWith("image/") && it.messageId in includedIds }
                 if (actualImages && currentModel.vision == "NO") error("当前模型仅支持文字，不能发送图片")
@@ -403,18 +425,24 @@ internal class ChatStreamer(
                 )
                 withContext(Dispatchers.IO) { validateRequest(history, pickedDir) }
                 val user = MessageEntity(UUID.randomUUID().toString(), id, currentPath.lastOrNull()?.id, "user", userText, now, true)
-                val reply = MessageEntity(UUID.randomUUID().toString(), id, user.id, "assistant", "", now + 1, true, "streaming")
+                val reply = MessageEntity(
+                    UUID.randomUUID().toString(), id, user.id, "assistant", "", now + 1, true, "streaming",
+                    actualModelId = sendTarget.actualModelLabel,
+                )
+                val autoTitle = firstSentenceTitle(snapshot.draft).ifBlank { currentFiles.firstOrNull()?.name?.take(48) ?: "新对话" }
                 writes.withLock {
                     require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
                     val savedAttachments = mutableListOf<AttachmentEntity>()
                     val newPath = currentPath + user + reply
                     db.withTransaction {
-                        if (db.chat().conversation(id) == null) {
+                        val existingInTx = db.chat().conversation(id)
+                        val resolvedTitle = snapshot.conversationTitle.ifBlank { autoTitle }
+                        if (existingInTx == null) {
                             val selection = state.value.takeIf { it.sessionKey == snapshot.sessionKey } ?: snapshot
                             db.chat().upsertConversation(
                                 ConversationEntity(
                                     id,
-                                    snapshot.conversationTitle.ifBlank { snapshot.draft.trim().take(24).ifBlank { snapshot.pending.first().name.take(24) } },
+                                    resolvedTitle,
                                     selection.providerId,
                                     selection.model?.id,
                                     now,
@@ -426,6 +454,8 @@ internal class ChatStreamer(
                                     routeCaseId = selection.routeCaseId,
                                 ),
                             )
+                        } else if (existingInTx.title.isBlank()) {
+                            db.chat().updateTitle(id, resolvedTitle, now)
                         }
                         db.chat().upsertMessage(user)
                         db.chat().upsertMessage(reply)
@@ -456,7 +486,7 @@ internal class ChatStreamer(
                     updateSession(snapshot.sessionKey) {
                         it.copy(
                             conversationId = id,
-                            conversationTitle = it.conversationTitle.ifBlank { snapshot.draft.trim().take(24).ifBlank { snapshot.pending.first().name.take(24) } },
+                            conversationTitle = it.conversationTitle.ifBlank { autoTitle },
                             messages = newPath,
                             currentLeafId = reply.id,
                             branches = computeBranchInfos(allAfter, newPath),

@@ -32,6 +32,7 @@ data class KeylessBackup(
     val settings: List<AppSettingEntity>,
     val routeModes: List<RouteModeEntity>,
     val routeCases: List<RouteCaseEntity>,
+    val prompts: List<PromptEntity> = emptyList(),
 )
 
 data class BackupSummary(
@@ -77,6 +78,7 @@ fun exportConversationMarkdown(
             append("\n附件：").append(files.joinToString("、") { "${it.name} (${it.mime})" }).append("\n")
         }
         val meta = buildList {
+            msg.actualModelId?.takeIf { it.isNotBlank() }?.let { add("模型：$it") }
             if (msg.status != "complete") add("状态：${msg.status}")
             if (msg.promptTokens != null || msg.completionTokens != null) {
                 add("用量：输入 ${msg.promptTokens ?: "-"} / 输出 ${msg.completionTokens ?: "-"} tokens")
@@ -114,6 +116,7 @@ fun exportConversationJson(
         append(",\"createdAt\":").append(msg.createdAt)
         append(",\"promptTokens\":").append(msg.promptTokens?.toString() ?: "null")
         append(",\"completionTokens\":").append(msg.completionTokens?.toString() ?: "null")
+        append(",\"actualModelId\":").appendNullableJson(msg.actualModelId)
         append(",\"attachments\":[")
         val files = attachmentsByMessage[msg.id].orEmpty()
         files.forEachIndexed { fIdx, file ->
@@ -141,6 +144,7 @@ suspend fun exportKeylessBackup(db: AppDb, exportedAt: Long = System.currentTime
                 settings = db.settings().all(),
                 routeModes = db.routes().allModes(),
                 routeCases = db.routes().allCases(),
+                prompts = db.prompts().all(),
             )
         }
     }
@@ -217,6 +221,7 @@ fun serializeKeylessBackup(backup: KeylessBackup): String = buildString {
         append(",\"reasoning\":").appendJson(m.reasoning)
         append(",\"promptTokens\":").append(m.promptTokens?.toString() ?: "null")
         append(",\"completionTokens\":").append(m.completionTokens?.toString() ?: "null")
+        append(",\"actualModelId\":").appendNullableJson(m.actualModelId)
         append('}')
     }
     append("]")
@@ -251,6 +256,17 @@ fun serializeKeylessBackup(backup: KeylessBackup): String = buildString {
         append(",\"providerId\":").appendJson(rc.providerId)
         append(",\"modelId\":").appendJson(rc.modelId)
         append(",\"effort\":").appendJson(rc.effort)
+        append('}')
+    }
+    append("]")
+
+    append(",\"prompts\":[")
+    backup.prompts.forEachIndexed { i, p ->
+        if (i > 0) append(',')
+        append("{\"id\":").append(p.id)
+        append(",\"name\":").appendJson(p.name)
+        append(",\"body\":").appendJson(p.body)
+        append(",\"enabled\":").append(p.enabled)
         append('}')
     }
     append("]}")
@@ -308,7 +324,7 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
         val o = item as? Json.Obj ?: error("conversation 条目不是对象")
         ConversationEntity(
             id = o.reqNonBlankString("id"),
-            title = o.reqNonBlankString("title").take(120),
+            title = o.reqString("title").trim().take(120),
             providerId = o.optString("providerId"),
             modelId = o.optString("modelId"),
             createdAt = o.optLong("createdAt") ?: 0L,
@@ -341,6 +357,7 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
             reasoning = o.optString("reasoning") ?: "",
             promptTokens = o.optInt("promptTokens")?.takeIf { it >= 0 },
             completionTokens = o.optInt("completionTokens")?.takeIf { it >= 0 },
+            actualModelId = o.optString("actualModelId")?.trim()?.take(120)?.ifEmpty { null },
         )
     }
 
@@ -353,6 +370,13 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
         }
         AppSettingEntity(key = key, value = value)
     }
+    val settingValues = settings.associate { it.key to it.value }
+    ChatParameters.parse(
+        temperatureRaw = settingValues[KEY_TEMPERATURE].orEmpty(),
+        topPRaw = settingValues[KEY_TOP_P].orEmpty(),
+        maxTokensRaw = settingValues[KEY_MAX_TOKENS].orEmpty(),
+        contextMessagesRaw = settingValues[KEY_CONTEXT_MESSAGES].orEmpty(),
+    )
 
     val routeModes = root.optArray("routeModes").map { item ->
         val o = item as? Json.Obj ?: error("routeMode 条目不是对象")
@@ -377,7 +401,19 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
         )
     }
 
-    return KeylessBackup(exportedAt, providers, models, conversations, messages, settings, routeModes, routeCases)
+    val prompts = root.optArray("prompts").map { item ->
+        val o = item as? Json.Obj ?: error("prompt 条目不是对象")
+        val id = o.optLong("id") ?: 0L
+        require(id >= 0L) { "prompt id 无效：$id" }
+        PromptEntity(
+            id = id,
+            name = o.reqNonBlankString("name").take(80),
+            body = (o.optString("body") ?: "").take(MAX_SYSTEM_PROMPT_CHARS),
+            enabled = o.optBool("enabled") ?: true,
+        )
+    }
+
+    return KeylessBackup(exportedAt, providers, models, conversations, messages, settings, routeModes, routeCases, prompts)
 }
 
 suspend fun importKeylessBackup(db: AppDb, rawJson: String): BackupSummary =
@@ -389,8 +425,12 @@ suspend fun importKeylessBackup(db: AppDb, rawJson: String): BackupSummary =
             backup.conversations.forEach { db.chat().upsertConversation(it) }
             backup.messages.forEach { db.chat().upsertMessage(it) }
             backup.settings.forEach { db.settings().upsert(it) }
-            backup.routeModes.forEach { db.routes().upsertMode(it) }
+            backup.routeModes.forEach {
+                db.routes().upsertMode(it)
+                db.routes().deleteCasesForMode(it.id)
+            }
             if (backup.routeCases.isNotEmpty()) db.routes().upsertCases(backup.routeCases)
+            backup.prompts.forEach { db.prompts().upsert(it) }
         }
         BackupSummary(
             providers = backup.providers.size,

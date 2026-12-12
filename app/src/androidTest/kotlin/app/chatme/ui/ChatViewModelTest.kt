@@ -480,9 +480,11 @@ class ChatViewModelTest {
 
     @Test fun firstSendReusesPersistedDraftConversation() = runBlocking {
         open("a")
-        withContext(Dispatchers.Main) { vm.newChat(); vm.editDraft("首次发送") }
+        withContext(Dispatchers.Main) { vm.newChat(); vm.editDraft("首") }
         val id = vm.state.value.sessionKey
-        withTimeout(5000) { while (db.chat().conversation(id)?.draftText != "首次发送") delay(10) }
+        withTimeout(5000) { while (db.chat().conversation(id)?.draftText != "首") delay(10) }
+        withContext(Dispatchers.Main) { vm.editDraft("首次发送。第二句不会进入标题。") }
+        withTimeout(5000) { while (db.chat().conversation(id)?.draftText != "首次发送。第二句不会进入标题。") delay(10) }
         db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_reinsert BEFORE INSERT ON conversations WHEN NEW.id='$id' BEGIN SELECT RAISE(ABORT, 'must reuse draft'); END")
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
         withContext(Dispatchers.Main) { vm.send() }
@@ -490,6 +492,8 @@ class ChatViewModelTest {
         assertEquals(1, server.requestCount)
         assertEquals(2, db.chat().messages(id).size)
         assertEquals("", db.chat().conversation(id)!!.draftText)
+        assertEquals("首次发送。", db.chat().conversation(id)!!.title)
+        assertEquals("模型一", db.chat().messages(id).last().actualModelId)
         assertTrue(vm.state.value.notice.isEmpty())
     }
 

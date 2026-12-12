@@ -93,14 +93,19 @@ class ExportBackupTest {
             ),
             conversations = listOf(
                 ConversationEntity("c1", "测试", "p1", "m1", 10, 20, "default", "", "a1", "prompt", "rm1", "rc1"),
+                ConversationEntity("c2", "", "p1", "m1", 11, 21, "default", "", null, "", null, null),
             ),
             messages = listOf(
                 MessageEntity("u1", "c1", null, "user", "hi", 10, true, "complete"),
-                MessageEntity("a1", "c1", "u1", "assistant", "hello", 20, true, "streaming", "think", 10, 5),
+                MessageEntity("a1", "c1", "u1", "assistant", "hello", 20, true, "streaming", "think", 10, 5, "Llama 3"),
             ),
             settings = listOf(AppSettingEntity(KEY_TEMPERATURE, "0.5")),
             routeModes = listOf(RouteModeEntity("rm1", "默认模式", 1, 2)),
             routeCases = listOf(RouteCaseEntity("rc1", "rm1", 0, "日常", "p1", "m1", "default")),
+            prompts = listOf(
+                PromptEntity(SYSTEM_PROMPT_ID, "系统提示词", DEFAULT_SYSTEM_TEXT, enabled = true),
+                PromptEntity(2L, "简洁", "回答简短", enabled = false),
+            ),
         )
         val json = serializeKeylessBackup(backup)
         assertTrue(json.contains("\"includesKeys\":false"))
@@ -112,9 +117,11 @@ class ExportBackupTest {
         assertEquals("interrupted", restored.messages[1].status)
         assertEquals(10, restored.messages[1].promptTokens)
         assertEquals(5, restored.messages[1].completionTokens)
+        assertEquals("Llama 3", restored.messages[1].actualModelId)
         assertEquals(backup.settings, restored.settings)
         assertEquals(backup.routeModes, restored.routeModes)
         assertEquals(backup.routeCases, restored.routeCases)
+        assertEquals(backup.prompts, restored.prompts)
 
         // Reject public cleartext HTTP in backup
         val unsafeJson = json.replace("https://api.anthropic.com/v1", "http://api.anthropic.com/v1")
@@ -131,5 +138,9 @@ class ExportBackupTest {
         )
         val filtered = parseKeylessBackup(withUnknownSetting)
         assertEquals(listOf(AppSettingEntity(KEY_TEMPERATURE, "0.5")), filtered.settings)
+
+        // Reject invalid numeric chat parameters on restore
+        val badTemp = json.replace("\"value\":\"0.5\"", "\"value\":\"not-a-number\"")
+        assertThrows(IllegalArgumentException::class.java) { parseKeylessBackup(badTemp) }
     }
 }
