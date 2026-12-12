@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="safe_start" android:shortcutShortLabel="@string/safe_start">
+        <intent android:action="app.chatme.action.SAFE_MODE"
+            android:targetPackage="app.chatme" android:targetClass="app.chatme.MainActivity" />
+    </shortcut>
+</shortcuts>

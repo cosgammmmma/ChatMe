@@ -16,6 +16,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val app = application as ChatMeApp
         setContent {
+            LaunchedEffect(Unit) {
+                val safe = intent.action == "app.chatme.action.SAFE_MODE"
+                if (safe) intent.action = android.content.Intent.ACTION_MAIN
+                app.plugins.start(safe)
+            }
             val dark = app.appearance.mode.isDark(isSystemInDarkTheme())
             LaunchedEffect(dark) {
                 val clear = android.graphics.Color.TRANSPARENT

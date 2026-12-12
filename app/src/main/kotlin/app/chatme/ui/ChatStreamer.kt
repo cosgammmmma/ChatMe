@@ -617,6 +617,10 @@ internal class ChatStreamer(
                     failure = "草稿保存失败：${e.message}"
                 }
             }
+            // Persistence is complete. Release the guard before publishing an actionable UI.
+            // A collector can immediately regenerate, switch branches, delete, or send again.
+            sendSession = null
+            sendJob = null
             updateSession(snapshot.sessionKey) {
                 it.copy(
                     sending = false,

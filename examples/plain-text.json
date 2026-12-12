@@ -1,0 +1,15 @@
+{
+  "id": "org.chatme.examples.plaintext",
+  "name": "纯文本导出",
+  "version": "1.0.0",
+  "author": "ChatMe",
+  "description": "按当前分支的对话顺序保存 TXT，保留消息序号和角色。",
+  "apiVersion": 1,
+  "point": "export.formats",
+  "scope": "visibleBranch",
+  "extension": "txt",
+  "header": "{{title}}\n共 {{count}} 条消息\n\n",
+  "template": "[{{index}}] {{role}}\n{{text}}",
+  "separator": "\n\n",
+  "footer": "\n"
+}

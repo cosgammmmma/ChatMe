@@ -87,7 +87,7 @@ class Phase4IntegrationTest {
 
     @After
     fun cleanup() = runBlocking {
-        withContext(Dispatchers.Main) { store.clear() }
+        store.clearAndJoin()
         server.shutdown()
         db.close()
         pickedDir.listFiles().orEmpty().forEach { check(it.delete()) }
@@ -177,12 +177,16 @@ class Phase4IntegrationTest {
         }
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(burstBody))
         val observedTextSnapshots = mutableListOf<String>()
+        // A separate first() subscriber may resume before the UI collector receives its last frame.
+        val finalFrame = kotlinx.coroutines.CompletableDeferred<Unit>()
         val collector = launch {
             vm.state.collect { s ->
                 val streamingText = s.messages.lastOrNull()?.text.orEmpty()
                 if (streamingText.isNotEmpty() && observedTextSnapshots.lastOrNull() != streamingText) {
                     observedTextSnapshots.add(streamingText)
                 }
+                if (!s.sending && s.messages.lastOrNull()?.status == "complete" &&
+                    s.messages.lastOrNull()?.role == "assistant") finalFrame.complete(Unit)
             }
         }
         try {
@@ -192,6 +196,7 @@ class Phase4IntegrationTest {
             }
             val expected = (1..60).joinToString("") { "T$it " }
             waitFor { !it.sending && it.messages.any { m -> m.text == expected && m.status == "complete" } }
+            withTimeout(5000) { finalFrame.await() }
             assertEquals(expected, observedTextSnapshots.last())
             assertTrue(
                 "expected throttled UI updates (< 30 snapshots for 60 rapid tokens), got ${observedTextSnapshots.size}",
@@ -243,7 +248,8 @@ class Phase4IntegrationTest {
         assertEquals("", db.chat().messages("c1").last().reasoning)
 
         // 3. Reopen in a fresh ViewModel restores separate reasoning
-        withContext(Dispatchers.Main) { store.clear(); store = ViewModelStore() }
+        store.clearAndJoin()
+        store = ViewModelStore()
         createVm()
         withContext(Dispatchers.Main) { vm.open("c1") }
         val restored = waitFor { it.conversationId == "c1" && !it.loading }
@@ -408,7 +414,7 @@ class Phase4IntegrationTest {
 
             // Key returns null -> local HTTP works without API key
             val localVm = withContext(Dispatchers.Main) {
-                ChatViewModel(db, Api(), { null }, { "" }, pickedDir, { "" })
+                ChatViewModel(db, Api(), { null }, { "" }, pickedDir, { "" }).also { store.put("local", it) }
             }
             withTimeout(5000) { localVm.state.first { !it.recovering } }
             localVm.open("c-p4")

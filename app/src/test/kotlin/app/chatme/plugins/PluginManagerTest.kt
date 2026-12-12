@@ -1,0 +1,91 @@
+package app.chatme.plugins
+
+import app.chatme.ExtensionHost
+import app.chatme.core.ConversationSnapshot
+import app.chatme.core.MessageSnapshot
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class PluginManagerTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val host = ExtensionHost()
+    private val quote = """{"id":"org.sample.quote","name":"引用","author":"Sam","description":"选中消息","version":"1.0.0","apiVersion":1,"point":"message.actions","scope":"selectedMessage","template":"q:{{text}}"}"""
+    private val export = """{"id":"org.sample.txt","name":"正文","author":"Sam","description":"全部可见","version":"1.0.0","apiVersion":1,"point":"export.formats","scope":"visibleBranch","template":"{{text}}","extension":"txt"}"""
+    private val message = MessageSnapshot("user", "hello")
+    private val branch = ConversationSnapshot("topic", listOf(message))
+    private val id = "org.sample.quote"
+
+    @Test fun twoExtensionsUpdateRollbackRestartAndRemove() = runBlocking {
+        val dir = folder.newFolder()
+        val manager = PluginManager(dir, host)
+        manager.start()
+        manager.install(quote)
+        manager.install(export)
+        assertEquals("q:hello", host.active.value.commands.message(id, message))
+        assertEquals("hello", host.active.value.commands.export("org.sample.txt", branch))
+        val newer = quote.replace("1.0.0", "1.1.0").replace("q:", "updated:")
+        val before = host.active.value
+        for (invalid in listOf(quote, newer.replace("{{text}}", "{{key}}"), export)) {
+            assertTrue(runCatching { manager.install(invalid, id) }.isFailure)
+            assertSame(before, host.active.value)
+        }
+        // Simulate write failure before rename without changing the previously committed catalog.
+        val blocked = File(dir, "pending")
+        assertTrue(blocked.mkdir())
+        assertTrue(runCatching { manager.install(newer, id) }.isFailure)
+        assertSame(before, host.active.value)
+        val reloaded = PluginManager(dir, host)
+        reloaded.start()
+        assertEquals("q:hello", host.active.value.commands.message(id, message))
+        reloaded.setEnabled(id, false)
+        reloaded.install(newer, id)
+        assertFalse(host.active.value.entries.any { it.id == id })
+        reloaded.setEnabled(id, true)
+        assertEquals("updated:hello", host.active.value.commands.message(id, message))
+        reloaded.disableExternal()
+        assertEquals(2, host.active.value.entries.size)
+        reloaded.uninstall(id)
+        assertTrue(runCatching { reloaded.uninstall("chatme.text") }.isFailure)
+        reloaded.disableAll()
+        val final = PluginManager(dir, host)
+        final.start()
+        assertEquals(3, final.state.value.plugins.size)
+        assertTrue(host.active.value.entries.isEmpty())
+    }
+
+    @Test fun interruptedLoadingAndCorruptionFailClosed() = runBlocking {
+        val dir = folder.newFolder()
+        val manager = PluginManager(dir, host)
+        manager.start()
+        manager.install(export)
+        manager.install(quote)
+        File(dir, "loading").createNewFile()
+        val afterCrash = PluginManager(dir, host)
+        afterCrash.start()
+        assertTrue(afterCrash.state.value.safeMode)
+        assertEquals(2, host.active.value.entries.size)
+        afterCrash.setSafeMode(false)
+        assertEquals(4, host.active.value.entries.size)
+        afterCrash.start(forceSafe = true)
+        assertTrue(afterCrash.state.value.safeMode)
+        val file = File(dir, "catalog.v1")
+        val bytes = file.readBytes()
+        bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
+        file.writeBytes(bytes)
+        val damaged = PluginManager(dir, host)
+        damaged.start()
+        assertTrue(damaged.state.value.warning.isNotEmpty())
+        assertEquals(3, damaged.state.value.plugins.size)
+        damaged.setSafeMode(false)
+        assertEquals("hello", host.active.value.commands.export("org.sample.txt", branch))
+        file.writeText("broken")
+        val broken = PluginManager(dir, host)
+        broken.start()
+        assertTrue(broken.state.value.ready && broken.state.value.safeMode)
+        assertEquals(2, host.active.value.entries.size)
+    }
+}

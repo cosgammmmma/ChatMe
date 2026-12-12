@@ -1,0 +1,11 @@
+{
+  "id": "org.chatme.examples.quote",
+  "name": "引用追问",
+  "version": "1.0.0",
+  "author": "ChatMe",
+  "description": "引用选中消息并附上一句追问。确认后追加到原草稿，可继续编辑。",
+  "apiVersion": 1,
+  "point": "message.actions",
+  "scope": "selectedMessage",
+  "template": "引用（{{role}}）\n{{text}}\n\n能用一个具体例子说明这段话吗？"
+}

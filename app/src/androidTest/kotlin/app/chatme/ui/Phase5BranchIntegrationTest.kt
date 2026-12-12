@@ -15,7 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -72,15 +72,23 @@ class Phase5BranchIntegrationTest {
 
     @After
     fun cleanup(): Unit = runBlocking {
-        withContext(Dispatchers.Main) { store.clear() }
+        store.clearAndJoin()
         server.shutdown()
         db.close()
         pickedDir.listFiles().orEmpty().forEach { check(it.delete()) }
         check(pickedDir.delete())
     }
 
-    private suspend fun waitFor(predicate: (ChatState) -> Boolean): ChatState =
-        withTimeout(5000) { vm.state.first(predicate) }
+    private suspend fun waitFor(predicate: (ChatState) -> Boolean): ChatState {
+        val caller = Throwable().stackTrace.firstOrNull { it.fileName == "Phase5BranchIntegrationTest.kt" && it.lineNumber > 95 }
+        return withTimeoutOrNull(5000) { vm.state.first(predicate) }
+            ?: vm.state.value.let {
+                throw AssertionError(
+                    "分支状态等待超时 $caller: loading=${it.loading}, sending=${it.sending}, " +
+                        "turns=${it.messages.map { m -> m.text.take(20) to m.status }}, notice=${it.notice}",
+                )
+            }
+    }
 
     private fun sse(content: String) = MockResponse()
         .setHeader("Content-Type", "text/event-stream")
@@ -180,7 +188,8 @@ class Phase5BranchIntegrationTest {
         db.chat().activateMessages("c1", listOf(q2OldId))
 
         // Reopen in fresh ViewModel -> must still restore edited branch [Q1, R1, Q2新, R2新]
-        withContext(Dispatchers.Main) { store.clear(); store = ViewModelStore() }
+        store.clearAndJoin()
+        store = ViewModelStore()
         createVm()
         withContext(Dispatchers.Main) { vm.open("c1") }
         val reopened = waitFor { it.conversationId == "c1" && !it.loading }

@@ -1,0 +1,15 @@
+{
+  "id": "org.chatme.examples.dialogue",
+  "name": "自定义对话模板",
+  "version": "1.0.0",
+  "author": "ChatMe",
+  "description": "按阅读笔记格式排版当前分支，每条原文后预留批注位置。可修改模板制作自己的版本。",
+  "apiVersion": 1,
+  "point": "export.formats",
+  "scope": "visibleBranch",
+  "extension": "txt",
+  "header": "《{{title}}》阅读笔记\n\n",
+  "template": "第 {{index}} / {{count}} 条 · {{role}}\n{{text}}\n\n我的批注：____",
+  "separator": "\n\n────────\n\n",
+  "footer": "\n\n回顾问题：____\n"
+}

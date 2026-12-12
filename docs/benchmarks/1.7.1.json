@@ -1,0 +1,64 @@
+{
+  "version": "1.7.1",
+  "measuredAt": "2026-12-13T02:16:55.6937102+08:00",
+  "conditions": {
+    "device": "Android/sdk_phone64_x86_64/emu64x:15/AE3A.240806.019/12368160:userdebug/test-keys",
+    "scenario": "empty",
+    "runs": 7,
+    "settleSeconds": 3
+  },
+  "medianStartupMs": 3550.0,
+  "medianPssKiB": 116734.0,
+  "medianJankPercent": 100.0,
+  "samples": [
+    {
+      "startupMs": 3361,
+      "pssKiB": 116734,
+      "frames": 3,
+      "jankyFrames": 3,
+      "jankPercent": 100.0
+    },
+    {
+      "startupMs": 3298,
+      "pssKiB": 116736,
+      "frames": 3,
+      "jankyFrames": 3,
+      "jankPercent": 100.0
+    },
+    {
+      "startupMs": 3668,
+      "pssKiB": 116997,
+      "frames": 3,
+      "jankyFrames": 2,
+      "jankPercent": 66.667
+    },
+    {
+      "startupMs": 3859,
+      "pssKiB": 116640,
+      "frames": 3,
+      "jankyFrames": 3,
+      "jankPercent": 100.0
+    },
+    {
+      "startupMs": 3550,
+      "pssKiB": 116547,
+      "frames": 3,
+      "jankyFrames": 3,
+      "jankPercent": 100.0
+    },
+    {
+      "startupMs": 4294,
+      "pssKiB": 116713,
+      "frames": 3,
+      "jankyFrames": 3,
+      "jankPercent": 100.0
+    },
+    {
+      "startupMs": 3488,
+      "pssKiB": 116764,
+      "frames": 3,
+      "jankyFrames": 2,
+      "jankPercent": 66.667
+    }
+  ]
+}

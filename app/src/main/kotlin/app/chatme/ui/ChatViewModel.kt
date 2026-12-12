@@ -364,13 +364,12 @@ class ChatViewModel internal constructor(
                             systemPrompt = conversation.systemPrompt,
                             routeModeId = conversation.routeModeId,
                             routeCaseId = conversation.routeCaseId,
-                            loading = false, notice = issue,
+                            loading = false, notice = attachmentError.ifEmpty { issue },
                             draft = restored.text, pending = restored.files,
                             attachments = branchAttachments(path, attachments),
                             currentLeafId = leafId, branches = branches,
                         )
                     }
-                    if (attachmentError.isNotEmpty()) notice(id, attachmentError)
                 }
             } catch (e: CancellationException) {
                 throw e

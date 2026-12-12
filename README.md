@@ -2,9 +2,27 @@
 
 给自己和朋友用的安卓聊天应用。手机直接连你自己的 DeepSeek、Anthropic、Gemini、OpenAI 兼容接口或本机/局域网本地推理服务（如 Ollama / LM Studio）。没有账号，也没有额外服务器。
 
-当前版本：GitHub [v1.7.1](https://github.com/cosgammmmma/ChatMe/releases/tag/v1.7.1)（1.7.1 / versionCode 9）。安装包使用与 v1.0–v1.7 相同的调试签名，不上架应用商店；原 v1.0–v1.7 保留。
+当前源码版本 **2.0.0**（versionCode 12），Android 8.0 及以上。保留应用 ID、Room v10 和无密钥备份 v1。旧版发布记录见 [GitHub v1.7.1](https://github.com/cosgammmmma/ChatMe/releases/tag/v1.7.1)。
 
-## v1.7.1 功能
+## 使用插件
+
+1. 下载 [会议记录模板](examples/meeting-notes.json) 和 [引用追问](examples/quote-followup.json) 的 JSON 原文到手机。另有 [纯文本导出](examples/plain-text.json) 和 [自定义对话模板](examples/conversation-template.json)。
+2. 打开「设置 → 插件 → 导入插件」，选择一个文件并核对 ID、作者、版本、模板和数据范围。确认后在同一个 APK 内即可使用。外部插件上限为 32 个。
+3. 在现有消息旁点「…」选择操作，先预览再追加到草稿。点击对话顶部的「导出」选择格式并保存。内置 TXT 和引用追问可独立禁用。遇到重复名称请核对菜单里的 ID。
+4. 点插件名称进入详情。选择更高版本的同 ID 文件更新，或禁用、卸载。临时排查时可开安全模式。支持快捷方式的桌面可长按 ChatMe 图标选择「安全模式启动」，外部插件暂停，已有开关保留。
+
+插件为声明式 JSON。宿主只解释预定义模板，不执行代码或调用模型。插件不能自行请求网络、读取密钥或访问数据库。作者和 ID 为自述信息，请核实来源。消息文本中如有敏感内容，请在保存文件或发送草稿前检查。
+
+- [Plugin API v1 开发指南](docs/plugin-api-v1.md) · [示例文件](examples/)
+- [逐版复核](docs/version-checks.md) · [设备与性能验收](docs/device-checks.md)
+
+## 版本演进
+
+- **v1.8.0** 统一导出快照和格式选择，修正 Markdown/JSON 文件内容对应关系，加强备份和附件校验。
+- **v1.9.0** 加入扩展与命令注册、只读消息和分支快照，内置 TXT 导出与引用追问。
+- **v2.0.0** 开放本地插件导入、更新、启停、异常恢复和安全模式。插件开关和文件独立于聊天库及备份。
+
+## 保留的聊天功能
 
 - **全新定制应用图标（v1.7.1 新增）**：
   - 更换为全新设计的 ChatMe 自适应桌面图标（含 mdpi–xxxhdpi 5 套无损 WebP 前景资源，适配圆形/圆角矩形桌面裁切）。
@@ -29,30 +47,25 @@
 
 发给模型的内容会送到你填写的接口。
 
-## 安装
+## 安装与升级
 
-需要 Android 8.0 及以上。从 [v1.7.1 发布页](https://github.com/cosgammmmma/ChatMe/releases/tag/v1.7.1) 下载安装包，传到手机并允许安装未知来源应用后安装：
-
-- `ChatMe-v1.7.1-arm64-r8.apk`（**推荐日常手机使用**，约 24.7 MiB，仅含 `arm64-v8a` 并启用 R8 代码与资源压缩）。
-- `ChatMe-v1.7.1.apk`（全 ABI 调试版，约 78.7 MiB，可作兼容兜底）。
-
-两个包均使用与 v1.0–v1.7 相同的调试签名，可直接覆盖升级，无需卸载；数据库升级至 Room v10 后请勿直接降级到旧版 APK。
+全 ABI 调试包用于兼容测试，R8 精简发布包仅支持 arm64-v8a。覆盖安装要求新旧 APK 签名一致，升级前建议另存无密钥备份并保留附件原件。遇到签名冲突请保留旧应用和数据，不要卸载。仓库不包含签名文件。
 
 ## 自己编译
 
-需要 JDK 21。
+需要 JDK 21、Android SDK 35 和 Build Tools 34.0.0。先配置 JAVA_HOME、ANDROID_HOME。
 
 ```
-gradlew.bat :app:assembleDebug
-gradlew.bat :app:assembleRelease
+.\gradlew.bat :core:test :app:testDebugUnitTest
+.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
+.\gradlew.bat :app:assembleRelease
 ```
 
 调试包在 `app/build/outputs/apk/debug/app-debug.apk`，精简发布包在 `app/build/outputs/apk/release/app-release-unsigned.apk`。
-
-v1.7.1 本地副本：`dist/ChatMe-v1.7.1.apk` 与 `dist/ChatMe-v1.7.1-arm64-r8.apk`。数据库为 Room v10，保留 `v2 → v10` 无损迁移链；**不要用旧 APK 降级打开 v10 数据库**。
 
 ## 已知限制
 
 - 无密钥备份恢复采用按 ID 合并（upsert）策略，不含本地附件原文件；跨设备恢复后需重新填写公网服务 API 密钥。
 - 为防止密钥泄漏与降级，网络请求禁用 HTTP 3xx 自动重定向；强杀瞬间尚未写盘的草稿或检查点之后的回复仍可能丢失。
-- R8 精简 `arm64-v8a` 包已完成构建、静态检查与签名校验，但尚未在实体 `arm64-v8a` 手机上实装验收，若遇混淆兼容问题请回退使用全量版 `ChatMe-v1.7.1.apk`。
+- 备份不包含未发送草稿和插件，恢复会保留本机草稿。插件需在另一台设备上重新导入。备份上限为 UTF-8 20 MiB。
+- 无法从 x86_64 模拟器推断 ARM64 真机上的运行性能及原生库兼容性。正式分发前请完成真机验收。

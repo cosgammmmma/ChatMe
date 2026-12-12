@@ -1,0 +1,15 @@
+{
+  "id": "org.chatme.examples.meeting",
+  "name": "会议记录模板",
+  "version": "1.0.0",
+  "author": "ChatMe",
+  "description": "把当前分支保存为 Markdown 发言记录，留出参会人、决定、负责人和截止日期等手填项。",
+  "apiVersion": 1,
+  "point": "export.formats",
+  "scope": "visibleBranch",
+  "extension": "md",
+  "header": "# {{title}}\n\n- 日期：____\n- 参会人：____\n\n## 发言记录（{{count}} 条）\n\n",
+  "template": "### {{index}} · {{role}}\n\n{{text}}",
+  "separator": "\n\n",
+  "footer": "\n\n## 会议决定\n\n- ____\n\n## 待办事项\n\n- [ ] 任务：____　负责人：____　截止日期：____\n"
+}

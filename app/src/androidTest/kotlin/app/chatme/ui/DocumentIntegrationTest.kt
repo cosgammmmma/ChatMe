@@ -294,7 +294,7 @@ class DocumentIntegrationTest {
             withContext(Dispatchers.Main) { vm.deleteChat("c") }
             withTimeout(5000) { while (docxFile.exists() || scanned.exists() || File(sentPngPath).exists()) delay(10) }
         } finally {
-            withContext(Dispatchers.Main) { store.clear() }
+            store.clearAndJoin()
             server.shutdown()
             db.close()
         }

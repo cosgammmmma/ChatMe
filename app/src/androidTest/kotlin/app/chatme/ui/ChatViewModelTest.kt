@@ -73,7 +73,7 @@ class ChatViewModelTest {
 
     @After
     fun cleanup() = runBlocking {
-        withContext(Dispatchers.Main) { store.clear() }
+        store.clearAndJoin()
         server.shutdown()
         db.close()
         pickedDir.listFiles()!!.forEach { check(it.delete()) }
@@ -111,7 +111,8 @@ class ChatViewModelTest {
         assertEquals("low", vm.state.value.effort)
         withContext(Dispatchers.Main) { vm.pickModel("p", "m1") }
         waitFor { it.model?.id == "m1" }
-        withContext(Dispatchers.Main) { store.clear(); store = ViewModelStore() }
+        store.clearAndJoin()
+        store = ViewModelStore()
         createVm()
         open("a")
         assertEquals("m2", vm.state.value.model!!.id)
@@ -389,7 +390,8 @@ class ChatViewModelTest {
         attach("a", "example.kt")
         val path = vm.state.value.pending.single().path
         withTimeout(5000) { while (db.chat().conversation("a")!!.draftText != "检查代码") delay(10) }
-        withContext(Dispatchers.Main) { store.clear(); store = ViewModelStore() }
+        store.clearAndJoin()
+        store = ViewModelStore()
         createVm()
         waitFor { it.conversationId == "a" && !it.loading }
         assertEquals("检查代码", vm.state.value.draft)
@@ -497,7 +499,8 @@ class ChatViewModelTest {
         withContext(Dispatchers.Main) { vm.pickModel("p", "m2") }
         waitFor { it.model?.id == "m2" }
         withTimeout(5000) { while (db.chat().conversation(id)?.modelId != "m2") delay(10) }
-        withContext(Dispatchers.Main) { store.clear(); store = ViewModelStore() }
+        store.clearAndJoin()
+        store = ViewModelStore()
         createVm()
         waitFor { it.conversationId == id && !it.loading }
         assertEquals("新会话的未发草稿", vm.state.value.draft)
@@ -553,7 +556,8 @@ class ChatViewModelTest {
         attach("a", "missing.txt")
         val path = vm.state.value.pending.single().path
         assertTrue(File(path).delete())
-        withContext(Dispatchers.Main) { store.clear(); store = ViewModelStore() }
+        store.clearAndJoin()
+        store = ViewModelStore()
         createVm()
         waitFor { it.conversationId == "a" && !it.loading }
         assertTrue(vm.state.value.notice.contains("不可读"))
@@ -705,7 +709,8 @@ class ChatViewModelTest {
         assertEquals("max", vm.state.value.effort)
 
         // Reopen conversation in fresh ViewModel -> restores mode and "high" case
-        withContext(Dispatchers.Main) { store.clear(); store = ViewModelStore() }
+        store.clearAndJoin()
+        store = ViewModelStore()
         createVm()
         open("a")
         assertEquals(mode.id, vm.state.value.routeModeId)

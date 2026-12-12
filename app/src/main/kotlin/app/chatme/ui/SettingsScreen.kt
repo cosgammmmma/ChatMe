@@ -170,7 +170,7 @@ fun SettingsScreen(
     val routeModes by app.db.routes().observeModes().collectAsState(emptyList())
     val allRouteCases by app.db.routes().observeAllCases().collectAsState(emptyList())
     val savedGlobalPrompt by app.db.settings().observe(KEY_GLOBAL_SYSTEM_PROMPT).collectAsState(null)
-    var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
+    var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
 
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
         Row(
@@ -187,11 +187,13 @@ fun SettingsScreen(
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("服务", maxLines = 1) })
             Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("路由", maxLines = 1) })
             Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("参数", maxLines = 1) })
+            Tab(selected = tab == 4, onClick = { tab = 4 }, text = { Text("插件", maxLines = 1) })
         }
         when (tab) {
             0 -> AppearanceTab(app.appearance, onCustomStyle = onCustomStyle, onOpenPrompts = onOpenPrompts)
             1 -> ProvidersAndModelsTab(app, providers, allModels)
             2 -> RouteModesTab(app, providers, allModels, routeModes, allRouteCases)
+            4 -> PluginScreen(app.plugins)
             else -> ParamsAndDataTab(app, savedGlobalPrompt.orEmpty(), restore)
         }
     }
