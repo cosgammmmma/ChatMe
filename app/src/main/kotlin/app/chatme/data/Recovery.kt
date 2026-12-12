@@ -8,9 +8,9 @@ import java.io.File
 internal suspend fun recoverStorage(db: AppDb, dir: File) {
     db.withTransaction {
         db.chat().interruptUnfinished()
-        db.chat().deleteOrphanDraftAttachments()
+        db.chat().deleteOrphanAttachments()
     }
-    val referenced = db.chat().allAttachments().map { File(it.localPath).canonicalPath }.toSet()
+    val referenced = db.chat().attachmentPaths().mapTo(hashSetOf()) { File(it).canonicalPath }
     if (dir.exists()) {
         val files = checkNotNull(dir.listFiles()) { "无法读取附件目录" }
         files.filter { it.isFile && it.canonicalPath !in referenced }.forEach { deletePickedFile(dir, it.path) }

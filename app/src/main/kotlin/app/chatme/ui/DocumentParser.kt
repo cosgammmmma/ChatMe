@@ -683,6 +683,7 @@ internal suspend fun inspectPdf(
                         coroutineContext.ensureActive()
                         val bitmap = renderPageBitmap(renderer, pageNumber, PDF_RENDER_MAX_EDGE)
                         val outFile = File(dir, UUID.randomUUID().toString())
+                        created.add(outFile.absolutePath)
                         try {
                             outFile.outputStream().use { output ->
                                 check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "渲染第 $pageNumber 页图片失败" }
@@ -691,7 +692,6 @@ internal suspend fun inspectPdf(
                             bitmap.recycle()
                         }
                         require(outFile.length() in 1..MAX_FILE_BYTES) { "第 $pageNumber 页渲染图片超过 5 MiB，请改用本地 OCR" }
-                        created.add(outFile.absolutePath)
                     }
                 }
             } catch (e: Exception) {

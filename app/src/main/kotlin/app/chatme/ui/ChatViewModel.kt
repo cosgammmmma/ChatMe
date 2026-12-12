@@ -10,6 +10,8 @@ import androidx.room.withTransaction
 import app.chatme.ChatMeApp
 import app.chatme.data.AppDb
 import app.chatme.data.AttachmentEntity
+import app.chatme.data.BackupSummary
+import app.chatme.data.importKeylessBackup
 import app.chatme.data.BranchExport
 import app.chatme.data.ConversationEntity
 import app.chatme.data.ConversationSearchHit
@@ -26,8 +28,6 @@ import app.chatme.data.branchForExport
 import app.chatme.data.computeBranchInfos
 import app.chatme.data.descendToLeaf
 import app.chatme.data.escapeLikeQuery
-import app.chatme.data.exportConversationJson
-import app.chatme.data.exportConversationMarkdown
 import app.chatme.data.gearsOf as dataGearsOf
 import app.chatme.data.nextLeafAfterDelete
 import app.chatme.data.normalizeConversationTitle
@@ -35,7 +35,6 @@ import app.chatme.data.normalizeSearchQuery
 import app.chatme.data.normalizeSystemPrompt
 import app.chatme.data.refreshProviders
 import app.chatme.data.resolveBranchPath
-import app.chatme.data.sanitizeExportFileName
 import app.chatme.data.subtreeIds
 import app.chatme.data.syncActiveBranch
 import app.chatme.net.Api
@@ -155,6 +154,7 @@ class ChatViewModel internal constructor(
 
     private fun rememberInput() {
         val state = _state.value
+        if (state.loading) return
         inputs[state.sessionKey] = SessionInput(state.draft, state.pending)
     }
 
@@ -254,8 +254,30 @@ class ChatViewModel internal constructor(
         }
     }
 
-    fun open(id: String, targetMessageId: String? = null) {
-        if (_state.value.conversationId == id) {
+    suspend fun restoreBackup(raw: String): BackupSummary = withContext(Dispatchers.Main.immediate) {
+        val state = _state.value
+        require(!state.loading && !state.sending && !state.importing && !state.recovering) {
+            "请等待当前操作完成再恢复"
+        }
+        _state.update { it.copy(recovering = true) }
+        try {
+            withContext(kotlinx.coroutines.NonCancellable) {
+                writes.withLock {
+                    val summary = importKeylessBackup(db, raw)
+                    deletedSessions.removeAll(db.chat().allConversations().mapTo(hashSetOf()) { it.id })
+                    _state.value.conversationId?.let { loadConversation(it, null, reload = true) }
+                    summary
+                }
+            }
+        } finally {
+            _state.update { it.copy(recovering = false) }
+        }
+    }
+
+    fun open(id: String, targetMessageId: String? = null) = loadConversation(id, targetMessageId, false)
+
+    private fun loadConversation(id: String, targetMessageId: String?, reload: Boolean) {
+        if (!reload && _state.value.conversationId == id) {
             if (targetMessageId != null && _state.value.messages.none { it.id == targetMessageId }) {
                 switchBranch(targetMessageId)
             }
@@ -653,22 +675,6 @@ class ChatViewModel internal constructor(
         val allMessages = db.chat().messages(conversationId)
         val allAttachments = db.chat().attachments(conversationId)
         branchForExport(allMessages, allAttachments, conversation.currentLeafId)
-    }
-
-    suspend fun buildConversationExport(markdown: Boolean): Pair<String, String> {
-        val snapshot = _state.value
-        val id = snapshot.conversationId ?: error("当前对话尚未发送消息")
-        val export = currentBranchExport(id)
-        val conv = db.chat().conversation(id)
-        val title = conv?.title?.ifBlank { null } ?: snapshot.conversationTitle.ifBlank { "ChatMe 对话" }
-        val prompt = conv?.systemPrompt ?: snapshot.systemPrompt
-        val ext = if (markdown) "md" else "json"
-        val content = if (markdown) {
-            exportConversationMarkdown(title, prompt, export)
-        } else {
-            exportConversationJson(id, title, prompt, export)
-        }
-        return sanitizeExportFileName(title, ext) to content
     }
 
     fun switchBranch(targetMessageId: String) {

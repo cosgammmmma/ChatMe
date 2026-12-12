@@ -71,8 +71,8 @@ interface ChatDao {
     @Query("SELECT * FROM conversations WHERE draftText != '' OR id IN (SELECT conversationId FROM attachments WHERE messageId IS NULL) ORDER BY updatedAt DESC LIMIT 1")
     suspend fun latestDraft(): ConversationEntity?
 
-    @Query("DELETE FROM attachments WHERE messageId IS NULL AND conversationId NOT IN (SELECT id FROM conversations)")
-    suspend fun deleteOrphanDraftAttachments()
+    @Query("DELETE FROM attachments WHERE conversationId NOT IN (SELECT id FROM conversations)")
+    suspend fun deleteOrphanAttachments()
 
     @Query("DELETE FROM attachments WHERE conversationId = :id AND messageId IS NULL")
     suspend fun clearDraftAttachments(id: String)
@@ -86,11 +86,14 @@ interface ChatDao {
     @Query("SELECT * FROM attachments")
     suspend fun allAttachments(): List<AttachmentEntity>
 
+    @Query("SELECT DISTINCT localPath FROM attachments")
+    suspend fun attachmentPaths(): List<String>
+
     @Query("DELETE FROM attachments WHERE conversationId = :id")
     suspend fun deleteAttachments(id: String)
 
-    @Query("DELETE FROM attachments WHERE localPath = :path AND messageId IS NULL")
-    suspend fun deleteDraftAttachment(path: String)
+    @Query("DELETE FROM attachments WHERE conversationId = :conversationId AND localPath = :path AND messageId IS NULL")
+    suspend fun deleteDraftAttachment(conversationId: String, path: String)
 
     @Query("SELECT * FROM conversations ORDER BY updatedAt DESC")
     fun observeConversations(): Flow<List<ConversationEntity>>
@@ -168,6 +171,12 @@ interface ChatDao {
 
     @Query("SELECT * FROM messages WHERE conversationId = :id ORDER BY createdAt")
     suspend fun messages(id: String): List<MessageEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM messages WHERE id IN (:ids) AND conversationId != :conversationId)")
+    suspend fun hasMessageConflict(conversationId: String, ids: List<String>): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM messages WHERE status = 'streaming')")
+    suspend fun hasStreamingMessages(): Boolean
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMessage(row: MessageEntity)

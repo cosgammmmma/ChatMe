@@ -477,7 +477,7 @@ internal class ChatStreamer(
                                     savedAttachments.add(pageAttachment)
                                 }
                             }
-                            db.chat().deleteDraftAttachment(file.path)
+                            db.chat().deleteDraftAttachment(id, file.path)
                         }
                     }
                     assistant = reply

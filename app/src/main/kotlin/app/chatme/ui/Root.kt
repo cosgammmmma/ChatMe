@@ -75,6 +75,7 @@ fun Root(app: ChatMeApp) {
                 SettingsPage.HOME -> SettingsScreen(
                     app = app,
                     initialTab = settingsInitialTab,
+                    restore = vm::restoreBackup,
                     onCustomStyle = { settings = SettingsPage.CUSTOM_STYLE },
                     onOpenPrompts = { prompts = true },
                     onClose = back,
@@ -175,7 +176,6 @@ fun Root(app: ChatMeApp) {
                     onSwitchBranch = vm::switchBranch,
                     onDeleteMessage = vm::deleteMessage,
                     onUpdateSystemPrompt = vm::updateSystemPrompt,
-                    onBuildExport = vm::buildConversationExport,
                     onCycleEffort = vm::cycleEffort,
                 )
             }

@@ -292,6 +292,41 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun restoreReloadsVisibleBranchWithoutOverwritingDraft() = runBlocking {
+        open("a")
+        withContext(Dispatchers.Main) { vm.editDraft("本机草稿") }
+        val backup = app.chatme.data.exportKeylessBackup(db)
+        val edited = backup.copy(
+            conversations = backup.conversations.map { if (it.id == "a") it.copy(currentLeafId = "m") else it },
+            messages = listOf(app.chatme.data.MessageEntity("m", "a", null, "user", "恢复消息", 10, true)),
+        )
+        vm.restoreBackup(app.chatme.data.serializeKeylessBackup(edited))
+        val restored = waitFor { !it.loading && it.currentLeafId == "m" }
+        assertEquals("本机草稿", restored.draft)
+        assertTrue(restored.exportSnapshot().format(BuiltInFormat.MARKDOWN).content.contains("恢复消息"))
+    }
+
+    @Test
+    fun droppedStreamCanRetryWithoutDuplicatingQuestion() = runBlocking {
+        open("a")
+        val chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"第一段\"}}]}\n\n"
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+            .setBody(chunk + ":".padEnd(4096) + "\n\ndata: [DONE]\n\n")
+            .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+        withContext(Dispatchers.Main) { vm.editDraft("断线测试"); vm.send() }
+        waitFor { !it.sending && it.messages.lastOrNull()?.status == "failed" }
+        assertEquals("断线测试", vm.state.value.draft)
+        assertEquals("failed", db.chat().messages("a").last().status)
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+            .setBody(chunk + "data: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.send() }
+        waitFor { !it.sending && it.messages.lastOrNull()?.status == "complete" }
+        val turns = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8()).getJSONArray("messages")
+        assertEquals(1, (0 until turns.length()).count { turns.getJSONObject(it).optString("content") == "断线测试" })
+    }
+
+    @Test
     fun retryAfter401SendsQuestionOnlyOnceAndPersistsStatus() = runBlocking {
         open("a")
         server.enqueue(MockResponse().setResponseCode(401))

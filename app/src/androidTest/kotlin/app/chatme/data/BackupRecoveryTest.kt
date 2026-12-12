@@ -1,0 +1,117 @@
+package app.chatme.data
+
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import app.chatme.ui.cleanupUnusedFiles
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+
+@RunWith(AndroidJUnit4::class)
+class BackupRecoveryTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private fun newDb() = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).build()
+    private val conversation = ConversationEntity(
+        "c", "附件讨论", "p", "m", 1, 3, draftText = "本机未发草稿", currentLeafId = "reply",
+        routeModeId = "mode", routeCaseId = "case",
+    )
+    private val question = MessageEntity("question", "c", null, "user", "分析附件", 1, true)
+    private val reply = MessageEntity("reply", "c", "question", "assistant", "结论", 2, true)
+    private val provider = ProviderEntity("p", "测试", "https://example.org/v1", "openai", 1, 1)
+
+    @Test fun restoreRetainsLocalDraftAndFilesButNeverCreatesCrossDeviceReferences() = runBlocking {
+        val src = newDb()
+        val dst = newDb()
+        val file = File.createTempFile("chatme", ".txt", context.cacheDir).apply { writeText("原件") }
+        try {
+            src.providers().upsert(provider)
+            src.models().upsert(listOf(ModelEntity("m", "p", "test", "测试", "NO", "manual", null, null, "", false, 1)))
+            src.routes().upsertMode(RouteModeEntity("mode", "工作", 1, 1))
+            src.routes().upsertCases(listOf(RouteCaseEntity("case", "mode", 0, "阅读", "p", "m", "default")))
+            src.prompts().upsert(PromptEntity(2L, "审阅", "列出要点"))
+            src.chat().upsertConversation(conversation)
+            src.chat().upsertMessage(question)
+            src.chat().upsertMessage(reply)
+            src.chat().upsertMessage(reply.copy(id = "other", text = "历史回答", createdAt = 3, active = false))
+            val attachment = AttachmentEntity("saved", question.id, "c", file.name, "text/plain", file.path, 1)
+            src.chat().upsertAttachment(attachment)
+            src.chat().upsertAttachment(attachment.copy(id = "draft", messageId = null))
+            val raw = serializeKeylessBackup(exportKeylessBackup(src))
+            assertFalse(raw.contains(file.path))
+            assertFalse(raw.contains("原件"))
+            assertFalse(raw.contains(conversation.draftText))
+            importKeylessBackup(dst, raw)
+            assertTrue(dst.chat().allAttachments().isEmpty())
+            assertEquals("", dst.chat().conversation("c")!!.draftText)
+            assertEquals(src.chat().messages("c"), dst.chat().messages("c"))
+            assertEquals(src.prompts().all(), dst.prompts().all())
+            assertEquals(src.routes().allCases(), dst.routes().allCases())
+
+            src.chat().upsertMessage(reply.copy(id = "later", text = "后续回答", createdAt = 4))
+            src.chat().updateCurrentLeaf("c", "later", 4)
+            importKeylessBackup(src, raw)
+            assertEquals(conversation, src.chat().conversation("c"))
+            assertEquals(4, src.chat().messages("c").size)
+            assertEquals(listOf(question, reply), src.chat().messages("c").filter { it.active })
+            assertEquals(2, src.chat().attachments("c").size)
+            assertEquals("原件", file.readText())
+        } finally {
+            file.delete()
+            src.close()
+            dst.close()
+        }
+    }
+
+    @Test fun messageOwnerConflictRollsBackEntireTransaction() = runBlocking {
+        val db = newDb()
+        try {
+            val local = conversation.copy(id = "local", currentLeafId = question.id)
+            db.chat().upsertConversation(local)
+            db.chat().upsertMessage(question.copy(conversationId = local.id))
+            val backup = KeylessBackup(
+                3, listOf(provider), emptyList(), listOf(conversation), listOf(question, reply),
+                emptyList(), emptyList(), emptyList(),
+            )
+            val result = runCatching { importKeylessBackup(db, serializeKeylessBackup(backup)) }
+            assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+            assertNull(db.providers().get("p"))
+            assertEquals(listOf(local), db.chat().allConversations())
+            assertEquals(local.id, db.chat().allMessages().single().conversationId)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test fun draftFileLivesUntilLastOwnerReleasesIt() = runBlocking {
+        val db = newDb()
+        val dir = File(context.cacheDir, UUID.randomUUID().toString()).apply { check(mkdir()) }
+        val file = File(dir, "shared.txt").apply { writeText("共享") }
+        val orphan = File(dir, "orphan.txt").apply { writeText("已删对话") }
+        try {
+            val draft = AttachmentEntity("d1", null, "c", "shared.txt", "text/plain", file.path, 1)
+            db.chat().upsertConversation(conversation)
+            db.chat().upsertConversation(conversation.copy(id = "other"))
+            db.chat().upsertAttachment(draft)
+            db.chat().upsertAttachment(draft.copy(id = "d2", conversationId = "other"))
+            db.chat().upsertAttachment(draft.copy(id = "d3", conversationId = "gone", messageId = "old", localPath = orphan.path))
+            recoverStorage(db, dir)
+            assertFalse(orphan.exists())
+            db.chat().deleteDraftAttachment("c", file.path)
+            cleanupUnusedFiles(db, dir, listOf(File(dir, "./shared.txt").path))
+            assertTrue(file.exists())
+            assertEquals("other", db.chat().allAttachments().single().conversationId)
+            db.chat().deleteDraftAttachment("other", file.path)
+            cleanupUnusedFiles(db, dir, listOf(file.path))
+            assertFalse(file.exists())
+        } finally {
+            db.close()
+            file.delete()
+            orphan.delete()
+            dir.delete()
+        }
+    }
+}

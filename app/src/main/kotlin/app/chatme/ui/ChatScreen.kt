@@ -72,7 +72,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.chatme.data.MessageEntity
-import app.chatme.data.sanitizeExportFileName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -115,7 +114,6 @@ fun ChatScreen(
     onSwitchBranch: (String) -> Unit = {},
     onDeleteMessage: (String) -> Unit = {},
     onUpdateSystemPrompt: (String) -> Unit = {},
-    onBuildExport: (suspend (Boolean) -> Pair<String, String>)? = null,
     onCycleEffort: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -157,33 +155,29 @@ fun ChatScreen(
         }
         onAttach(fileSession, context.applicationContext, uris, false)
     }
-    val saveMarkdown = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
-        if (uri == null || onBuildExport == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val msg = try {
-                val (_, content) = onBuildExport(false)
-                writeUtf8ToUri(context, uri, content)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                "导出失败：${e.message}"
+    var formatting by remember { mutableStateOf(false) }
+    var pendingExport by remember { mutableStateOf<ExportDocument?>(null) }
+    val saveDocument = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val document = pendingExport
+        pendingExport = null
+        if (result.resultCode != android.app.Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        if (document == null) {
+            Toast.makeText(context, "导出已中断，请重新选择格式", Toast.LENGTH_SHORT).show()
+        } else {
+            scope.launch {
+                val message = writeUtf8ToUri(context, uri, document.content)
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             }
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
-    val saveJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri == null || onBuildExport == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val msg = try {
-                val (_, content) = onBuildExport(true)
-                writeUtf8ToUri(context, uri, content)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                "导出失败：${e.message}"
-            }
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-        }
+    fun save(document: ExportDocument) {
+        pendingExport = document
+        saveDocument.launch(android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(android.content.Intent.CATEGORY_OPENABLE)
+            type = document.mime
+            putExtra(android.content.Intent.EXTRA_TITLE, document.fileName)
+        })
     }
 
     val attachmentsByMessage = remember(state.attachments) { state.attachments.groupBy { it.messageId } }
@@ -278,10 +272,10 @@ fun ChatScreen(
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
-            if (onBuildExport != null && state.conversationId != null && state.messages.isNotEmpty()) {
+            if (state.conversationId != null && state.messages.isNotEmpty()) {
                 TextButton(
                     onClick = { exportingDialog = true },
-                    enabled = !state.loading && !state.sending,
+                    enabled = canMutateHistory && !formatting && pendingExport == null,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 ) {
                     Text("导出", style = MaterialTheme.typography.labelMedium)
@@ -748,42 +742,40 @@ fun ChatScreen(
             dismissButton = { TextButton(onClick = { editingPrompt = false }) { Text("取消") } },
         )
     }
-    if (exportingDialog && onBuildExport != null) {
+    if (exportingDialog) {
         AlertDialog(
             onDismissRequest = { exportingDialog = false },
             title = { Text("导出当前对话分支") },
-            text = { Text("仅导出当前展示的活跃分支，不包含任何 API 密钥或本地附件原文件。") },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = {
-                        exportingDialog = false
-                        saveMarkdown.launch(sanitizeExportFileName(state.conversationTitle, "md"))
-                    }) { Text("Markdown (.md)") }
-                    TextButton(onClick = {
-                        exportingDialog = false
-                        saveJson.launch(sanitizeExportFileName(state.conversationTitle, "json"))
-                    }) { Text("JSON (.json)") }
+            text = {
+                Column {
+                    Text("仅导出当前活跃分支，不包含 API 密钥或附件原件。")
+                    BuiltInFormat.entries.forEach { format ->
+                        TextButton(onClick = {
+                            exportingDialog = false
+                            formatting = true
+                            scope.launch {
+                                try {
+                                    val document = withContext(Dispatchers.Default) {
+                                        state.exportSnapshot().format(format)
+                                    }
+                                    save(document)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    pendingExport = null
+                                    Toast.makeText(context, "导出失败：${e.message}", Toast.LENGTH_SHORT).show()
+                                } finally {
+                                    formatting = false
+                                }
+                            }
+                        }) { Text(format.label) }
+                    }
                 }
             },
-            dismissButton = { TextButton(onClick = { exportingDialog = false }) { Text("取消") } },
+            confirmButton = { TextButton(onClick = { exportingDialog = false }) { Text("取消") } },
         )
     }
 }
-
-internal suspend fun writeUtf8ToUri(context: Context, uri: Uri, content: String): String =
-    withContext(Dispatchers.IO) {
-        try {
-            val out = context.contentResolver.openOutputStream(uri, "wt")
-                ?: context.contentResolver.openOutputStream(uri)
-                ?: error("无法写入目标文件")
-            out.use { it.write(content.toByteArray(Charsets.UTF_8)) }
-            "导出成功"
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            "写入失败：${e.message}"
-        }
-    }
 
 private fun pendingLabel(file: PendingFile): String {
     val doc = file.doc

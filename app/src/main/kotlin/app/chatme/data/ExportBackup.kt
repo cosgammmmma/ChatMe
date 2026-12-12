@@ -141,7 +141,7 @@ suspend fun exportKeylessBackup(db: AppDb, exportedAt: Long = System.currentTime
                 messages = db.chat().allMessages().map {
                     if (it.status == "streaming") it.copy(status = "interrupted") else it
                 },
-                settings = db.settings().all(),
+                settings = db.settings().all().filter { it.key in ALLOWED_SETTING_KEYS },
                 routeModes = db.routes().allModes(),
                 routeCases = db.routes().allCases(),
                 prompts = db.prompts().all(),
@@ -270,15 +270,51 @@ fun serializeKeylessBackup(backup: KeylessBackup): String = buildString {
         append('}')
     }
     append("]}")
+}.also(::checkBackupSize)
+
+private fun checkBackupSize(json: String) {
+    // Keep the export limit identical to the document picker's byte limit, including CJK text.
+    if (json.length <= MAX_BACKUP_CHARS / 3) return
+    require(json.length <= MAX_BACKUP_CHARS && json.encodeToByteArray().size <= MAX_BACKUP_CHARS) {
+        "备份文件超过 20 MiB 上限"
+    }
+}
+
+/** Validate all branches, including inactive ones, without recursing on long conversations. */
+private fun validateBackupBranches(conversations: List<ConversationEntity>, messages: List<MessageEntity>) {
+    val chats = conversations.associateBy { it.id }
+    val byId = messages.associateBy { it.id }
+    require(chats.size == conversations.size) { "备份包含重复对话 ID" }
+    require(byId.size == messages.size) { "备份包含重复消息 ID" }
+    for (chat in conversations) {
+        require(chat.currentLeafId == null || byId[chat.currentLeafId]?.conversationId == chat.id) {
+            "备份中的当前分支不存在或属于其他对话"
+        }
+    }
+    // Reaching a node from a previous walk is a shared ancestor. Only a repeat in this walk is a cycle.
+    val firstWalk = hashMapOf<String, String>()
+    for (message in messages) {
+        require(message.conversationId in chats) { "备份中的消息缺少所属对话" }
+        var node: MessageEntity = message
+        while (true) {
+            val origin = firstWalk.putIfAbsent(node.id, message.id)
+            require(origin != message.id) { "备份中的消息分支存在循环" }
+            if (origin != null) break
+            val parentId = node.parentId ?: break
+            node = requireNotNull(byId[parentId]) { "备份中的消息缺少父消息" }
+            require(node.conversationId == message.conversationId) { "备份中的父消息属于其他对话" }
+        }
+    }
 }
 
 fun parseKeylessBackup(rawJson: String): KeylessBackup {
-    require(rawJson.length <= MAX_BACKUP_CHARS) { "备份文件超过 20 MiB 上限" }
+    checkBackupSize(rawJson)
     val root = Json.parse(rawJson) as? Json.Obj ?: error("备份文件不是有效的 JSON 对象")
     val format = root.reqString("format")
     require(format == BACKUP_FORMAT_V1) { "不支持的备份格式：$format" }
     val version = root.reqLong("version")
     require(version == 1L) { "不支持的备份版本：$version" }
+    require(root.optBool("includesKeys") != true) { "仅支持无密钥备份" }
     val exportedAt = root.optLong("exportedAt") ?: 0L
 
     val providers = root.reqArray("providers").map { item ->
@@ -413,17 +449,46 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
         )
     }
 
+    validateBackupBranches(conversations, messages)
     return KeylessBackup(exportedAt, providers, models, conversations, messages, settings, routeModes, routeCases, prompts)
 }
 
 suspend fun importKeylessBackup(db: AppDb, rawJson: String): BackupSummary =
     withContext(Dispatchers.IO + NonCancellable) {
         val backup = parseKeylessBackup(rawJson)
+        val byConversation = backup.messages.groupBy { it.conversationId }
         db.withTransaction {
-            backup.providers.forEach { db.providers().upsert(it) }
+            val chat = db.chat()
+            require(!chat.hasStreamingMessages()) { "请等待回复完成或先停止生成，再恢复备份" }
+            backup.providers.forEach { provider ->
+                // A key is stored separately and bound to the local ID. Never redirect it on restore.
+                val local = db.providers().get(provider.id)
+                require(local == null || (local.baseUrl.trimEnd('/') == provider.baseUrl &&
+                    normalizeProviderKind(local.kind) == provider.kind)) {
+                    "备份服务与本机同 ID 服务的地址或协议不同，请先核对服务设置"
+                }
+                db.providers().upsert(provider)
+            }
             if (backup.models.isNotEmpty()) db.models().upsert(backup.models)
-            backup.conversations.forEach { db.chat().upsertConversation(it) }
-            backup.messages.forEach { db.chat().upsertMessage(it) }
+            backup.conversations.forEach { conversation ->
+                val id = conversation.id
+                val local = chat.conversation(id)
+                val incoming = byConversation[id].orEmpty()
+                incoming.map { it.id }.chunked(500).forEach { ids ->
+                    require(!chat.hasMessageConflict(id, ids)) { "备份消息 ID 已被其他本机对话使用" }
+                }
+                val path = resolveBranchPath(incoming, conversation.currentLeafId)
+                // V1 omits drafts and attachment files. Keep local rows and never import a file path.
+                chat.upsertConversation(conversation.copy(
+                    draftText = local?.draftText.orEmpty(),
+                    currentLeafId = path.lastOrNull()?.id ?: local?.currentLeafId,
+                ))
+                if (path.isNotEmpty()) {
+                    val active = path.mapTo(hashSetOf()) { it.id }
+                    chat.deactivateAllMessages(id)
+                    incoming.forEach { chat.upsertMessage(it.copy(active = it.id in active)) }
+                }
+            }
             backup.settings.forEach { db.settings().upsert(it) }
             backup.routeModes.forEach {
                 db.routes().upsertMode(it)

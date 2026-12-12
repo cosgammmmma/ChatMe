@@ -25,10 +25,11 @@ internal suspend fun cleanupUnusedFiles(
 ) {
     val distinct = candidatePaths.distinct()
     if (distinct.isEmpty()) return
-    val retained = db.chat().allAttachments().map { it.localPath }.toSet() + extraRetained
-    val toDelete = distinct.filter { it !in retained }
-    if (toDelete.isNotEmpty()) {
-        withContext(Dispatchers.IO) { toDelete.forEach { deletePickedFile(pickedDir, it) } }
+    withContext(Dispatchers.IO) {
+        val retained = (db.chat().attachmentPaths() + extraRetained).mapTo(hashSetOf()) { File(it).canonicalPath }
+        for (path in distinct) {
+            if (File(path).canonicalPath !in retained) deletePickedFile(pickedDir, path)
+        }
     }
 }
 
@@ -129,7 +130,7 @@ internal class ChatAttachmentManager(
         } finally {
             if (!kept) withContext(Dispatchers.IO + NonCancellable) {
                 try {
-                    if (db.chat().allAttachments().none { it.localPath == file.path }) deletePickedFile(pickedDir, file.path)
+                    writes.withLock { cleanupUnusedFiles(db, pickedDir, file.allLocalPaths()) }
                 } catch (e: Exception) {
                     state.update { it.copy(notice = "附件清理失败，请重启重试：${e.message}") }
                 }
@@ -150,13 +151,15 @@ internal class ChatAttachmentManager(
             var applied = false
             try {
                 val parsed = withContext(Dispatchers.IO) {
-                    if (meta.kind == "pdf") {
+                    val result = if (meta.kind == "pdf") {
                         inspectPdf(File(target.path), pageSpec = rangeSpec, mode = mode, pickedDir = pickedDir, ocr = ocr)
                     } else {
                         inspectDocx(File(target.path), rangeSpec = rangeSpec)
                     }
+                    // Dispatch back to the UI can be cancelled after the renderer returns.
+                    createdImages = result.meta.renderedImages
+                    result
                 }
-                createdImages = parsed.meta.renderedImages
                 val updated = target.copy(bytes = File(target.path).length(), text = parsed.text, doc = parsed.meta)
                 withContext(NonCancellable) {
                     writes.withLock {
@@ -201,15 +204,19 @@ internal class ChatAttachmentManager(
         scope.launch {
             try {
                 writes.withLock {
-                    val target = state.value.pending.firstOrNull { it.path == path }
-                        ?: inputs[session]?.files?.firstOrNull { it.path == path }
-                    val pathsToClean = target?.allLocalPaths() ?: listOf(path)
-                    db.chat().deleteDraftAttachment(path)
-                    // A restored failed draft may also reference a saved message attachment.
-                    cleanupUnusedFiles(db, pickedDir, pathsToClean)
-                    updateSession(session) { it.copy(pending = it.pending.filterNot { file -> file.path == path }) }
-                    inputs[session]?.let { inputs[session] = it.copy(files = it.files.filterNot { file -> file.path == path }) }
-                    saveInput(session, state.value, null)
+                    if (session in deletedSessions) return@withLock
+                    val snapshot = state.value
+                    val input = if (snapshot.sessionKey == session) SessionInput(snapshot.draft, snapshot.pending)
+                        else inputs[session] ?: return@withLock
+                    val target = input.files.firstOrNull { it.path == path } ?: return@withLock
+                    val remaining = input.files.filterNot { it.path == path }
+                    withContext(NonCancellable) {
+                        // Commit first. A failed Room write must leave both the draft and its files intact.
+                        saveInput(session, snapshot, input.copy(files = remaining))
+                        updateSession(session) { it.copy(pending = remaining) }
+                        inputs[session]?.let { inputs[session] = it.copy(files = remaining) }
+                        cleanupUnusedFiles(db, pickedDir, target.allLocalPaths())
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

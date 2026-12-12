@@ -107,7 +107,7 @@ import app.chatme.data.deleteProvider
 import app.chatme.data.deleteRouteMode
 import app.chatme.data.exportKeylessBackup
 import app.chatme.data.gearsOf
-import app.chatme.data.importKeylessBackup
+import app.chatme.data.BackupSummary
 import app.chatme.data.refreshOne
 import app.chatme.data.resetKeys
 import app.chatme.data.saveChatParameters
@@ -159,6 +159,7 @@ private val protocolOptions = listOf(
 @Composable
 fun SettingsScreen(
     app: ChatMeApp,
+    restore: suspend (String) -> BackupSummary,
     initialTab: Int = 0,
     onCustomStyle: () -> Unit = {},
     onOpenPrompts: () -> Unit = {},
@@ -191,7 +192,7 @@ fun SettingsScreen(
             0 -> AppearanceTab(app.appearance, onCustomStyle = onCustomStyle, onOpenPrompts = onOpenPrompts)
             1 -> ProvidersAndModelsTab(app, providers, allModels)
             2 -> RouteModesTab(app, providers, allModels, routeModes, allRouteCases)
-            else -> ParamsAndDataTab(app, savedGlobalPrompt.orEmpty())
+            else -> ParamsAndDataTab(app, savedGlobalPrompt.orEmpty(), restore)
         }
     }
 }
@@ -1078,7 +1079,7 @@ private fun RouteCaseEditorCard(
 }
 
 @Composable
-private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String) {
+private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspend (String) -> BackupSummary) {
     val context = LocalContext.current
     val savedTemp by app.db.settings().observe(KEY_TEMPERATURE).collectAsState(null)
     val savedTopP by app.db.settings().observe(KEY_TOP_P).collectAsState(null)
@@ -1102,7 +1103,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String) {
             busy = true
             scope.launch {
                 try {
-                    val json = serializeKeylessBackup(exportKeylessBackup(app.db))
+                    val json = withContext(Dispatchers.Default) { serializeKeylessBackup(exportKeylessBackup(app.db)) }
                     backupNote = writeUtf8ToUri(context, uri, json).let {
                         if (it == "导出成功") "无密钥备份已保存（不含 API 密钥）" else it
                     }
@@ -1123,7 +1124,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String) {
             scope.launch {
                 try {
                     val raw = readUtf8FromUri(context, uri, MAX_BACKUP_CHARS)
-                    val summary = importKeylessBackup(app.db, raw)
+                    val summary = restore(raw)
                     backupNote = "恢复成功：${summary.providers} 个服务、${summary.models} 个模型、${summary.conversations} 个对话、${summary.messages} 条消息、${summary.routeModes} 个路由模式。请到「服务与模型」重新填写公网服务 API 密钥。"
                 } catch (e: CancellationException) {
                     throw e
@@ -1323,7 +1324,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String) {
             fontSize = 15.sp,
         )
         Text(
-            "备份包含服务地址/协议、模型、路由模式、提示词库、参数设置与全部对话记录（含历史分支），严格不包含 API 密钥与本地附件原文件。跨设备恢复后需重新填写各公网服务的 API 密钥。",
+            "备份包含服务地址/协议、模型、路由模式、提示词库、参数设置与全部对话记录（含历史分支），不包含 API 密钥、草稿或附件原件。已发消息中的附件正文会保留。恢复时保留本机草稿和附件，跨设备需重新添加原件并填写公网服务密钥。",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
@@ -1358,7 +1359,7 @@ private suspend fun readUtf8FromUri(context: android.content.Context, uri: Uri, 
                 require(total <= maxBytes) { "备份文件超过 20 MiB 上限" }
                 out.write(buf, 0, n)
             }
-            out.toString(Charsets.UTF_8.name())
+            out.toByteArray().decodeToString(throwOnInvalidSequence = true)
         }
     }
 

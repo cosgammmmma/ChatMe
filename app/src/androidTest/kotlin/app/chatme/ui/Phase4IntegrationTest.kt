@@ -432,11 +432,11 @@ class Phase4IntegrationTest {
             assertFalse("contextMessages=1 must trim prior turns", body.contains("OLD_SHOULD_BE_TRIMMED"))
 
             // Verify conversation export (Markdown & JSON)
-            val (mdName, mdText) = localVm.buildConversationExport(markdown = true)
+            val (mdName, mdText) = localVm.state.value.exportSnapshot().format(BuiltInFormat.MARKDOWN)
             assertTrue(mdName.endsWith(".md"))
             assertTrue(mdText.contains("本地响应"))
             assertTrue(mdText.contains("输入 21 / 输出 14 tokens"))
-            val (jsonName, jsonText) = localVm.buildConversationExport(markdown = false)
+            val (jsonName, jsonText) = localVm.state.value.exportSnapshot().format(BuiltInFormat.JSON)
             assertTrue(jsonName.endsWith(".json"))
             assertTrue(jsonText.contains("\"promptTokens\":21"))
 
