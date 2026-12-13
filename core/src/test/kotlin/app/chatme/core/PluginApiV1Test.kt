@@ -82,6 +82,22 @@ class PluginApiV1Test {
         }
     }
 
+    @Test fun tutorialWorksVerbatimAndSupportsDocumentedUpdate() {
+        val guide = File("../docs/plugin-api-v1.md").readText().replace("\r\n", "\n")
+        val raw = guide.substringAfter("```json\n").substringBefore("\n```")
+        val first = PluginApiV1.parse(raw)
+        val registry = ExtensionRegistry()
+        registry.register(first)
+        val selected = MessageSnapshot("assistant", "可以提前交付")
+        val draft = "我想再确认一下。\n\n" + registry.commands.message(first.id, selected)
+        assertEquals(guide.substringAfter("```text\n").substringBefore("\n```"), draft)
+        val next = PluginApiV1.parse(raw.replace("1.0.0", "1.0.1").replace("这个结论需要哪些前提？", "有什么反例？"))
+        PluginApiV1.requireUpdate(first, next)
+        registry.remove(first.id)
+        registry.register(next)
+        assertEquals("关于「可以提前交付」\n有什么反例？", registry.commands.message(first.id, selected))
+    }
+
     @Test fun officialExamplesInstallTogetherAndExecuteOnOneRegistry() {
         val dir = listOf(File("../examples"), File("examples")).first { it.isDirectory }
         val files = dir.walkTopDown().filter { it.isFile && it.extension == "json" }.toList()

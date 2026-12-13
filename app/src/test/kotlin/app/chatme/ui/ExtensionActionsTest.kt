@@ -7,6 +7,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ExtensionActionsTest {
+    @Test fun pickerReturnsOriginalDocumentOnceAndDiscardsStalePluginResults() {
+        val pending = PendingExport()
+        val original = state.exportSnapshot().format(BuiltInFormat.JSON)
+        pending.begin(original, null)
+        assertSame(original, pending.take(state.copy(sessionKey = "elsewhere"), registry))
+        assertNull(pending.take(state, registry))
+        val request = ActionRequest(registry, registry.entries.single { it.id == "chatme.text" }, state)
+        pending.begin(request.render().document(), request)
+        assertNull(pending.take(state.copy(currentLeafId = "q"), registry))
+        assertFalse(pending.busy)
+        pending.begin(request.render().document(), request)
+        assertNull(pending.take(state, ExtensionRegistry()))
+    }
     private val registry = ExtensionRegistry().apply {
         BuiltInExtensions.entries.forEach { register(it, builtIn = true) }
     }

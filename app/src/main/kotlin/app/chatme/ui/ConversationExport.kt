@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import app.chatme.data.BranchExport
 import app.chatme.data.branchForExport
 import app.chatme.data.exportConversationJson
@@ -12,6 +14,30 @@ internal enum class BuiltInFormat(val id: String, val label: String, val ext: St
 }
 
 internal data class ExportDocument(val fileName: String, val content: String, val mime: String)
+
+// Retain only while the picker is open. Never put chat content into saved instance state.
+internal class PendingExport {
+    private var document by androidx.compose.runtime.mutableStateOf<ExportDocument?>(null)
+    private var owner: ActionRequest? = null
+    val busy get() = document != null
+
+    fun begin(value: ExportDocument, request: ActionRequest?) {
+        check(!busy) { "已有导出任务" }
+        document = value
+        owner = request
+    }
+
+    fun take(state: ChatState, registry: app.chatme.core.ExtensionRegistry): ExportDocument? {
+        val result = document?.takeIf { owner?.valid(state, registry) != false }
+        clear()
+        return result
+    }
+
+    fun clear() {
+        document = null
+        owner = null
+    }
+}
 
 // Capture one visible state before opening the system picker. Never re-read the current chat on return.
 internal class ExportSnapshot(

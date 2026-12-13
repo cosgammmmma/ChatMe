@@ -184,6 +184,7 @@ fun Root(app: ChatMeApp) {
                 },
             ) { padding ->
                 ChatScreen(
+                    pendingExport = vm.pendingExport,
                     extensions = extensions,
                     onInsert = { vm.insertPreview(it, app.extensions.active.value) },
                     state = state,

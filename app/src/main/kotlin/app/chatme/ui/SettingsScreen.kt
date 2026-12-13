@@ -23,6 +23,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -73,6 +79,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -172,7 +179,7 @@ fun SettingsScreen(
     val routeModes by app.db.routes().observeModes().collectAsState(emptyList())
     val allRouteCases by app.db.routes().observeAllCases().collectAsState(emptyList())
     val savedGlobalPrompt by app.db.settings().observe(KEY_GLOBAL_SYSTEM_PROMPT).collectAsState(null)
-    var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
+    var tab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
 
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
         Row(
@@ -1090,6 +1097,12 @@ private fun RouteCaseEditorCard(
     }
 }
 
+internal class BackupPicker : ViewModel() {
+    var json by mutableStateOf<String?>(null)
+    var sizeKiB by mutableIntStateOf(0)
+    var choosingFile by mutableStateOf(false)
+}
+
 @Composable
 private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspend (String) -> BackupSummary) {
     val context = LocalContext.current
@@ -1110,12 +1123,39 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
+    val backup: BackupPicker = viewModel()
+    var selecting by remember { mutableStateOf(false) }
+    fun prepareBackup(ids: Set<String>?) {
+        busy = true
+        backupNote = "正在计算备份大小…"
+        scope.launch {
+            try {
+                val (json, size) = withContext(Dispatchers.Default) {
+                    val text = serializeKeylessBackup(exportKeylessBackup(app.db, conversationIds = ids))
+                    text to (text.encodeToByteArray().size + 1023) / 1024
+                }
+                backup.sizeKiB = size
+                backup.json = json
+                selecting = false
+                backupNote = ""
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                backupNote = "准备备份失败：${e.message}"
+            } finally {
+                busy = false
+            }
+        }
+    }
     val saveBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) {
+        val json = backup.json
+        backup.json = null
+        backup.choosingFile = false
+        if (uri != null && json == null) backupNote = "备份已中断，请重新选择对话"
+        if (uri != null && json != null) {
             busy = true
             scope.launch {
                 try {
-                    val json = withContext(Dispatchers.Default) { serializeKeylessBackup(exportKeylessBackup(app.db)) }
                     backupNote = writeUtf8ToUri(context, uri, json).let {
                         if (it == "导出成功") "无密钥备份已保存（不含 API 密钥）" else it
                     }
@@ -1130,6 +1170,51 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
         }
     }
 
+    if (backup.json != null && !backup.choosingFile) {
+        AlertDialog(
+            onDismissRequest = { backup.json = null },
+            title = { Text("保存备份") },
+            text = { Text("本次备份约 ${backup.sizeKiB} KiB，单文件上限 20 MiB。") },
+            dismissButton = { TextButton(onClick = { backup.json = null }) { Text("取消") } },
+            confirmButton = { TextButton(onClick = {
+                try {
+                    backup.choosingFile = true
+                    saveBackupLauncher.launch("chatme-backup-${System.currentTimeMillis()}.json")
+                } catch (e: android.content.ActivityNotFoundException) {
+                    backup.json = null
+                    backup.choosingFile = false
+                    backupNote = "无法打开系统文件选择器：${e.message}"
+                }
+            }) { Text("选择位置") } },
+        )
+    }
+    if (selecting) {
+        val chats by remember(app.db) { app.db.chat().observeConversations() }.collectAsState(emptyList())
+        var ids by remember { mutableStateOf(emptySet<String>()) }
+        AlertDialog(
+            onDismissRequest = { if (!busy) selecting = false },
+            title = { Text("选择对话（${ids.size}）") },
+            text = {
+                Column {
+                    Text("包含所选对话的全部分支，以及全局设置、服务、模型、路由与提示词。")
+                    if (backupNote.isNotBlank()) Text(backupNote)
+                    LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                        items(chats, key = { it.id }) { chat ->
+                            val selected = chat.id in ids
+                            Row(Modifier.fillMaxWidth().toggleable(selected, enabled = !busy, role = Role.Checkbox) {
+                                ids = if (it) ids + chat.id else ids - chat.id
+                            }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(selected, onCheckedChange = null)
+                                Text(chat.title.ifBlank { "未命名对话" }, Modifier.padding(start = 8.dp), maxLines = 2)
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = { selecting = false }) { Text("取消") } },
+            confirmButton = { TextButton(enabled = ids.isNotEmpty() && !busy, onClick = { prepareBackup(ids) }) { Text("计算大小") } },
+        )
+    }
     val restoreBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             busy = true
@@ -1341,11 +1426,10 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
         )
+        Text("单文件上限 20 MiB，超出时请按对话分批备份。", fontSize = 12.sp)
+        TextButton(enabled = !busy, onClick = { backupNote = ""; selecting = true }) { Text("选择对话备份") }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                enabled = !busy,
-                onClick = { saveBackupLauncher.launch("chatme-backup-${System.currentTimeMillis()}.json") },
-            ) { Text("导出无密钥备份") }
+            Button(enabled = !busy, onClick = { prepareBackup(null) }) { Text("导出全部备份") }
             OutlinedButton(
                 enabled = !busy,
                 onClick = { restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },

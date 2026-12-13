@@ -70,6 +70,7 @@ class ChatViewModel internal constructor(
 
     private val _state = MutableStateFlow(ChatState())
     val state: StateFlow<ChatState> = _state
+    internal val pendingExport = PendingExport()
     private var loadJob: Job? = null
     private val writes = Mutex()
     private val inputs = mutableMapOf<String, SessionInput>()

@@ -109,6 +109,7 @@ private fun isImageUri(context: Context, uri: Uri): Boolean {
 
 @Composable
 internal fun ChatScreen(
+    pendingExport: PendingExport,
     extensions: ExtensionRegistry,
     onInsert: (ActionPreview) -> Unit,
     state: ChatState,
@@ -152,7 +153,6 @@ internal fun ChatScreen(
     var exportingDialog by remember(state.sessionKey, extensions) { mutableStateOf(false) }
     var selectedMessage by remember(state.sessionKey, extensions, state.currentLeafId) { mutableStateOf<String?>(null) }
     var request by remember(state.sessionKey, extensions, state.currentLeafId) { mutableStateOf<ActionRequest?>(null) }
-    var pendingRequest by remember { mutableStateOf<ActionRequest?>(null) }
 
     val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -177,11 +177,8 @@ internal fun ChatScreen(
         onAttach(fileSession, context.applicationContext, uris, false)
     }
     var formatting by remember { mutableStateOf(false) }
-    var pendingExport by remember { mutableStateOf<ExportDocument?>(null) }
     val saveDocument = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val document = pendingExport?.takeIf { pendingRequest?.valid(state, extensions) != false }
-        pendingRequest = null
-        pendingExport = null
+        val document = pendingExport.take(state, extensions)
         if (result.resultCode != android.app.Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val uri = result.data?.data ?: return@rememberLauncherForActivityResult
         if (document == null) {
@@ -194,8 +191,7 @@ internal fun ChatScreen(
         }
     }
     fun save(document: ExportDocument, owner: ActionRequest? = null) {
-        pendingRequest = owner
-        pendingExport = document
+        pendingExport.begin(document, owner)
         saveDocument.launch(android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(android.content.Intent.CATEGORY_OPENABLE)
             type = document.mime
@@ -300,7 +296,7 @@ internal fun ChatScreen(
                 if (state.conversationId != null && state.messages.isNotEmpty()) {
                     TextButton(
                         onClick = { exportingDialog = true },
-                        enabled = canMutateHistory && !formatting && pendingExport == null,
+                        enabled = canMutateHistory && !formatting && !pendingExport.busy,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     ) {
                         Text("导出", style = MaterialTheme.typography.labelMedium)
@@ -845,8 +841,7 @@ internal fun ChatScreen(
                     try {
                         save(preview.document(), action)
                     } catch (e: Exception) {
-                        pendingRequest = null
-                        pendingExport = null
+                        pendingExport.clear()
                         Toast.makeText(context, "无法选择文件：${e.message}", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -875,7 +870,7 @@ internal fun ChatScreen(
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
-                                    pendingExport = null
+                                    pendingExport.clear()
                                     Toast.makeText(context, "导出失败：${e.message}", Toast.LENGTH_SHORT).show()
                                 } finally {
                                     formatting = false

@@ -130,15 +130,26 @@ fun exportConversationJson(
     append("]}")
 }
 
-suspend fun exportKeylessBackup(db: AppDb, exportedAt: Long = System.currentTimeMillis()): KeylessBackup =
+suspend fun exportKeylessBackup(
+    db: AppDb,
+    exportedAt: Long = System.currentTimeMillis(),
+    conversationIds: Set<String>? = null,
+): KeylessBackup =
     withContext(Dispatchers.IO) {
         db.withTransaction {
+            val conversations = db.chat().allConversations().filter { conversationIds == null || it.id in conversationIds }
+            require(conversationIds == null || (conversationIds.isNotEmpty() && conversations.size == conversationIds.size)) {
+                "所选对话已变化，请重新选择"
+            }
+            val messages = if (conversationIds == null) db.chat().allMessages() else {
+                conversationIds.sorted().flatMap { db.chat().messages(it) }
+            }
             KeylessBackup(
                 exportedAt = exportedAt,
                 providers = db.providers().all(),
                 models = db.models().all(),
-                conversations = db.chat().allConversations().map { it.copy(draftText = "") },
-                messages = db.chat().allMessages().map {
+                conversations = conversations.map { it.copy(draftText = "") },
+                messages = messages.map {
                     if (it.status == "streaming") it.copy(status = "interrupted") else it
                 },
                 settings = db.settings().all().filter { it.key in ALLOWED_SETTING_KEYS },
@@ -276,7 +287,7 @@ private fun checkBackupSize(json: String) {
     // Keep the export limit identical to the document picker's byte limit, including CJK text.
     if (json.length <= MAX_BACKUP_CHARS / 3) return
     require(json.length <= MAX_BACKUP_CHARS && json.encodeToByteArray().size <= MAX_BACKUP_CHARS) {
-        "备份文件超过 20 MiB 上限"
+        "备份文件超过 20 MiB 上限，请按对话分批备份"
     }
 }
 

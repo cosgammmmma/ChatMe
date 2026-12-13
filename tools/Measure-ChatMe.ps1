@@ -1,4 +1,4 @@
-#requires -Version 7.0
+#requires -Version 5.1
 <#
 .SYNOPSIS
     Force-stops and launches app.chatme on a dedicated test device. See docs/device-checks.md.
@@ -60,6 +60,9 @@ $samples = for ($i = 0; $i -le $Runs; $i++) {
     $elapsed = [int] (Read-ChatMetric $launch '(?m)^TotalTime:\s*(\d+)')
     if ($elapsed -le 0) { throw "Invalid launch time: $launch" }
     Start-Sleep -Seconds $SettleSeconds
+    if ((Invoke-ChatAdb dumpsys window) -notmatch '(?m)mCurrentFocus=.*\bapp\.chatme/') {
+        throw "ChatMe does not have focus; dismiss system dialogs before measuring."
+    }
     if ($i -eq 0) { continue }
     $memory = Invoke-ChatAdb dumpsys meminfo app.chatme
     $graphics = Invoke-ChatAdb dumpsys gfxinfo app.chatme

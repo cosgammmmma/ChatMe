@@ -40,11 +40,17 @@ class BackupRecoveryTest {
             val attachment = AttachmentEntity("saved", question.id, "c", file.name, "text/plain", file.path, 1)
             src.chat().upsertAttachment(attachment)
             src.chat().upsertAttachment(attachment.copy(id = "draft", messageId = null))
-            val raw = serializeKeylessBackup(exportKeylessBackup(src))
+            src.chat().upsertConversation(conversation.copy(id = "skip", title = "未选择的会话", currentLeafId = "skip-q"))
+            src.chat().upsertMessage(question.copy(id = "skip-q", conversationId = "skip", text = "未选择的正文"))
+            val raw = serializeKeylessBackup(exportKeylessBackup(src, conversationIds = setOf("c")))
+            assertFalse(raw.contains("未选择的"))
+            assertEquals(2, exportKeylessBackup(src).conversations.size)
+            assertTrue(runCatching { exportKeylessBackup(src, conversationIds = setOf("missing")) }.isFailure)
             assertFalse(raw.contains(file.path))
             assertFalse(raw.contains("原件"))
             assertFalse(raw.contains(conversation.draftText))
             importKeylessBackup(dst, raw)
+            assertEquals(listOf("c"), dst.chat().allConversations().map { it.id })
             assertTrue(dst.chat().allAttachments().isEmpty())
             assertEquals("", dst.chat().conversation("c")!!.draftText)
             assertEquals(src.chat().messages("c"), dst.chat().messages("c"))
@@ -63,6 +69,22 @@ class BackupRecoveryTest {
             file.delete()
             src.close()
             dst.close()
+        }
+    }
+
+    @Test fun restoreLegacyV1WithoutOptionalFieldsIntoRoom() = runBlocking {
+        val db = newDb()
+        try {
+            val old = """{"format":"chatme_backup_v1","version":1,"providers":[],"models":[],
+                "conversations":[{"id":"c","title":"旧对话"}],
+                "messages":[{"id":"q","conversationId":"c","role":"user","text":"旧问题","createdAt":1},
+                {"id":"r","conversationId":"c","parentId":"q","role":"assistant","status":"streaming","createdAt":2}]}"""
+            importKeylessBackup(db, old)
+            assertEquals("r", db.chat().conversation("c")!!.currentLeafId)
+            assertEquals("旧问题", db.chat().messages("c").first().text)
+            assertEquals("interrupted", db.chat().messages("c").last().status)
+        } finally {
+            db.close()
         }
     }
 

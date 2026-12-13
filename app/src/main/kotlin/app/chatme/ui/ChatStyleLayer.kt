@@ -9,8 +9,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -37,24 +39,20 @@ internal fun ChatStyleLayer(
     val custom = appearance.style == UiStyle.CUSTOM
     val wallpaper = appearance.wallpaper.takeIf { custom }
     val fontFile = appearance.font.takeIf { custom }
-    val wallpaperImage = key(wallpaper) {
-        produceState<ImageBitmap?>(null, wallpaper) {
-            if (wallpaper != null) {
-                value = withContext(Dispatchers.IO) {
-                    BitmapFactory.decodeFile(wallpaper.path)?.asImageBitmap()
-                }
-            }
-        }.value
+    var loadedImage by remember(wallpaper) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(wallpaper) {
+        if (wallpaper != null) loadedImage = withContext(Dispatchers.IO) {
+            BitmapFactory.decodeFile(wallpaper.path)?.asImageBitmap()
+        }
     }
-    val family = key(fontFile) {
-        produceState<FontFamily?>(null, fontFile) {
-            if (fontFile != null) {
-                value = withContext(Dispatchers.IO) {
-                    Typeface.Builder(fontFile).build()?.let { FontFamily(it) }
-                }
-            }
-        }.value
+    var loadedFont by remember(fontFile) { mutableStateOf<FontFamily?>(null) }
+    LaunchedEffect(fontFile) {
+        if (fontFile != null) loadedFont = withContext(Dispatchers.IO) {
+            Typeface.Builder(fontFile).build()?.let { FontFamily(it) }
+        }
     }
+    val wallpaperImage = loadedImage
+    val family = loadedFont
     val base = MaterialTheme.colorScheme.background
     val opacity = if (wallpaperImage == null) 1f else 1f - appearance.transparency / 100f
     val bubble = appearance.bubbleRgb?.takeIf { custom }?.let { Color(it or 0xff000000.toInt()) } ?: Color.Unspecified

@@ -57,6 +57,28 @@ class PluginManagerTest {
         assertTrue(host.active.value.entries.isEmpty())
     }
 
+    @Test fun safeModeRestartKeepsDisabledPluginsOffAndUninstallIsPermanent() = runBlocking {
+        val dir = folder.newFolder()
+        val manager = PluginManager(dir, host)
+        manager.start()
+        manager.install(quote)
+        manager.install(export)
+        manager.setEnabled(id, false)
+        manager.setSafeMode(true)
+        val restarted = PluginManager(dir, host)
+        restarted.start()
+        assertTrue(restarted.state.value.safeMode)
+        assertEquals(2, host.active.value.entries.size)
+        restarted.uninstall("org.sample.txt")
+        restarted.setSafeMode(false)
+        val restored = PluginManager(dir, host)
+        restored.start()
+        assertFalse(restored.state.value.safeMode)
+        assertFalse(restored.state.value.plugins.single { it.manifest.id == id }.enabled)
+        assertFalse(restored.state.value.plugins.any { it.manifest.id == "org.sample.txt" })
+        assertEquals(2, host.active.value.entries.size)
+    }
+
     @Test fun interruptedLoadingAndCorruptionFailClosed() = runBlocking {
         val dir = folder.newFolder()
         val manager = PluginManager(dir, host)

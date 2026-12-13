@@ -2,6 +2,13 @@
 
 此页列出测试步骤。每次验收单独保存设备信息、安装包 SHA-256、签名证书摘要、版本、操作结果和测量文件。没有设备实测数据的项目标记为“待测”。
 
+## 构建及放行
+
+1. 记录提交、版本名和递增的 versionCode。JDK 21 下运行 `.\gradlew.bat :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:lintRelease`。保存测试结果和 Lint 报告。
+2. 全 ABI Debug 供模拟器测试。用历史分发包相同的签名在本地签署 `app/build/outputs/apk/release/app-release-unsigned.apk`，输出至 `dist/ChatMe-v<版本>-arm64-r8.apk`。用 `aapt dump badging` 确认 `app.chatme`、版本及 ABI；用 `apksigner verify --print-certs` 对照实际旧包。签名材料不入库。
+3. 完成下列覆盖安装、恢复、插件及性能检查；外部开发者只拿开发指南与 APK，独立编写、安装和更新插件并记录结果。未测、失败与设备限制分别登记，不能用重新构建的旧包代替实际分发包。
+4. 每次改变 APK 都要重算哈希并复核受影响项目。通过 ARM64 真机验收和路线图硬性条件后再发布，并在版本记录附上包哈希、签名摘要和测试环境。
+
 ## 设备与安装
 
 使用专用测试机和虚构数据。工具会反复强制停止 ChatMe，未写盘的输入可能丢失。请先结束发送、导入、恢复等操作。用 PowerShell 7 进入仓库根目录，把 Android SDK 的 platform-tools 和 build-tools 对应版本放进 PATH。
@@ -44,7 +51,7 @@ New-Item -ItemType Directory -Force build/bench
 ./tools/Measure-ChatMe.ps1 -Serial $serial -OutFile build/bench/200.json -Baseline build/bench/171.json
 ```
 
-默认先丢弃一次启动，再采集 11 次进程冷启动。每次读取 `am start -S -W` 的 TotalTime，等待 3 秒后采集进程总 PSS（KiB）与 gfxinfo 首屏累计帧数、卡顿帧数。报告保留所有样本、各项中位数和比较结果。冷启动口径不包含升级首启迁移，也不表示所有数据均已加载。缺失计数或异常启动会中止采集。脚本核对系统构建指纹、场景名、次数和等待时长，测试者还需核对设备和数据是否相同。
+默认先丢弃一次启动，再采集 11 次进程冷启动。每次读取 `am start -S -W` 的 TotalTime，等待 3 秒后检查窗口焦点，再采集进程总 PSS（KiB）与 gfxinfo 首屏累计帧数、卡顿帧数。报告保留所有样本、各项中位数和比较结果。冷启动口径不包含升级首启迁移，也不表示所有数据均已加载。缺失计数、系统弹窗抢占焦点或异常启动会中止采集。脚本核对系统构建指纹、场景名、次数和等待时长，测试者还需核对设备和数据是否相同。按主题分别设置 `-Scenario empty-DEFAULT`、`empty-TERMINAL`、`empty-TRAVELS` 和 `empty-RHINE`，测量前在应用中手动切换至对应主题。
 
 冷启动增幅 = (候选版中位数 ÷ 基线中位数 − 1) × 100%。超过 10% 会保留报告并报错。若需分析波动，可用 `-Runs 21 -SettleSeconds 5` 重新采集两组，保留原记录。
 
