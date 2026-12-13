@@ -109,9 +109,13 @@ private val terminalDay = lightColorScheme(
 internal fun palette(style: UiStyle, dark: Boolean): ColorScheme = when (style) {
     UiStyle.DEFAULT, UiStyle.CUSTOM -> if (dark) defaultNight else defaultDay
     UiStyle.TERMINAL -> if (dark) terminalNight else terminalDay
+    UiStyle.TRAVELS -> if (dark) travelsNight else travelsDay
+    UiStyle.RHINE -> if (dark) rhineNight else rhineDay
 }
 
 internal val LocalTerminal = staticCompositionLocalOf { false }
+internal val LocalTravels = staticCompositionLocalOf { false }
+internal val LocalRhine = staticCompositionLocalOf { false }
 
 @Composable
 internal fun DialogSystemBars() {
@@ -146,11 +150,23 @@ private val terminalShapes = Shapes(
 @Composable
 internal fun ChatMeTheme(style: UiStyle, dark: Boolean, content: @Composable () -> Unit) {
     val terminal = style == UiStyle.TERMINAL
-    CompositionLocalProvider(LocalTerminal provides terminal) {
+    val travels = style == UiStyle.TRAVELS
+    val rhine = style == UiStyle.RHINE
+    CompositionLocalProvider(LocalTerminal provides terminal, LocalTravels provides travels, LocalRhine provides rhine) {
         MaterialTheme(
             colorScheme = palette(style, dark),
-            typography = if (terminal) terminalType else defaultType,
-            shapes = if (terminal) terminalShapes else defaultShapes,
+            typography = when {
+                terminal -> terminalType
+                travels -> travelsType
+                rhine -> rhineType
+                else -> defaultType
+            },
+            shapes = when {
+                terminal -> terminalShapes
+                travels -> travelsShapes
+                rhine -> rhineShapes
+                else -> defaultShapes
+            },
             content = content,
         )
     }

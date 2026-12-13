@@ -7,7 +7,7 @@ import androidx.compose.runtime.setValue
 import java.io.File
 
 internal enum class UiStyle(val label: String) {
-    DEFAULT("默认风格"), TERMINAL("赛博终端"), CUSTOM("自定义")
+    DEFAULT("默认风格"), TERMINAL("赛博终端"), TRAVELS("众生行迹"), RHINE("莱茵生命"), CUSTOM("自定义")
 }
 
 internal enum class DisplayMode(val label: String) {

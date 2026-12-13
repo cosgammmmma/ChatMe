@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -79,6 +80,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -181,7 +183,15 @@ fun SettingsScreen(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回聊天")
             }
             Text("设置", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 4.dp))
+            if (LocalTravels.current) {
+                Spacer(Modifier.weight(1f))
+                TravelsImprint("SETTINGS", Modifier.padding(end = 12.dp))
+            } else if (LocalRhine.current) {
+                Spacer(Modifier.weight(1f))
+                RhineLabel("RHINE LAB  /  SYS", Modifier.padding(end = 12.dp))
+            }
         }
+        if (LocalRhine.current) RhineRule()
         TabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("外观", maxLines = 1) })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("服务", maxLines = 1) })
@@ -1386,16 +1396,23 @@ private fun AppearanceTab(
             .padding(horizontal = 20.dp, vertical = 16.dp),
     ) {
         AppearanceSectionTitle(Icons.Outlined.Palette, "界面风格")
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .selectableGroup()
-                .padding(top = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            UiStyle.entries.forEach { style ->
-                StyleCard(style, dark, appearance.style == style, Modifier.weight(1f)) {
-                    appearance.selectStyle(style)
+        BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup().padding(top = 12.dp)) {
+            val cardWidth = 70.dp * LocalDensity.current.fontScale + 48.dp
+            val columns = when {
+                maxWidth >= cardWidth * 5 + 40.dp -> 5
+                maxWidth >= cardWidth * 2 + 10.dp -> 2
+                else -> 1
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                UiStyle.entries.chunked(columns).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        row.forEach { style ->
+                            StyleCard(style, dark, appearance.style == style, Modifier.weight(1f)) {
+                                appearance.selectStyle(style)
+                            }
+                        }
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
                 }
             }
         }
@@ -1484,7 +1501,12 @@ private fun StyleCard(
     val colors = MaterialTheme.colorScheme
     val sample = palette(style, dark)
     val terminal = style == UiStyle.TERMINAL
-    val shape = if (terminal) CutCornerShape(8.dp) else RoundedCornerShape(14.dp)
+    val shape = when (style) {
+        UiStyle.TERMINAL -> CutCornerShape(8.dp)
+        UiStyle.TRAVELS -> RoundedCornerShape(3.dp)
+        UiStyle.RHINE -> RoundedCornerShape(5.dp)
+        else -> RoundedCornerShape(14.dp)
+    }
     val bubble = if (terminal) CutCornerShape(3.dp) else RoundedCornerShape(6.dp)
     Surface(
         modifier.clip(shape).selectable(selected, role = Role.RadioButton, onClick = onClick),
@@ -1493,7 +1515,14 @@ private fun StyleCard(
         border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) colors.primary else colors.outlineVariant),
     ) {
         Column(Modifier.padding(10.dp)) {
-            Column(
+            if (style == UiStyle.TRAVELS) {
+                TravelsPlate(sample, blueprint = false, modifier = Modifier.fillMaxWidth().height(75.dp).background(sample.background), miniature = true)
+            } else if (style == UiStyle.RHINE) {
+                Box(Modifier.fillMaxWidth().height(75.dp).background(sample.background)) {
+                    RhineWatermark(Modifier.matchParentSize(), animate = false, miniature = true, colors = sample)
+                    RhineRule(Modifier.align(Alignment.BottomCenter))
+                }
+            } else Column(
                 Modifier.fillMaxWidth().clip(bubble).background(sample.background).padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -1515,7 +1544,7 @@ private fun StyleCard(
                 Box(Modifier.fillMaxWidth(.46f).height(3.dp).background(sample.onSurfaceVariant.copy(alpha = .4f), bubble))
             }
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(style.label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                Text(style.label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                 RadioButton(selected = selected, onClick = null, modifier = Modifier.size(18.dp))
             }
         }

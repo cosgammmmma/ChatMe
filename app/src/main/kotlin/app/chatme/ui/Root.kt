@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +63,8 @@ fun Root(app: ChatMeApp) {
     var renamingTitle by remember { mutableStateOf(false) }
     var titleDraft by remember { mutableStateOf("") }
     val chatContent = rememberSaveableStateHolder()
+    val travels = LocalTravels.current
+    val rhine = LocalRhine.current
 
     val page = settings
     if (page != null) {
@@ -72,6 +76,7 @@ fun Root(app: ChatMeApp) {
         }
         BackHandler(onBack = back)
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            if (rhine) RhineWatermark(Modifier.fillMaxSize(), animate = false)
             when (page) {
                 SettingsPage.HOME -> SettingsScreen(
                     app = app,
@@ -108,7 +113,11 @@ fun Root(app: ChatMeApp) {
                 topBar = {
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.surface.chatFill(),
+                            containerColor = when {
+                                travels -> MaterialTheme.colorScheme.background
+                                rhine -> MaterialTheme.colorScheme.surfaceContainer
+                                else -> MaterialTheme.colorScheme.surface.chatFill()
+                            },
                         ),
                         title = {
                             Row(
@@ -124,12 +133,18 @@ fun Root(app: ChatMeApp) {
                                 if (LocalTerminal.current) {
                                     Icon(Icons.Outlined.Terminal, null, tint = MaterialTheme.colorScheme.primary)
                                 }
-                                Text(
-                                    state.conversationTitle.ifBlank { "ChatMe" },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
+                                if (rhine) {
+                                    RhineMasthead(state.conversationTitle, Modifier.weight(1f, fill = false))
+                                } else if (travels) {
+                                    TravelsMasthead(state.conversationTitle, Modifier.weight(1f, fill = false))
+                                } else {
+                                    Text(
+                                        state.conversationTitle.ifBlank { "ChatMe" },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                }
                                 Icon(
                                     Icons.Default.Edit,
                                     contentDescription = "编辑对话标题",
@@ -142,7 +157,13 @@ fun Root(app: ChatMeApp) {
                             IconButton(onClick = { history = true }) { Icon(Icons.Default.Menu, "历史") }
                         },
                         actions = {
-                            TextButton(onClick = { prompts = true }) { Text("Prompt") }
+                            if (travels || rhine) {
+                                IconButton(onClick = { prompts = true }) {
+                                    Icon(Icons.AutoMirrored.Outlined.Notes, "Prompt 提示词库")
+                                }
+                            } else {
+                                TextButton(onClick = { prompts = true }) { Text("Prompt") }
+                            }
                             IconButton(onClick = {
                                 settingsInitialTab = 0
                                 settings = SettingsPage.HOME
@@ -150,12 +171,13 @@ fun Root(app: ChatMeApp) {
                             FilledTonalIconButton(
                                 onClick = { vm.newChat() },
                                 enabled = !state.loading,
+                                shape = if (travels || rhine) MaterialTheme.shapes.extraSmall else IconButtonDefaults.filledShape,
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.secondaryContainer.chatFill(),
-                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    containerColor = if (travels || rhine) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.secondaryContainer.chatFill(),
+                                    contentColor = if (travels || rhine) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSecondaryContainer,
                                 ),
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Chat, "快速新建对话")
+                                Icon(if (travels || rhine) Icons.Default.Add else Icons.AutoMirrored.Filled.Chat, "快速新建对话")
                             }
                         },
                     )
@@ -201,6 +223,7 @@ fun Root(app: ChatMeApp) {
 
     if (history) {
         HistoryDrawer(
+            activeConversationId = state.conversationId,
             conversations = state.conversations,
             onSearch = vm::searchHistory,
             onDismiss = { history = false },

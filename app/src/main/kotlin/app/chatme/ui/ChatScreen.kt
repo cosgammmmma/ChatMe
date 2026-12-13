@@ -1,5 +1,8 @@
 package app.chatme.ui
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.MoreHoriz
 import app.chatme.core.ExtensionRegistry
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,12 +70,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -126,6 +132,10 @@ internal fun ChatScreen(
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val terminal = LocalTerminal.current
+    val travels = LocalTravels.current
+    val rhine = LocalRhine.current
+    val welcome = state.messages.isEmpty() && !state.loading
+    var blueprint by rememberSaveable { mutableStateOf(false) }
     var imageSession by remember { mutableStateOf(state.sessionKey) }
     var fileSession by remember { mutableStateOf(state.sessionKey) }
     var pendingVisionAction by remember { mutableStateOf<PendingVisionAction?>(null) }
@@ -244,55 +254,61 @@ internal fun ChatScreen(
     val routeCase = state.routeCase
 
     Column(modifier.fillMaxSize().imePadding()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (state.routeModeId != null) {
-                val targetSummary = if (routeCase != null && model != null) {
-                    "情况：${routeCase.caseName} → ${model.displayName}"
-                } else {
-                    "自定义模式 · 未就绪"
-                }
-                Text(
-                    targetSummary,
-                    color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(end = 6.dp),
-                )
-            } else if (model != null) {
-                Text(
-                    visionLabel(model.vision),
-                    color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-            }
-            TextButton(
-                onClick = {
-                    promptDraft = state.systemPrompt
-                    editingPrompt = true
-                },
-                enabled = !state.loading,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        if (travels) TravelsRule() else if (rhine) RhineRule()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    if (state.systemPrompt.isNotBlank()) "本对话提示词*" else "本对话提示词",
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-            if (state.conversationId != null && state.messages.isNotEmpty()) {
+                if (state.routeModeId != null) {
+                    val targetSummary = if (routeCase != null && model != null) {
+                        "情况：${routeCase.caseName} → ${model.displayName}"
+                    } else {
+                        "自定义模式 · 未就绪"
+                    }
+                    Text(
+                        targetSummary,
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(end = 6.dp),
+                    )
+                } else if (model != null) {
+                    Text(
+                        visionLabel(model.vision),
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
                 TextButton(
-                    onClick = { exportingDialog = true },
-                    enabled = canMutateHistory && !formatting && pendingExport == null,
+                    onClick = {
+                        promptDraft = state.systemPrompt
+                        editingPrompt = true
+                    },
+                    enabled = !state.loading,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 ) {
-                    Text("导出", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        if (state.systemPrompt.isNotBlank()) "本对话提示词*" else "本对话提示词",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
+                if (state.conversationId != null && state.messages.isNotEmpty()) {
+                    TextButton(
+                        onClick = { exportingDialog = true },
+                        enabled = canMutateHistory && !formatting && pendingExport == null,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Text("导出", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            if (travels && welcome) {
+                BlueprintSwitch(blueprint, onClick = { blueprint = !blueprint })
             }
         }
         if (state.notice.isNotBlank()) {
@@ -310,9 +326,26 @@ internal fun ChatScreen(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .then(if (terminal) Modifier.terminalGrid(colors.outline.copy(alpha = .24f)) else Modifier),
+                .then(when {
+                    terminal -> Modifier.terminalGrid(colors.outline.copy(alpha = .24f))
+                    travels && !welcome -> Modifier.travelPostmark(colors)
+                    else -> Modifier
+                }),
         ) {
-            if (terminal && state.messages.isEmpty() && !state.loading) {
+            // The artwork is a sibling of the live list. Keep it mounted for
+            // the exit transition without delaying the first message or scrolling.
+            if (travels || rhine) {
+                if (rhine) RhineWatermark(Modifier.matchParentSize(), animate = welcome)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = welcome,
+                    enter = fadeIn(tween(320)),
+                    exit = fadeOut(tween(520)),
+                    modifier = Modifier.matchParentSize(),
+                ) {
+                    if (travels) TravelsWelcome(blueprint) else RhineGreeting()
+                }
+            }
+            if (terminal && welcome) {
                 TerminalWelcome(
                     hasProviders = state.providers.isNotEmpty(),
                     hasModel = model != null || state.routeModeId != null,
@@ -469,9 +502,13 @@ internal fun ChatScreen(
                 }
             }
         }
-        Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
+        if (travels) TravelsRule()
+        val gutter = if (travels || rhine) 16.dp else 10.dp
+        val inline = (travels || rhine) && LocalConfiguration.current.run { screenWidthDp >= 560 && screenHeightDp < 500 }
+        val composerPadding = Modifier.padding(start = gutter, end = gutter, bottom = if (travels || rhine) 14.dp else 8.dp)
+        val tools = @Composable { bar: Modifier ->
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                bar.then(if (rhine && !inline) Modifier.rhineTray(colors) else Modifier).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
@@ -508,7 +545,7 @@ internal fun ChatScreen(
                             contentPadding = PaddingValues(horizontal = 6.dp),
                         ) {
                             Text(
-                                state.activeGearLabel,
+                                if ((travels || rhine) && state.routeModeId == null && state.activeGearLabel == "default") "默认" else state.activeGearLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -541,13 +578,25 @@ internal fun ChatScreen(
                     }
                 }
             }
-            val composerShape = if (terminal) CutCornerShape(topStart = 8.dp, bottomEnd = 8.dp) else RoundedCornerShape(22.dp)
+        }
+        val editor = @Composable { field: Modifier ->
+            val composerShape = when {
+                travels -> MaterialTheme.shapes.extraSmall
+                rhine -> RoundedCornerShape(10.dp)
+                terminal -> CutCornerShape(topStart = 8.dp, bottomEnd = 8.dp)
+                else -> RoundedCornerShape(22.dp)
+            }
             Surface(
+                modifier = if (rhine) field.rhineBrackets() else field,
                 shape = composerShape,
                 color = colors.surface.chatFill(),
                 border = BorderStroke(
                     1.dp,
-                    if (terminal) colors.primary.copy(alpha = 0.56f) else colors.outlineVariant.chatFill(),
+                    when {
+                        travels -> colors.outline
+                        terminal -> colors.primary.copy(alpha = 0.56f)
+                        else -> colors.outlineVariant.chatFill()
+                    },
                 ),
             ) {
                 Row(
@@ -558,8 +607,8 @@ internal fun ChatScreen(
                         value = state.draft,
                         onValueChange = onDraft,
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("给 meme 发消息") },
-                        maxLines = 6,
+                        placeholder = { Text(if (rhine) "输入消息…" else if (travels) "写下消息…" else "给 meme 发消息") },
+                        maxLines = if (inline) 2 else 6,
                         enabled = !state.loading && !state.recovering,
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
@@ -574,6 +623,7 @@ internal fun ChatScreen(
                     if (state.sending) {
                         Button(
                             onClick = onStop,
+                            shape = if (travels) MaterialTheme.shapes.extraSmall else ButtonDefaults.shape,
                             modifier = Modifier.padding(bottom = 4.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.error.chatFill(),
@@ -592,16 +642,32 @@ internal fun ChatScreen(
                                     (state.pending.any { it.attachedImages().isNotEmpty() } || state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") })
                                 if (needsConfirmation) pendingVisionAction = PendingVisionAction.Send else onSend()
                             },
+                            shape = if (travels) MaterialTheme.shapes.extraSmall else ButtonDefaults.shape,
+                            contentPadding = if (travels || rhine) PaddingValues(10.dp) else ButtonDefaults.ContentPadding,
                             modifier = Modifier.padding(bottom = 4.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.primary.chatFill(),
-                                contentColor = colors.onPrimary,
+                                containerColor = if (rhine) colors.onBackground else colors.primary.chatFill(),
+                                contentColor = if (rhine) colors.background else colors.onPrimary,
                                 disabledContainerColor = colors.onSurface.copy(alpha = .12f).chatFill(),
                             ),
                             enabled = (state.draft.isNotBlank() || state.pending.isNotEmpty()) && !state.loading && !state.recovering && !state.importing,
-                        ) { Text("发送") }
+                        ) {
+                            if (travels || rhine) Icon(Icons.AutoMirrored.Outlined.Send, "发送", Modifier.size(20.dp))
+                            else Text("发送")
+                        }
                     }
                 }
+            }
+        }
+        if (inline) {
+            Row(composerPadding.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                tools(Modifier.weight(1f))
+                editor(Modifier.weight(1f))
+            }
+        } else {
+            Column(composerPadding) {
+                tools(Modifier.fillMaxWidth())
+                editor(Modifier)
             }
         }
     }

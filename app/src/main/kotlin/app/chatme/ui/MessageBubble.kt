@@ -1,6 +1,8 @@
 package app.chatme.ui
 
+import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,14 +18,24 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -31,8 +43,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.MessageEntity
 
@@ -52,6 +67,8 @@ internal fun MessageBubble(
     val fromUser = message.role == "user"
     val colors = MaterialTheme.colorScheme
     val terminal = LocalTerminal.current
+    val travels = LocalTravels.current
+    val rhine = LocalRhine.current
     val body = if (fromUser && attachments.isNotEmpty() && attachments.all { it.mime.startsWith("image/") }) {
         message.text.removeSuffix(attachments.joinToString("") { "\n图片：${it.name}" })
     } else {
@@ -94,6 +111,9 @@ internal fun MessageBubble(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         branchControls()
+        if ((travels || rhine) && !fromUser) {
+            ReplyHeading(message.createdAt, rhine)
+        }
         if (!fromUser && message.reasoning.isNotBlank()) {
             ReasoningCard(reasoning = message.reasoning, streaming = message.status == "streaming")
         }
@@ -102,12 +122,35 @@ internal fun MessageBubble(
                 val fill = LocalBubbleColor.current
                 Surface(
                     modifier = Modifier.widthIn(max = 480.dp),
-                    shape = if (terminal) CutCornerShape(bottomEnd = 8.dp) else userShape,
-                    border = if (terminal) BorderStroke(1.dp, colors.primary.copy(alpha = .56f)) else null,
-                    color = (if (fill == Color.Unspecified) colors.primaryContainer else fill).chatFill(),
-                    contentColor = if (fill == Color.Unspecified) colors.onPrimaryContainer else bubbleInk(fill),
+                    shape = when {
+                        rhine -> RectangleShape
+                        travels -> CutCornerShape(topEnd = 5.dp, bottomEnd = 5.dp)
+                        terminal -> CutCornerShape(bottomEnd = 8.dp)
+                        else -> userShape
+                    },
+                    border = when {
+                        rhine -> BorderStroke(1.dp, colors.outlineVariant)
+                        travels -> BorderStroke(1.dp, colors.primary.copy(alpha = .45f))
+                        terminal -> BorderStroke(1.dp, colors.primary.copy(alpha = .56f))
+                        else -> null
+                    },
+                    color = when {
+                        rhine -> colors.surface
+                        fill == Color.Unspecified -> colors.primaryContainer
+                        else -> fill
+                    }.chatFill(),
+                    contentColor = when {
+                        rhine -> colors.onSurface
+                        fill == Color.Unspecified -> colors.onPrimaryContainer
+                        else -> bubbleInk(fill)
+                    },
                 ) {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = if (body.isEmpty()) 2.dp else 10.dp)) {
+                    val paper = when {
+                        rhine -> Modifier.rhineStripe(atEnd = true)
+                        travels -> Modifier.ticketEdge(colors.primary).padding(end = 12.dp)
+                        else -> Modifier
+                    }
+                    Column(paper.padding(horizontal = 14.dp, vertical = if (body.isEmpty()) 2.dp else 10.dp)) {
                         if (body.isNotEmpty()) {
                             SelectionContainer { Text(body, style = MaterialTheme.typography.bodyLarge) }
                         }
@@ -144,6 +187,83 @@ internal fun MessageBubble(
             )
         }
         actions()
+    }
+}
+
+internal fun Modifier.rhineStripe(atEnd: Boolean = false) = drawBehind {
+    val width = 3.dp.toPx()
+    val inset = 8.dp.toPx()
+    val right = atEnd == (layoutDirection == LayoutDirection.Ltr)
+    drawRect(
+        RhineOrange,
+        Offset(if (right) size.width - width - 1.dp.toPx() else 1.dp.toPx(), inset),
+        Size(width, (size.height - 2 * inset).coerceAtLeast(0f)),
+    )
+}
+
+private fun Modifier.ticketEdge(blue: Color) = drawWithCache {
+    val rtl = layoutDirection == LayoutDirection.Rtl
+    val strip = 5.dp.toPx()
+    val x = if (rtl) 12.dp.toPx() else size.width - 12.dp.toPx()
+    val dash = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 3.dp.toPx()))
+    onDrawBehind {
+        drawRect(blue, Offset(if (rtl) 0f else size.width - strip, 0f), Size(strip, size.height))
+        drawLine(blue.copy(alpha = .58f), Offset(x, 0f), Offset(x, size.height), 1.dp.toPx(), pathEffect = dash)
+    }
+}
+
+@Composable
+internal fun CorrespondenceMark(modifier: Modifier = Modifier) {
+    val ink = MaterialTheme.colorScheme.primary
+    Canvas(modifier) {
+        val r = size.minDimension / 2f
+        drawCircle(ink, r * .72f, style = Stroke(.8.dp.toPx()))
+        drawPath(
+            Path().apply {
+                moveTo(r, 0f)
+                quadraticTo(r, r, r * 2, r)
+                quadraticTo(r, r, r, r * 2)
+                quadraticTo(r, r, 0f, r)
+                quadraticTo(r, r, r, 0f)
+                close()
+            },
+            ink,
+        )
+    }
+}
+
+@Composable
+private fun ReplyHeading(createdAt: Long, rhine: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val time = remember(createdAt) { DateFormat.format("HH:mm", createdAt).toString() }
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (rhine) {
+            Canvas(Modifier.size(16.dp)) {
+                val stroke = 2.dp.toPx()
+                drawLine(RhineOrange, Offset(0f, center.y), Offset(size.width, center.y), stroke)
+                drawLine(RhineOrange, Offset(center.x, 0f), Offset(center.x, size.height), stroke)
+            }
+            Text(
+                "ASSISTANT",
+                color = colors.onSurface,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+            )
+        } else {
+            CorrespondenceMark(Modifier.size(22.dp))
+            Text("回信", style = MaterialTheme.typography.labelLarge, letterSpacing = 1.sp)
+            Text(
+                "REPLY", color = colors.primary, style = MaterialTheme.typography.labelSmall,
+                letterSpacing = 1.6.sp,
+            )
+        }
+        HorizontalDivider(Modifier.weight(1f), thickness = .5.dp, color = colors.outlineVariant)
+        Text(time, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
     }
 }
 
