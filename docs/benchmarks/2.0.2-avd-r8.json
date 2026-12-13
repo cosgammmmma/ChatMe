@@ -1,0 +1,54 @@
+﻿{
+    "version":  "2.0.2",
+    "measuredAt":  "2026-12-13T23:31:38.7811093+08:00",
+    "conditions":  {
+                       "device":  "google/sdk_gphone64_x86_64/emu64xa:17/CE2A.260420.051.A2/16418371:user/release-keys",
+                       "scenario":  "empty-DEFAULT-R8",
+                       "runs":  5,
+                       "settleSeconds":  3
+                   },
+    "medianStartupMs":  1322,
+    "medianPssKiB":  42936,
+    "medianJankPercent":  80,
+    "samples":  [
+                    {
+                        "startupMs":  1853,
+                        "pssKiB":  42745,
+                        "frames":  5,
+                        "jankyFrames":  3,
+                        "jankPercent":  60
+                    },
+                    {
+                        "startupMs":  1563,
+                        "pssKiB":  42936,
+                        "frames":  5,
+                        "jankyFrames":  5,
+                        "jankPercent":  100
+                    },
+                    {
+                        "startupMs":  1322,
+                        "pssKiB":  43161,
+                        "frames":  5,
+                        "jankyFrames":  4,
+                        "jankPercent":  80
+                    },
+                    {
+                        "startupMs":  1009,
+                        "pssKiB":  43147,
+                        "frames":  5,
+                        "jankyFrames":  3,
+                        "jankPercent":  60
+                    },
+                    {
+                        "startupMs":  1122,
+                        "pssKiB":  42830,
+                        "frames":  5,
+                        "jankyFrames":  4,
+                        "jankPercent":  80
+                    }
+                ],
+    "baselineVersion":  "2.0.1",
+    "baselineMs":  2404,
+    "changePercent":  -45.008,
+    "withinTenPercent":  true
+}

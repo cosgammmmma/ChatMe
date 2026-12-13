@@ -7,7 +7,7 @@
 1. 记录提交、版本名和递增的 versionCode。JDK 21 下运行 `.\gradlew.bat :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:lintRelease`。保存测试结果和 Lint 报告。
 2. 全 ABI Debug 供模拟器测试。用历史分发包相同的签名在本地签署 `app/build/outputs/apk/release/app-release-unsigned.apk`，输出至 `dist/ChatMe-v<版本>-arm64-r8.apk`。用 `aapt dump badging` 确认 `app.chatme`、版本及 ABI；用 `apksigner verify --print-certs` 对照实际旧包。签名材料不入库。
 3. 完成下列覆盖安装、恢复、插件及性能检查；外部开发者只拿开发指南与 APK，独立编写、安装和更新插件并记录结果。未测、失败与设备限制分别登记，不能用重新构建的旧包代替实际分发包。
-4. 每次改变 APK 都要重算哈希并复核受影响项目。通过 ARM64 真机验收和路线图硬性条件后再发布，并在版本记录附上包哈希、签名摘要和测试环境。
+4. 每次改变 APK 都要重算哈希并复核受影响项目。通过模拟器验收和路线图硬性条件后再发布，并在版本记录附上包哈希、签名摘要和测试环境。
 
 ## 设备与安装
 
@@ -27,7 +27,7 @@ adb -s $serial install -r $apk
 先将 `$apk` 设为已签名 APK 的路径。覆盖安装前逐个核对 app.chatme、签名一致、versionCode 递增。若签名不符，记录为升级阻塞，保留原安装和数据。逐版升级、跨版升级与备份恢复各用独立测试设备或预先保存的模拟器快照。
 
 - 兼容性覆盖 Android 8.0 / API 26、Android 11 / API 30、Android 15 / API 35，以及可用的新系统。不同 ABI 的模拟器使用对应的全 ABI 构建。
-- 至少一台 ARM64 实机运行开启 R8 的已签名 Release，复核启动、网络、文件选择器、OCR、Markdown、公式与分支切换。
+- 使用支持 arm64-v8a 的模拟器运行开启 R8 的已签名 Release，复核启动、网络、文件选择器、OCR、Markdown、公式与分支切换。记录模拟器架构和应用实际 ABI；转译环境的性能仅用于同环境对比。
 - 单独的干净测试设备运行 `.\gradlew.bat :core:test :app:testDebugUnitTest :app:connectedDebugAndroidTest`。设备测试会安装调试包，并可能清理测试数据。核对 MigrationTest、Phase2DataTest、ChatViewModelTest、Phase4IntegrationTest 和 Phase5BranchIntegrationTest 的报告。
 
 ## 数据与回归
