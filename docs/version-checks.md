@@ -1,5 +1,11 @@
 # ChatMe 逐版复核
 
+## v2.0.2 · versionCode 14 · 2026-12-13
+
+[逻辑审查](reviews/v2.0.2/logic.md)通过，[功能审查](reviews/v2.0.2/functional.md)通过。单元测试 90/90，Android 17 模拟器插桩 81/81。已验证插件恢复、覆盖升级、v1.7.1 备份恢复和全部插件禁用后的流式聊天。按要求跳过本版第三方作者验收。
+
+ARM64 R8 SHA-256 `0ec675131760c5c6316b69b5919a77577d4c00f1e255c3e86290d02483319c1c`。
+
 ## v2.0.1 · versionCode 13 · 2026-12-13
 
 本地候选包，未发布。Windows、JDK 21、Android 17 API 37 x86_64 模拟器，SwiftShader 软件渲染。以下数据独立于旧版模拟器与签名环境。

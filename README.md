@@ -2,7 +2,7 @@
 
 给自己和朋友用的安卓聊天应用。手机直接连你自己的 DeepSeek、Anthropic、Gemini、OpenAI 兼容接口或本机/局域网本地推理服务（如 Ollama / LM Studio）。没有账号，也没有额外服务器。
 
-当前源码版本 **2.0.1**（versionCode 13），Android 8.0 及以上。保留应用 ID、Room v10 和无密钥备份 v1。[验收记录](docs/version-checks.md) · [GitHub v1.7.1](https://github.com/cosgammmmma/ChatMe/releases/tag/v1.7.1)。
+当前源码版本 **2.0.2**（versionCode 14），Android 8.0 及以上。保留应用 ID、Room v10 和无密钥备份 v1。[验收记录](docs/version-checks.md) · [GitHub v2.0.2](https://github.com/cosgammmmma/ChatMe/releases/tag/v2.0.2)。
 
 ## 莱茵生命
 
@@ -31,6 +31,8 @@
 - [逐版复核](docs/version-checks.md) · [设备与性能验收](docs/device-checks.md)
 
 ## 版本演进
+
+- **v2.0.2** 插件目录暂时无法读写时，检查存储空间后可在「设置 → 插件」重试加载。重试成功后退出安全模式即可恢复原开关。
 
 - **v1.8.0** 统一导出快照和格式选择，修正 Markdown/JSON 文件内容对应关系，加强备份和附件校验。
 - **v1.9.0** 加入扩展与命令注册、只读消息和分支快照，内置 TXT 导出与引用追问。
