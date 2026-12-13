@@ -2,7 +2,7 @@
 
 给自己和朋友用的安卓聊天应用。手机直接连你自己的 DeepSeek、Anthropic、Gemini、OpenAI 兼容接口或本机/局域网本地推理服务（如 Ollama / LM Studio）。没有账号，也没有额外服务器。
 
-当前源码版本 **2.0.2**（versionCode 14），Android 8.0 及以上。保留应用 ID、Room v10 和无密钥备份 v1。[验收记录](docs/version-checks.md) · [GitHub v2.0.2](https://github.com/cosgammmmma/ChatMe/releases/tag/v2.0.2)。
+当前源码版本 **2.1.0**（versionCode 15），Android 8.0 及以上。保留应用 ID、Room v10 和无密钥备份 v1。[验收记录](docs/version-checks.md) · [GitHub v2.1.0](https://github.com/cosgammmmma/ChatMe/releases/tag/v2.1.0)。
 
 ## 莱茵生命
 
@@ -20,17 +20,21 @@
 
 ## 使用插件
 
+**用 AI 翻译消息**：导入[翻译模板](examples/translate.json)，在消息旁点「… → 翻译为简体中文 → 用 AI 处理」。核对模型和请求全文后点「确认调用」。可停止、重试，或将译文追加到草稿。本次选模不会切换聊天模型。
+
 1. 下载 [会议记录模板](examples/meeting-notes.json) 和 [引用追问](examples/quote-followup.json) 的 JSON 原文到手机。另有 [纯文本导出](examples/plain-text.json) 和 [自定义对话模板](examples/conversation-template.json)。
 2. 打开「设置 → 插件 → 导入插件」，选择一个文件并核对 ID、作者、版本、模板和数据范围。确认后在同一个 APK 内即可使用。外部插件上限为 32 个。
 3. 在现有消息旁点「…」选择操作，先预览再追加到草稿。点击对话顶部的「导出」选择格式并保存。内置 TXT 和引用追问可独立禁用。遇到重复名称请核对菜单里的 ID。
 4. 点插件名称进入详情。选择更高版本的同 ID 文件更新，或禁用、卸载。临时排查时可开安全模式。支持快捷方式的桌面可长按 ChatMe 图标选择「安全模式启动」，外部插件暂停，已有开关保留。
 
-插件为声明式 JSON。宿主只解释预定义模板，不执行代码或调用模型。插件不能自行请求网络、读取密钥或访问数据库。作者和 ID 为自述信息，请核实来源。消息文本中如有敏感内容，请在保存文件或发送草稿前检查。
+插件为声明式 JSON，不能自行请求网络、读取密钥或访问数据库。只有确认 AI 调用后，宿主才会将预览文字发送给选定模型，可能产生费用。作者和 ID 为自述信息，请核实来源。
 
 - [Plugin API v1 开发指南](docs/plugin-api-v1.md) · [示例文件](examples/)
 - [逐版复核](docs/version-checks.md) · [设备与性能验收](docs/device-checks.md)
 
 ## 版本演进
+
+- **v2.1.0** 消息操作支持用户确认后调用 AI，显示最近一次用量。
 
 - **v2.0.2** 插件目录暂时无法读写时，检查存储空间后可在「设置 → 插件」重试加载。重试成功后退出安全模式即可恢复原开关。
 
