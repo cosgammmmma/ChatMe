@@ -79,6 +79,33 @@ class PluginManagerTest {
         assertEquals(2, host.active.value.entries.size)
     }
 
+    @Test fun failedSafeModeWritePreservesCatalogUntilRetry() = runBlocking {
+        val dir = folder.newFolder()
+        val manager = PluginManager(dir, host)
+        manager.start()
+        manager.install(quote)
+        manager.install(export)
+        manager.setEnabled(id, false)
+        val catalog = File(dir, "catalog.v1")
+        val original = catalog.readBytes()
+        assertTrue(File(dir, "pending").mkdir())
+        manager.start(forceSafe = true)
+        assertArrayEquals(original, catalog.readBytes())
+        assertTrue(manager.state.value.safeMode)
+        assertFalse(manager.state.value.ready)
+        assertTrue(manager.state.value.warning.isNotBlank())
+        assertFalse(host.active.value.entries.any { it.id == "org.sample.txt" })
+        assertTrue(runCatching { manager.disableAll() }.isFailure)
+        manager.start()
+        assertTrue(manager.state.value.ready && manager.state.value.safeMode)
+        manager.setSafeMode(false)
+        val restarted = PluginManager(dir, host)
+        restarted.start()
+        assertFalse(restarted.state.value.safeMode)
+        assertFalse(restarted.state.value.plugins.single { it.manifest.id == id }.enabled)
+        assertEquals("hello", host.active.value.commands.export("org.sample.txt", branch))
+    }
+
     @Test fun interruptedLoadingAndCorruptionFailClosed() = runBlocking {
         val dir = folder.newFolder()
         val manager = PluginManager(dir, host)
@@ -108,6 +135,7 @@ class PluginManagerTest {
         val broken = PluginManager(dir, host)
         broken.start()
         assertTrue(broken.state.value.ready && broken.state.value.safeMode)
+        assertEquals("broken", dir.listFiles()!!.single { it.name.startsWith("invalid-") }.readText())
         assertEquals(2, host.active.value.entries.size)
     }
 }

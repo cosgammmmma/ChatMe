@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 
 class PluginManager(directory: File, private val host: ExtensionHost) {
     private val store = PluginStore(directory)
@@ -21,19 +22,18 @@ class PluginManager(directory: File, private val host: ExtensionHost) {
         gate.withLock {
             if (mutable.value.ready && !forceSafe) return@withLock
             try {
-                val (initial, warning) = store.load(forceSafe)
+                val (initial, warning) = store.load(forceSafe || registry.safe)
                 publish(initial, warning)
-            } catch (_: Exception) {
-                runCatching { store.quarantine() }
-                publish(PluginRegistry(safe = true), "插件目录读取失败，已暂停外部插件。请检查存储空间并重新导入。")
+            } catch (_: IOException) {
+                publish(registry.copy(safe = true), "无法读写插件目录，外部插件已暂停。请检查存储空间后重试。", ready = false)
             }
         }
     }
 
-    private fun publish(next: PluginRegistry, warning: String = "") {
+    private fun publish(next: PluginRegistry, warning: String = "", ready: Boolean = true) {
         host.replace(next.active)
         registry = next
-        mutable.value = PluginState(next.records.map { it.plugin }, next.safe, warning, ready = true)
+        mutable.value = PluginState(next.records.map { it.plugin }, next.safe, warning, ready)
     }
 
     private suspend fun change(edit: (PluginRegistry) -> PluginRegistry) = withContext(Dispatchers.IO + NonCancellable) {

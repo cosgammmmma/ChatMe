@@ -4,7 +4,9 @@ import app.chatme.core.BuiltInExtensions
 import app.chatme.core.PluginApiV1
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.zip.CRC32
@@ -18,9 +20,25 @@ internal class PluginStore(private val directory: File) {
     private val magic = 0x434d5001
 
     fun load(forceSafe: Boolean): Pair<PluginRegistry, String> {
-        if (!catalog.exists()) return PluginRegistry(safe = forceSafe) to ""
+        if (Files.notExists(catalog.toPath())) {
+            val interrupted = Files.deleteIfExists(loading.toPath())
+            return PluginRegistry(safe = forceSafe || interrupted) to ""
+        }
         val interrupted = !loading.createNewFile()
-        val result = DataInputStream(catalog.inputStream().buffered()).use { input ->
+        val result = try {
+            readCatalog(forceSafe, interrupted)
+        } catch (_: EOFException) {
+            quarantine()
+        } catch (_: IllegalArgumentException) {
+            quarantine()
+        }
+        if (result.second.isNotEmpty() || forceSafe) save(result.first)
+        Files.delete(loading.toPath())
+        return result
+    }
+
+    private fun readCatalog(forceSafe: Boolean, interrupted: Boolean): Pair<PluginRegistry, String> =
+        DataInputStream(catalog.inputStream().buffered()).use { input ->
             require(input.readInt() == magic)
             val safe = input.readBoolean()
             val flags = input.readInt()
@@ -55,13 +73,9 @@ internal class PluginStore(private val directory: File) {
             }
             registry.copy(safe = forceSafe || safe || interrupted || invalid > 0) to warning
         }
-        if (result.second.isNotEmpty() || forceSafe) save(result.first)
-        loading.delete()
-        return result
-    }
 
     fun save(registry: PluginRegistry) {
-        check(directory.isDirectory || directory.mkdirs()) { "无法创建插件目录" }
+        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("无法创建插件目录")
         val pending = File(directory, "pending")
         try {
             pending.outputStream().use { stream ->
@@ -93,8 +107,8 @@ internal class PluginStore(private val directory: File) {
         }
     }
 
-    fun quarantine() {
-        if (catalog.isFile) catalog.renameTo(File(directory, "invalid-${System.currentTimeMillis()}"))
-        loading.delete()
+    private fun quarantine(): Pair<PluginRegistry, String> {
+        Files.move(catalog.toPath(), File(directory, "invalid-${System.currentTimeMillis()}").toPath())
+        return PluginRegistry(safe = true) to "插件目录已损坏并隔离，请从原文件重新导入。"
     }
 }

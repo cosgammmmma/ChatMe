@@ -151,8 +151,11 @@ internal fun PluginScreen(manager: PluginManager) {
             }
             PluginHint("从本地导入 JSON 模板。点击插件可查看作者、模板与数据使用范围。")
         }
-        if (!enabled) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        if (busy || (!state.ready && state.warning.isBlank())) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (state.warning.isNotBlank()) item { Text(state.warning, color = MaterialTheme.colorScheme.error) }
+        if (!state.ready && state.warning.isNotBlank()) item {
+            Button(enabled = !busy, onClick = { runAction { manager.start() } }) { Text("重试加载插件") }
+        }
         item {
             Surface(
                 shape = MaterialTheme.shapes.large,
