@@ -40,6 +40,7 @@ data class ChatOptions(
     val temperature: Float? = null,
     val topP: Float? = null,
     val maxTokens: Int? = null,
+    val includeUsage: Boolean = false,
 )
 data class ChatUsage(
     val promptTokens: Int? = null,
@@ -287,6 +288,7 @@ private class OpenAiChatRequestBody(
     override fun writeTo(sink: BufferedSink) {
         sink.writeUtf8("{\"model\":")
         sink.writeJsonString(model)
+        if (options.includeUsage) sink.writeUtf8(",\"stream_options\":{\"include_usage\":true}")
         if (effort != null) {
             sink.writeUtf8(",\"reasoning_effort\":")
             sink.writeJsonString(effort)

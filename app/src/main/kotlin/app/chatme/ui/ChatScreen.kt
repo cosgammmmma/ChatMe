@@ -109,6 +109,8 @@ private fun isImageUri(context: Context, uri: Uri): Boolean {
 
 @Composable
 internal fun ChatScreen(
+    hostModels: HostModelService,
+    activeRegistry: kotlinx.coroutines.flow.StateFlow<ExtensionRegistry>,
     pendingExport: PendingExport,
     extensions: ExtensionRegistry,
     onInsert: (ActionPreview) -> Unit,
@@ -833,7 +835,7 @@ internal fun ChatScreen(
     }
     request?.let { action ->
         if (action.valid(state, extensions)) {
-            ActionDialog(action, confirm = { preview ->
+            ActionDialog(action, hostModels, activeRegistry, confirm = { preview ->
                 request = null
                 if (action.entry.point == ExtensionPoint.MESSAGE) {
                     onInsert(preview)

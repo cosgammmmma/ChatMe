@@ -90,9 +90,11 @@ class ChatViewModel internal constructor(
         saveInput = ::saveInput,
     )
 
-    private val streamer = ChatStreamer(
+    private val adapter = ProviderAdapter(api)
+    internal val hostModels = HostModelService(db, adapter, keyFor, state)
+    private val streamer = ChatPipeline(
         db = db,
-        api = api,
+        adapter = adapter,
         keyFor = keyFor,
         pickedDir = pickedDir,
         scope = viewModelScope,

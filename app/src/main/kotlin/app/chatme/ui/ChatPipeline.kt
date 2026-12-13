@@ -15,7 +15,6 @@ import app.chatme.data.loadChatParameters
 import app.chatme.data.providerCredentials
 import app.chatme.data.resolveBranchPath
 import app.chatme.data.syncActiveBranch
-import app.chatme.net.Api
 import app.chatme.net.ChatOptions
 import app.chatme.net.ChatTurn
 import app.chatme.net.ChatUsage
@@ -40,9 +39,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal const val STREAM_UI_THROTTLE_MS = 64L
 
-internal class ChatStreamer(
+internal class ChatPipeline(
     private val db: AppDb,
-    private val api: Api,
+    private val adapter: ProviderAdapter,
     private val keyFor: (String) -> String?,
     private val pickedDir: File,
     private val scope: CoroutineScope,
@@ -141,6 +140,46 @@ internal class ChatStreamer(
         )
     }
 
+    private class PendingReply {
+        var assistant: MessageEntity? = null
+    }
+
+    private suspend fun SendTarget.prepareHistory(history: List<ChatTurn>) = withContext(Dispatchers.IO) {
+        validateRequest(history, pickedDir)
+        val budget = ContextBuilder.outputBudget(model, history, params.maxTokens)
+        copy(params = params.copy(maxTokens = budget)) to history
+    }
+
+    private fun startReply(
+        snapshot: ChatState,
+        persistDraft: Boolean = false,
+        prepare: suspend PendingReply.() -> Pair<SendTarget, List<ChatTurn>>,
+    ) {
+        state.update { it.copy(sending = true, notice = "") }
+        sendSession = snapshot.sessionKey
+        sendJob = scope.launch {
+            val pending = PendingReply()
+            var failure: String? = null
+            var status = "complete"
+            val full = StringBuffer()
+            val reasoning = StringBuffer()
+            val usage = AtomicReference<ChatUsage?>(null)
+            try {
+                val (target, history) = pending.prepare()
+                streamReply(snapshot.sessionKey, target, history, checkNotNull(pending.assistant), full, reasoning, usage)
+            } catch (e: CancellationException) {
+                status = "stopped"
+                throw e
+            } catch (e: Exception) {
+                status = "failed"
+                failure = "请求失败：${e.message}"
+            } finally {
+                finalizeReply(snapshot, pending.assistant, full, reasoning, usage.get(), status, failure,
+                    restoreDraftOnFailure = persistDraft && pending.assistant != null, persistDraft = persistDraft)
+            }
+        }
+    }
+
     fun editMessage(messageId: String, newText: String, confirmed: Boolean = false) {
         val snapshot = state.value
         val id = snapshot.conversationId ?: return
@@ -169,16 +208,7 @@ internal class ChatStreamer(
             notice(snapshot.sessionKey, "请先确认附件限制后发送")
             return
         }
-        state.update { it.copy(sending = true, notice = "") }
-        sendSession = snapshot.sessionKey
-        sendJob = scope.launch {
-            var assistant: MessageEntity? = null
-            var failure: String? = null
-            var status = "complete"
-            val full = StringBuffer()
-            val fullReasoning = StringBuffer()
-            val usageRef = AtomicReference<ChatUsage?>(null)
-            try {
+        startReply(snapshot) {
                 val sendTarget = resolveSendTarget(snapshot)
                 val currentModel = sendTarget.model
                 val allMessages = db.chat().messages(id)
@@ -210,7 +240,7 @@ internal class ChatStreamer(
                     sendTarget.systemPrompt,
                     sendTarget.params.contextMessages,
                 )
-                withContext(Dispatchers.IO) { validateRequest(history, pickedDir) }
+                val prepared = sendTarget.prepareHistory(history)
                 writes.withLock {
                     require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
                     val newPath = requestPath + newReply
@@ -232,16 +262,7 @@ internal class ChatStreamer(
                         )
                     }
                 }
-                streamReply(snapshot.sessionKey, sendTarget, history, newReply, full, fullReasoning, usageRef)
-            } catch (e: CancellationException) {
-                status = "stopped"
-                throw e
-            } catch (e: Exception) {
-                status = "failed"
-                failure = "请求失败：${e.message}"
-            } finally {
-                finalizeReply(snapshot, assistant, full, fullReasoning, usageRef.get(), status, failure, restoreDraftOnFailure = false, persistDraft = false)
-            }
+                prepared
         }
     }
 
@@ -267,16 +288,7 @@ internal class ChatStreamer(
             notice(snapshot.sessionKey, "请先确认附件限制后发送")
             return
         }
-        state.update { it.copy(sending = true, notice = "") }
-        sendSession = snapshot.sessionKey
-        sendJob = scope.launch {
-            var assistant: MessageEntity? = null
-            var failure: String? = null
-            var status = "complete"
-            val full = StringBuffer()
-            val fullReasoning = StringBuffer()
-            val usageRef = AtomicReference<ChatUsage?>(null)
-            try {
+        startReply(snapshot) {
                 val sendTarget = resolveSendTarget(snapshot)
                 val currentModel = sendTarget.model
                 val allMessages = db.chat().messages(id)
@@ -297,7 +309,7 @@ internal class ChatStreamer(
                     sendTarget.systemPrompt,
                     sendTarget.params.contextMessages,
                 )
-                withContext(Dispatchers.IO) { validateRequest(history, pickedDir) }
+                val prepared = sendTarget.prepareHistory(history)
                 val now = System.currentTimeMillis()
                 val newReply = MessageEntity(
                     UUID.randomUUID().toString(), id, userMsg.id, "assistant", "", now, true, "streaming",
@@ -321,16 +333,7 @@ internal class ChatStreamer(
                         )
                     }
                 }
-                streamReply(snapshot.sessionKey, sendTarget, history, newReply, full, fullReasoning, usageRef)
-            } catch (e: CancellationException) {
-                status = "stopped"
-                throw e
-            } catch (e: Exception) {
-                status = "failed"
-                failure = "请求失败：${e.message}"
-            } finally {
-                finalizeReply(snapshot, assistant, full, fullReasoning, usageRef.get(), status, failure, restoreDraftOnFailure = false, persistDraft = false)
-            }
+                prepared
         }
     }
 
@@ -360,17 +363,7 @@ internal class ChatStreamer(
             notice(snapshot.sessionKey, "请先确认附件限制后发送")
             return
         }
-        state.update { it.copy(sending = true, notice = "") }
-        sendSession = snapshot.sessionKey
-        sendJob = scope.launch {
-            var assistant: MessageEntity? = null
-            var userStored = false
-            var failure: String? = null
-            var status = "complete"
-            val full = StringBuffer()
-            val fullReasoning = StringBuffer()
-            val usageRef = AtomicReference<ChatUsage?>(null)
-            try {
+        startReply(snapshot, persistDraft = true) {
                 val currentFiles = withContext(Dispatchers.IO) {
                     validateFiles(snapshot.pending)
                     snapshot.pending.map { file ->
@@ -423,7 +416,7 @@ internal class ChatStreamer(
                     sendTarget.systemPrompt,
                     sendTarget.params.contextMessages,
                 )
-                withContext(Dispatchers.IO) { validateRequest(history, pickedDir) }
+                val prepared = sendTarget.prepareHistory(history)
                 val user = MessageEntity(UUID.randomUUID().toString(), id, currentPath.lastOrNull()?.id, "user", userText, now, true)
                 val reply = MessageEntity(
                     UUID.randomUUID().toString(), id, user.id, "assistant", "", now + 1, true, "streaming",
@@ -481,7 +474,6 @@ internal class ChatStreamer(
                         }
                     }
                     assistant = reply
-                    userStored = true
                     val allAfter = allMessages + user + reply
                     updateSession(snapshot.sessionKey) {
                         it.copy(
@@ -504,16 +496,7 @@ internal class ChatStreamer(
                     }
                     saveInput(snapshot.sessionKey, snapshot, null)
                 }
-                streamReply(snapshot.sessionKey, sendTarget, history, reply, full, fullReasoning, usageRef)
-            } catch (e: CancellationException) {
-                status = "stopped"
-                throw e
-            } catch (e: Exception) {
-                status = "failed"
-                failure = "请求失败：${e.message}"
-            } finally {
-                finalizeReply(snapshot, assistant, full, fullReasoning, usageRef.get(), status, failure, restoreDraftOnFailure = userStored, persistDraft = true)
-            }
+                prepared
         }
     }
 
@@ -553,17 +536,12 @@ internal class ChatStreamer(
                 }
             }
             try {
-                api.streamChat(
-                    baseUrl = target.provider.baseUrl,
-                    apiKey = target.key,
-                    model = target.model.remoteId,
-                    messages = history,
-                    effort = target.effort.takeIf { it != "default" },
+                adapter.stream(
+                    target.provider, target.key, target.model, history, target.effort,
                     onReasoningDelta = { piece ->
                         fullReasoning.append(piece)
                         if (firstToken.compareAndSet(true, false)) flushUi() else uiDirty.set(true)
                     },
-                    kind = target.provider.kind,
                     options = ChatOptions(
                         temperature = target.params.temperature,
                         topP = target.params.topP,

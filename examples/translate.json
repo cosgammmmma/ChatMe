@@ -1,0 +1,11 @@
+{
+  "id": "org.chatme.examples.translate",
+  "name": "翻译为简体中文",
+  "author": "ChatMe",
+  "description": "在预览中选择「用 AI 处理」并确认模型，或将翻译请求追加到草稿。",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "point": "message.actions",
+  "scope": "selectedMessage",
+  "template": "请将以下内容翻译为简体中文，保留原文格式，只输出译文。\n\n{{text}}"
+}

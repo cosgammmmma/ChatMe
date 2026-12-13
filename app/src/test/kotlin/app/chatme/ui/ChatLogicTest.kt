@@ -14,6 +14,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatLogicTest {
+    @Test fun pluginBudgetReservesInputAndNeverTruncatesIt() {
+        val turns = ContextBuilder.plugin("你好")
+        assertEquals(14, ContextBuilder.outputBudget(model.copy(contextWindow = 20), turns, 100))
+        assertEquals(8, ContextBuilder.outputBudget(model.copy(maxOutput = 8), turns, 100))
+        assertNull(ContextBuilder.outputBudget(model, turns, null))
+        assertTrue(runCatching { ContextBuilder.outputBudget(model.copy(contextWindow = 6), turns, 4) }.isFailure)
+        assertTrue(runCatching { ContextBuilder.plugin("中".repeat(5500)) }.isFailure)
+    }
+
     private val model = ModelEntity("m", "p", "model", "Model", "UNKNOWN", "unknown",
         null, null, "low,high", false, 1)
 

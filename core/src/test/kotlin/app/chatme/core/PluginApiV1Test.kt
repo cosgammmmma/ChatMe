@@ -101,7 +101,7 @@ class PluginApiV1Test {
     @Test fun officialExamplesInstallTogetherAndExecuteOnOneRegistry() {
         val dir = listOf(File("../examples"), File("examples")).first { it.isDirectory }
         val files = dir.walkTopDown().filter { it.isFile && it.extension == "json" }.toList()
-        assertEquals(4, files.size)
+        assertEquals(5, files.size)
         val registry = ExtensionRegistry()
         for (file in files) {
             val raw = file.readBytes().decodeToString(throwOnInvalidSequence = true)

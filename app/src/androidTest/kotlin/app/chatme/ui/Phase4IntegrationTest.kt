@@ -27,6 +27,8 @@ import app.chatme.data.serializeKeylessBackup
 import app.chatme.net.Api
 import io.ratex.RaTeXRenderer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -96,6 +98,56 @@ class Phase4IntegrationTest {
 
     private suspend fun waitFor(predicate: (ChatState) -> Boolean): ChatState =
         withTimeout(5000) { vm.state.first(predicate) }
+
+    @Test fun pluginUsesOnlyConfirmedTextAndCancelsWhenBindingChanges() = runBlocking {
+        val host = app.chatme.ExtensionHost()
+        val registry = host.active.value
+        val entry = registry.entries.single { it.point == app.chatme.core.ExtensionPoint.MESSAGE }
+        val message = MessageEntity("q", "c1", null, "user", "hello", 1, true)
+        val chat = ChatState(conversationId = "c1", sessionKey = "c1", recovering = false,
+            draft = "private-draft", systemPrompt = "private-prompt", currentLeafId = "q", messages = listOf(message))
+        val current = MutableStateFlow(chat)
+        val service = HostModelService(db, ProviderAdapter(api), { "test-key" }, current)
+        val preview = ActionRequest(registry, entry, chat, "q").render()
+        val target = service.choices().single()
+        assertEquals(0, server.requestCount)
+        val response = "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n" +
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":21,\"completion_tokens\":14}}\n\ndata: [DONE]\n\n"
+        fun reply() = MockResponse().setHeader("Content-Type", "text/event-stream").setBody(response)
+        server.enqueue(MockResponse().setResponseCode(500))
+        assertTrue(runCatching { service.invoke(preview, target, host.active) }.isFailure)
+        server.takeRequest(5, TimeUnit.SECONDS)
+        assertNull(service.lastUsage())
+        server.enqueue(reply())
+        val result = service.invoke(preview, target, host.active)
+        val body = org.json.JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertEquals("reasoner", body.getString("model"))
+        assertEquals(1, body.getJSONArray("messages").length())
+        assertEquals(preview.content, body.getJSONArray("messages").getJSONObject(0).getString("content"))
+        assertFalse(body.toString().contains("private-"))
+        assertFalse(body.toString().contains("test-key"))
+        assertEquals(2048, body.getInt("max_tokens"))
+        assertTrue(result.usage.contains("输入 21 · 输出 14"))
+        assertEquals(result.usage, service.lastUsage())
+        assertEquals("changed\n\nanswer", result.preview.appendTo(chat.copy(draft = "changed"), registry))
+        assertNull(result.preview.appendTo(chat.copy(currentLeafId = "other"), registry))
+        assertEquals(chat, current.value)
+        assertTrue(db.chat().messages("c1").isEmpty())
+        for (change in listOf<() -> Unit>(
+            { current.value = chat.copy(sessionKey = "other") },
+            { current.value = chat.copy(currentLeafId = "other") },
+            { host.replace(emptyList()) },
+        )) {
+            current.value = chat
+            server.enqueue(reply().setBodyDelay(3, TimeUnit.SECONDS))
+            val task = async(Dispatchers.Default) { service.invoke(preview, target, host.active) }
+            assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+            change()
+            withTimeout(2000) { task.join() }
+            assertTrue(task.isCancelled)
+        }
+        assertNull(result.preview.appendTo(chat, host.active.value))
+    }
 
     @Test
     fun historySearchMatchesTitleAndActiveBodyEscapesWildcardsAndScales() = runBlocking {
