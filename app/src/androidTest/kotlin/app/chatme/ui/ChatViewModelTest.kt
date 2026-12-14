@@ -466,7 +466,12 @@ class ChatViewModelTest {
     @Test
     fun restoreReloadsVisibleBranchWithoutOverwritingDraft() = runBlocking {
         open("a")
+        val peer = withContext(Dispatchers.Main) {
+            ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("a") }
+        }
+        withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading } }
         withContext(Dispatchers.Main) { vm.editDraft("本机草稿") }
+        db.admission.writes.withLock { assertEquals("本机草稿", db.chat().conversation("a")!!.draftText) }
         val backup = app.chatme.data.exportKeylessBackup(db)
         val edited = backup.copy(
             conversations = backup.conversations.map { if (it.id == "a") it.copy(currentLeafId = "m") else it },
@@ -475,6 +480,9 @@ class ChatViewModelTest {
         vm.restoreBackup(app.chatme.data.serializeKeylessBackup(edited))
         val restored = waitFor { !it.loading && it.currentLeafId == "m" }
         assertEquals("本机草稿", restored.draft)
+        val other = withTimeout(5000) { peer.state.first { !it.loading && it.currentLeafId == "m" } }
+        assertEquals(restored.messages, other.messages)
+        assertEquals(restored.draft, other.draft)
         assertTrue(restored.exportSnapshot().format(BuiltInFormat.MARKDOWN).content.contains("恢复消息"))
     }
 
@@ -729,6 +737,20 @@ class ChatViewModelTest {
         assertEquals("m2", vm.state.value.model!!.id)
     }
 
+    @Test fun failedFirstDraftCannotBeDiscardedByNavigation() = runBlocking {
+        open("a")
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_first BEFORE INSERT ON conversations BEGIN SELECT RAISE(ABORT, 'disk full simulation'); END")
+        withContext(Dispatchers.Main) { vm.newChat(); vm.editDraft("未建行") }
+        val id = waitFor { it.notice.contains("草稿保存失败") }.sessionKey
+        withContext(Dispatchers.Main) { vm.open("a"); vm.newChat() }
+        assertEquals(id, vm.state.value.sessionKey)
+        assertEquals("未建行", vm.state.value.draft)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_first")
+        withContext(Dispatchers.Main) { vm.editDraft("保存成功") }
+        db.admission.writes.withLock { assertEquals("保存成功", db.chat().conversation(id)!!.draftText) }
+        open("a")
+    }
+
     @Test fun draftFailureDoesNotEraseInput() = runBlocking {
         open("a")
         db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_draft BEFORE UPDATE ON conversations BEGIN SELECT RAISE(ABORT, 'disk full simulation'); END")
@@ -736,6 +758,14 @@ class ChatViewModelTest {
         waitFor { it.notice.contains("草稿保存失败") }
         assertEquals("磁盘失败仍保留", vm.state.value.draft)
         assertEquals("", db.chat().conversation("a")!!.draftText)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_draft")
+        val raw = app.chatme.data.serializeKeylessBackup(app.chatme.data.exportKeylessBackup(db))
+        assertTrue(runCatching { vm.restoreBackup(raw) }.exceptionOrNull()?.message?.contains("草稿") == true)
+        assertEquals("磁盘失败仍保留", vm.state.value.draft)
+        withContext(Dispatchers.Main) { vm.editDraft("重试保存") }
+        db.admission.writes.withLock { assertEquals("重试保存", db.chat().conversation("a")!!.draftText) }
+        vm.restoreBackup(raw)
+        assertEquals("重试保存", db.chat().conversation("a")!!.draftText)
     }
 
     @Test fun firstSendReusesPersistedDraftConversation() = runBlocking {

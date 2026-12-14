@@ -114,14 +114,21 @@ class Phase4IntegrationTest {
     }
 
     @Test fun calculationFollowsOriginalBranchAfterRegeneration() = runBlocking {
+        val peer = withContext(Dispatchers.Main) {
+            ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("c1") }
+        }
+        withTimeout(5000) { peer.state.first { it.conversationId == "c1" && !it.loading } }
         requestCalculation(1)
         repeat(2) { server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
             .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"answer$it\"}}]}\n\ndata: [DONE]\n\n")) }
         startCalculation()
         val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
         assertEquals(1, server.requestCount)
-        withContext(Dispatchers.Main) { vm.decideTool(call, true) }
+        withTimeout(5000) { peer.state.first { it.toolRequest === call } }
+        withContext(Dispatchers.Main) { peer.decideTool(call, true); vm.decideTool(call, false) }
         val original = waitFor { !it.sending }.messages.last()
+        assertEquals(2, server.requestCount)
+        assertEquals(original, peer.state.value.messages.last())
         assertEquals("answer0", original.text)
         assertTrue(original.toolTrace.contains("\"result\":\"42\""))
         withContext(Dispatchers.Main) { vm.regenerate(original.id) }

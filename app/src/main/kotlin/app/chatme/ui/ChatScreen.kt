@@ -925,7 +925,9 @@ internal fun PendingStrip(files: List<PendingFile>, compact: Boolean, removable:
                     var thumbnail by remember { mutableStateOf<ImageBitmap?>(null) }
                     LaunchedEffect(file.path) {
                         thumbnail = withContext(Dispatchers.IO) {
-                            try { decodeSampled(file.path, 320) } catch (_: IllegalStateException) { null }
+                            app.chatme.data.readingFiles(listOf(file.path)) {
+                                try { decodeSampled(file.path, 320) } catch (_: IllegalStateException) { null }
+                            }
                         }
                     }
                     val size = preview.size(if (compact) 44.dp else 68.dp)

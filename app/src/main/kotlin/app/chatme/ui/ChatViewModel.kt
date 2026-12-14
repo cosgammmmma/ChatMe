@@ -222,6 +222,7 @@ class ChatViewModel internal constructor(
         if (session in deletedSessions) return
         val current = _state.value
         val input = replacement ?: if (current.sessionKey == session) SessionInput(current.draft, current.pending) else inputs[session] ?: return
+        val revision = db.admission.revision(session)
         db.withTransaction {
             if (db.chat().conversation(session) == null && (input.text.isNotEmpty() || input.files.isNotEmpty())) {
                 val now = System.currentTimeMillis()
@@ -252,11 +253,14 @@ class ChatViewModel internal constructor(
                 }
             }
         }
+        db.admission.draftSaved(session, revision)
     }
+
+    private var draftSave: Job? = null
 
     private fun persistInput() {
         val snapshot = _state.value
-        viewModelScope.launch {
+        draftSave = viewModelScope.launch {
             try {
                 writes.withLock { saveInput(snapshot.sessionKey, snapshot) }
             } catch (e: CancellationException) {
@@ -267,14 +271,29 @@ class ChatViewModel internal constructor(
         }
     }
 
-    fun newChat(title: String = "") {
-        if (!db.admission.ready) return
-        val name = title.trim()
-        rememberInput()
+    private fun leaveConversation(resume: () -> Unit): Boolean {
         val previous = _state.value
-        if (previous.conversationId == null && !previous.loading && !streamer.isSendingSession(previous.sessionKey)) {
-            discardSession(previous.sessionKey)
+        val quick = previous.conversationId == null && !previous.loading && !streamer.isSendingSession(previous.sessionKey)
+        if (quick && db.admission.draftPending(previous.sessionKey)) {
+            val id = previous.sessionKey
+            val revision = db.admission.revision(id)
+            val save = draftSave
+            viewModelScope.launch {
+                save?.join()
+                if (state.value.sessionKey != id || revision != db.admission.revision(id)) return@launch
+                if (db.admission.draftPending(id)) notice(id, "草稿保存失败，请重新编辑后再切换")
+                else resume()
+            }
+            return false
         }
+        rememberInput()
+        if (quick) discardSession(previous.sessionKey)
+        return true
+    }
+
+    fun newChat(title: String = "") {
+        if (!db.admission.ready || !leaveConversation { newChat(title) }) return
+        val name = title.trim()
         loadJob?.cancel()
         _state.update {
             val inheritedIssue = if (it.routeModeId != null || it.model != null) currentSelectionIssue(it) else ""
@@ -348,11 +367,7 @@ class ChatViewModel internal constructor(
             }
             return
         }
-        if (!reload) rememberInput()
-        val previous = _state.value
-        if (previous.conversationId == null && !previous.loading && !streamer.isSendingSession(previous.sessionKey)) {
-            discardSession(previous.sessionKey)
-        }
+        if (!reload && !leaveConversation { open(id, targetMessageId) }) return
         loadJob?.cancel()
         val input = inputs[id] ?: SessionInput("", emptyList())
         _state.update {
@@ -393,64 +408,7 @@ class ChatViewModel internal constructor(
                             }
                         }
                     }
-                    val loaded = writes.withLock {
-                    check(db.admission.ticket() == epoch) { "数据已恢复，请重新打开" }
-                    val attachments = db.chat().attachments(id)
-                    if (attachments.filter { it.messageId == null } != draftRows) return@withLock false
-                    val conversation = db.chat().conversation(id) ?: error("对话已不存在")
-                    val allMessages = db.chat().messages(id)
-                    val preferredLeaf = if (!streamer.isSendingSession(id) && targetMessageId != null && allMessages.any { it.id == targetMessageId }) {
-                        descendToLeaf(allMessages, targetMessageId)
-                    } else {
-                        conversation.currentLeafId
-                    }
-                    val path = resolveBranchPath(allMessages, preferredLeaf).map { row ->
-                        unsaved.value?.takeIf { it.id == row.id }?.copy(status = "unsaved") ?: row
-                    }
-                    val leafId = path.lastOrNull()?.id
-                    if (targetMessageId != null && leafId != null && leafId != conversation.currentLeafId) {
-                        db.withTransaction {
-                            syncActiveBranch(db.chat(), id, path.map { it.id }, leafId, System.currentTimeMillis())
-                        }
-                    }
-                    val branches = computeBranchInfos(allMessages, path)
-                    val routeMode = conversation.routeModeId?.let { db.routes().getMode(it) }
-                    val modeCases = conversation.routeModeId?.let { db.routes().casesForMode(it) }.orEmpty()
-                    val routeCase = conversation.routeCaseId?.let { cid -> modeCases.firstOrNull { it.id == cid } }
-                    val effectiveProviderId = if (conversation.routeModeId != null) routeCase?.providerId else conversation.providerId
-                    val effectiveModelId = if (conversation.routeModeId != null) routeCase?.modelId else conversation.modelId
-                    val effectiveEffort = if (conversation.routeModeId != null) (routeCase?.effort ?: conversation.effort) else conversation.effort
-                    val provider = effectiveProviderId?.let { db.providers().get(it) }
-                    val models = effectiveProviderId?.let { db.models().forProvider(it) }.orEmpty()
-                    val model = models.firstOrNull { it.id == effectiveModelId }
-                    val issue = if (conversation.routeModeId != null) {
-                        resolveSelectionIssue(
-                            conversation.routeModeId, conversation.routeCaseId, routeMode, routeCase, provider, model, effectiveEffort,
-                        )
-                    } else {
-                        selectionIssue(model, effectiveEffort)
-                    }
-                    val restored = inputs[id] ?: SessionInput(conversation.draftText, files)
-                    rememberLastChat(id)
-                    updateSession(id) {
-                        it.copy(
-                            conversationTitle = conversation.title, messages = path.map { row ->
-                                activeRun.value?.visible?.takeIf { row.status == "streaming" && it.id == row.id } ?: row
-                            },
-                            providerId = effectiveProviderId, providerName = provider?.name.orEmpty(),
-                            model = model, models = models, effort = effectiveEffort,
-                            systemPrompt = conversation.systemPrompt,
-                            routeModeId = conversation.routeModeId,
-                            routeCaseId = conversation.routeCaseId,
-                            loading = false, notice = attachmentError.ifEmpty { issue },
-                            draft = restored.text, pending = restored.files,
-                            attachments = branchAttachments(path, attachments),
-                            currentLeafId = leafId, branches = branches,
-                        )
-                    }
-                    true
-                    }
-                    if (loaded) break
+                    if (publishConversation(id, targetMessageId, epoch, draftRows, files, attachmentError)) break
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -458,6 +416,62 @@ class ChatViewModel internal constructor(
                 updateSession(id) { it.copy(loading = false, notice = "读取对话失败：${e.message}") }
             }
         }
+    }
+
+    private suspend fun publishConversation(
+        id: String, targetMessageId: String?, epoch: Long, draftRows: List<AttachmentEntity>,
+        files: List<PendingFile>, attachmentError: String,
+    ) = writes.withLock {
+        check(db.admission.ticket() == epoch) { "数据已恢复，请重新打开" }
+        val attachments = db.chat().attachments(id)
+        if (attachments.filter { it.messageId == null } != draftRows) return@withLock false
+        val conversation = db.chat().conversation(id) ?: error("对话已不存在")
+        val allMessages = db.chat().messages(id)
+        val preferredLeaf = if (!streamer.isSendingSession(id) && targetMessageId != null && allMessages.any { it.id == targetMessageId }) {
+            descendToLeaf(allMessages, targetMessageId)
+        } else conversation.currentLeafId
+        val path = resolveBranchPath(allMessages, preferredLeaf).map { row ->
+            unsaved.value?.takeIf { it.id == row.id }?.copy(status = "unsaved") ?: row
+        }
+        val leafId = path.lastOrNull()?.id
+        val branches = computeBranchInfos(allMessages, path)
+        val historyFiles = branchAttachments(path, attachments)
+        if (targetMessageId != null && leafId != null && leafId != conversation.currentLeafId) {
+            db.withTransaction {
+                syncActiveBranch(db.chat(), id, path.map { it.id }, leafId, System.currentTimeMillis())
+            }
+            project(id) { it.copy(messages = path, currentLeafId = leafId, branches = branches, attachments = historyFiles) }
+        }
+        val routeMode = conversation.routeModeId?.let { db.routes().getMode(it) }
+        val modeCases = conversation.routeModeId?.let { db.routes().casesForMode(it) }.orEmpty()
+        val routeCase = conversation.routeCaseId?.let { cid -> modeCases.firstOrNull { it.id == cid } }
+        val effectiveProviderId = if (conversation.routeModeId != null) routeCase?.providerId else conversation.providerId
+        val effectiveModelId = if (conversation.routeModeId != null) routeCase?.modelId else conversation.modelId
+        val effectiveEffort = if (conversation.routeModeId != null) (routeCase?.effort ?: conversation.effort) else conversation.effort
+        val provider = effectiveProviderId?.let { db.providers().get(it) }
+        val models = effectiveProviderId?.let { db.models().forProvider(it) }.orEmpty()
+        val model = models.firstOrNull { it.id == effectiveModelId }
+        val issue = if (conversation.routeModeId != null) {
+            resolveSelectionIssue(conversation.routeModeId, conversation.routeCaseId, routeMode, routeCase, provider, model, effectiveEffort)
+        } else selectionIssue(model, effectiveEffort)
+        rememberLastChat(id)
+        val restored = SessionInput(inputs[id]?.text ?: conversation.draftText, files)
+        inputs[id] = restored
+        updateSession(id) {
+            it.copy(
+                conversationTitle = conversation.title, messages = path.map { row ->
+                    activeRun.value?.visible?.takeIf { row.status == "streaming" && it.id == row.id } ?: row
+                },
+                providerId = effectiveProviderId, providerName = provider?.name.orEmpty(),
+                model = model, models = models, effort = effectiveEffort,
+                systemPrompt = conversation.systemPrompt,
+                routeModeId = conversation.routeModeId, routeCaseId = conversation.routeCaseId,
+                loading = false, notice = attachmentError.ifEmpty { issue },
+                draft = restored.text, pending = restored.files, attachments = historyFiles,
+                currentLeafId = leafId, branches = branches,
+            )
+        }
+        true
     }
 
     fun pickModel(providerId: String, modelId: String) {
@@ -676,8 +690,7 @@ class ChatViewModel internal constructor(
     }
 
     fun editDraft(text: String) {
-        if (!db.admission.ready || db.admission.restoring || _state.value.recovering || _state.value.loading || _state.value.sessionKey in deletedSessions) return
-        db.admission.edited(_state.value.sessionKey)
+        if (_state.value.recovering || _state.value.loading || !db.admission.editing(_state.value.sessionKey)) return
         project(_state.value.sessionKey) { it.copy(draft = text) }
         persistInput()
     }
@@ -698,6 +711,7 @@ class ChatViewModel internal constructor(
                 writes.withLock {
                     if (db.chat().conversation(session) != null) return@withLock
                     deletedSessions.add(session)
+                    db.admission.draftSaved(session, db.admission.revision(session))
                     val inputFiles = inputs.remove(session)?.files.orEmpty()
                     val files = db.chat().attachments(session)
                     db.chat().deleteAttachments(session)
@@ -745,6 +759,7 @@ class ChatViewModel internal constructor(
                                 db.chat().deleteConversation(id)
                             }
                             committed = true
+                            db.admission.draftSaved(id, db.admission.revision(id))
                             if (unsaved.value?.conversationId == id) unsaved.value = null
                             for (vm in peers()) {
                                 if (vm._state.value.sessionKey == id) vm.newChat()

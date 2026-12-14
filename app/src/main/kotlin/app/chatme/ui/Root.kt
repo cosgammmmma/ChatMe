@@ -61,7 +61,7 @@ fun Root(app: ChatMeApp) {
 private fun SessionRoot(app: ChatMeApp, epoch: Long) {
     val vm: ChatViewModel = viewModel(factory = ChatViewModel.factory(app))
     val state by vm.state.collectAsState()
-    val run by vm.activeRun.collectAsState()
+    val run = vm.activeRun.collectAsState().value
     val approval by app.db.admission.approval.collectAsState()
     val unsaved by vm.unsaved.collectAsState()
     if (!app.db.admission.ready) {

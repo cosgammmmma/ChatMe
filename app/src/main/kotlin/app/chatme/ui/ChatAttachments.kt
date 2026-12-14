@@ -56,7 +56,7 @@ internal class ChatAttachmentManager(
                 withContext(Dispatchers.IO) { copied = copyPicked(context, uri, image) }
                 check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
                 transferred = true
-                storeAttachment(session, checkNotNull(copied))
+                storeAttachment(session, checkNotNull(copied), epoch)
             } catch (e: TimeoutCancellationException) {
                 notice(session, "附件读取超过 30 秒，未添加此文件")
             } catch (e: CancellationException) {
@@ -74,47 +74,49 @@ internal class ChatAttachmentManager(
     }
 
     fun attach(session: String, file: PendingFile) {
-        scope.launch { storeAttachment(session, file) }
+        val epoch = db.admission.restored.value
+        scope.launch { storeAttachment(session, file, epoch) }
     }
 
-    private suspend fun storeAttachment(session: String, file: PendingFile) {
+    private suspend fun storeAttachment(session: String, file: PendingFile, epoch: Long) {
         var kept = false
         try {
-            val epoch = db.admission.ticket()
+            check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
             app.chatme.data.readingFiles(file.allLocalPaths()) {
-            val inspected = withContext(Dispatchers.IO) {
-                require(File(file.path).canonicalFile.parentFile == pickedDir.canonicalFile) { "附件路径无效" }
-                (if (file.doc != null) file else inspectPicked(file)).freezeDocument()
-            }
-            while (!kept) {
-                val existing = if (state.value.sessionKey == session) state.value.pending else inputs[session]?.files.orEmpty()
-                withContext(Dispatchers.IO) {
-                    app.chatme.data.readingFiles(existing.map { it.path }) {
-                        validateFiles(existing + file)
-                        val digest = fileDigest(file.path)
-                        require(existing.none { fileDigest(it.path) == digest }) { "同一内容的附件已添加，请勿重复选择" }
+                val inspected = withContext(Dispatchers.IO) {
+                    require(File(file.path).canonicalFile.parentFile == pickedDir.canonicalFile) { "附件路径无效" }
+                    (if (file.doc != null) file else inspectPicked(file)).freezeDocument()
+                }
+                while (!kept) {
+                    val existing = if (state.value.sessionKey == session) state.value.pending else inputs[session]?.files.orEmpty()
+                    withContext(Dispatchers.IO) {
+                        app.chatme.data.readingFiles(existing.map { it.path }) {
+                            validateFiles(existing + file)
+                            val digest = fileDigest(file.path)
+                            require(existing.none { fileDigest(it.path) == digest }) { "同一内容的附件已添加，请勿重复选择" }
+                        }
+                    }
+                    writes.withLock {
+                        check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
+                        require(!state.value.recovering) { "本地数据尚未恢复" }
+                        require(session !in deletedSessions) { "原对话已删除或已放弃" }
+                        val currentInput = if (state.value.sessionKey == session && !state.value.loading)
+                            SessionInput(state.value.draft, state.value.pending)
+                        else requireNotNull(inputs[session]) { "请等待对话加载完成" }
+                        if (currentInput.files != existing) return@withLock
+                        withContext(NonCancellable) {
+                            saveInput(session, state.value, currentInput.copy(files = currentInput.files + inspected))
+                            db.admission.edited(session)
+                            updateSession(session) {
+                                it.copy(
+                                    pending = it.pending + inspected,
+                                    notice = if (inspected.doc?.ready == false) inspected.doc.blockingReason else it.notice,
+                                )
+                            }
+                            kept = true
+                        }
                     }
                 }
-                writes.withLock {
-                check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
-                require(!state.value.recovering) { "本地数据尚未恢复" }
-                require(session !in deletedSessions) { "原对话已删除或已放弃" }
-                val currentInput = if (state.value.sessionKey == session) SessionInput(state.value.draft, state.value.pending)
-                    else inputs[session] ?: SessionInput("", emptyList())
-                if (currentInput.files != existing) return@withLock
-                withContext(NonCancellable) {
-                    saveInput(session, state.value, currentInput.copy(files = currentInput.files + inspected))
-                    db.admission.edited(session)
-                    updateSession(session) {
-                            it.copy(
-                                pending = it.pending + inspected,
-                                notice = if (inspected.doc?.ready == false) inspected.doc.blockingReason else it.notice,
-                            )
-                    }
-                    kept = true
-                }
-                }
-            }
             }
         } catch (e: CancellationException) {
             throw e
@@ -168,10 +170,10 @@ internal class ChatAttachmentManager(
                         saveInput(session, snapshot, SessionInput(text, replaced))
                         db.admission.edited(session)
                         updateSession(session) {
-                                it.copy(
-                                    pending = replaced,
-                                    notice = updated.doc?.takeUnless { doc -> doc.ready }?.blockingReason.orEmpty(),
-                                )
+                            it.copy(
+                                pending = replaced,
+                                notice = updated.doc?.takeUnless { doc -> doc.ready }?.blockingReason.orEmpty(),
+                            )
                         }
                         applied = true
                         cleanupUnusedFiles(db, pickedDir, oldImages, extraRetained = createdImages.toSet())

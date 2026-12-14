@@ -521,6 +521,7 @@ internal class ChatPipeline(
                         }
                     }
                     val allAfter = allMessages + user + reply
+                    db.admission.draftSaved(id, checkNotNull(revision))
                     updateSession(snapshot.sessionKey) {
                         it.copy(
                             conversationId = id,
@@ -700,6 +701,7 @@ internal class ChatPipeline(
                 try {
                     writes.withLock {
                         if (restoreRevision == db.admission.revision(snapshot.sessionKey)) {
+                            if (!db.admission.editing(snapshot.sessionKey)) return@withLock
                             restoreInput(snapshot)
                             saveInput(snapshot.sessionKey, snapshot, null)
                         }
@@ -725,10 +727,10 @@ internal class ChatPipeline(
 
     private fun restoreInput(snapshot: ChatState) {
         updateSession(snapshot.sessionKey) {
-                it.copy(
-                    draft = it.draft.ifBlank { snapshot.draft },
-                    pending = (it.pending + snapshot.pending).distinctBy { file -> file.path },
-                )
+            it.copy(
+                draft = it.draft.ifBlank { snapshot.draft },
+                pending = (it.pending + snapshot.pending).distinctBy { file -> file.path },
+            )
         }
     }
 }

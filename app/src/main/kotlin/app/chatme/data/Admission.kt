@@ -47,6 +47,7 @@ internal class Admission {
         synchronized(this@Admission) {
             check(ready && !restoring && writers == 0 && active.value == null) { "正在写入或生成，请稍后重试" }
             check(unsaved.value == null) { "请先保存未落盘的回复" }
+            check(dirtyDrafts.isEmpty()) { "有草稿尚未保存，请重新编辑保存后再恢复" }
             restoring = true
         }
         var committed = false
@@ -63,6 +64,17 @@ internal class Admission {
         }
     }
     val deleted = mutableSetOf<String>()
+    private val dirtyDrafts = mutableSetOf<String>()
+    @Synchronized fun draftPending(id: String) = id in dirtyDrafts
+    @Synchronized fun editing(id: String): Boolean {
+        if (!ready || restoring || id in deleted) return false
+        dirtyDrafts.add(id)
+        edited(id)
+        return true
+    }
+    @Synchronized fun draftSaved(id: String, expected: Long) {
+        if (revision(id) == expected) dirtyDrafts.remove(id)
+    }
     private val revisions = mutableMapOf<String, Long>()
     fun revision(id: String) = revisions[id] ?: 0L
     fun edited(id: String) { revisions[id] = revision(id) + 1 }
