@@ -81,24 +81,28 @@ internal class ChatAttachmentManager(
         var kept = false
         try {
             val epoch = db.admission.ticket()
+            app.chatme.data.readingFiles(file.allLocalPaths()) {
             val inspected = withContext(Dispatchers.IO) {
                 require(File(file.path).canonicalFile.parentFile == pickedDir.canonicalFile) { "附件路径无效" }
                 (if (file.doc != null) file else inspectPicked(file)).freezeDocument()
             }
-            writes.withLock {
+            while (!kept) {
+                val existing = if (state.value.sessionKey == session) state.value.pending else inputs[session]?.files.orEmpty()
+                withContext(Dispatchers.IO) {
+                    app.chatme.data.readingFiles(existing.map { it.path }) {
+                        validateFiles(existing + file)
+                        val digest = fileDigest(file.path)
+                        require(existing.none { fileDigest(it.path) == digest }) { "同一内容的附件已添加，请勿重复选择" }
+                    }
+                }
+                writes.withLock {
                 check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
                 require(!state.value.recovering) { "本地数据尚未恢复" }
                 require(session !in deletedSessions) { "原对话已删除或已放弃" }
-                val existing = if (state.value.sessionKey == session) state.value.pending else inputs[session]?.files.orEmpty()
-                withContext(Dispatchers.IO) {
-                    validateFiles(existing + file)
-                    val digest = fileDigest(file.path)
-                    require(existing.none { fileDigest(it.path) == digest }) { "同一内容的附件已添加，请勿重复选择" }
-                }
-                require(session !in deletedSessions) { "原对话已删除或已放弃" }
+                val currentInput = if (state.value.sessionKey == session) SessionInput(state.value.draft, state.value.pending)
+                    else inputs[session] ?: SessionInput("", emptyList())
+                if (currentInput.files != existing) return@withLock
                 withContext(NonCancellable) {
-                    val currentInput = if (state.value.sessionKey == session) SessionInput(state.value.draft, state.value.pending)
-                        else inputs[session] ?: SessionInput("", emptyList())
                     saveInput(session, state.value, currentInput.copy(files = currentInput.files + inspected))
                     db.admission.edited(session)
                     updateSession(session) {
@@ -109,6 +113,8 @@ internal class ChatAttachmentManager(
                     }
                     kept = true
                 }
+                }
+            }
             }
         } catch (e: CancellationException) {
             throw e
@@ -138,7 +144,7 @@ internal class ChatAttachmentManager(
             var createdImages = emptyList<String>()
             var applied = false
             try {
-                val parsed = withContext(Dispatchers.IO) { app.chatme.data.readingFiles(listOf(path)) {
+                val updated = withContext(Dispatchers.IO) { app.chatme.data.readingFiles(listOf(path)) {
                     val before = fileDigest(path)
                     val result = if (meta.kind == "pdf") {
                         inspectPdf(File(target.path), pageSpec = rangeSpec, mode = mode, pickedDir = pickedDir, ocr = ocr)
@@ -147,17 +153,15 @@ internal class ChatAttachmentManager(
                     }
                     // Dispatch back to the UI can be cancelled after the renderer returns.
                     createdImages = result.meta.renderedImages
-                    check(before == fileDigest(path)) { "文档已变化，请重新确认" }
-                    result
+                    val frozen = target.copy(bytes = File(path).length(), text = result.text, doc = result.meta).freezeDocument()
+                    check(before.joinToString(",") == frozen.doc!!.digests.first()) { "文档已变化，请重新确认" }
+                    frozen
                 } }
-                val updated = withContext(Dispatchers.IO) {
-                    target.copy(bytes = File(target.path).length(), text = parsed.text, doc = parsed.meta).freezeDocument()
-                }
                 withContext(NonCancellable) {
                     writes.withLock {
                         val currentList = if (state.value.sessionKey == session) state.value.pending else inputs[session]?.files.orEmpty()
                         check(epoch == db.admission.ticket()) { "数据已恢复，请重新配置文档" }
-                        if (session in deletedSessions || currentList.none { it.path == path }) return@withLock
+                        if (session in deletedSessions || currentList.none { it === target }) return@withLock
                         val oldImages = currentList.first { it.path == path }.doc?.renderedImages.orEmpty()
                         val replaced = currentList.map { if (it.path == path) updated else it }
                         val text = if (state.value.sessionKey == session) state.value.draft else inputs.getValue(session).text
@@ -166,7 +170,7 @@ internal class ChatAttachmentManager(
                         updateSession(session) {
                                 it.copy(
                                     pending = replaced,
-                                    notice = if (!parsed.meta.ready) parsed.meta.blockingReason else "",
+                                    notice = updated.doc?.takeUnless { doc -> doc.ready }?.blockingReason.orEmpty(),
                                 )
                         }
                         applied = true

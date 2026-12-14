@@ -372,7 +372,31 @@ class ChatViewModel internal constructor(
         }
         loadJob = viewModelScope.launch {
             try {
-                writes.withLock {
+                val epoch = db.admission.ticket()
+                while (true) {
+                    val draftRows = db.chat().attachments(id).filter { it.messageId == null }
+                    var attachmentError = ""
+                    val files = withContext(Dispatchers.IO) {
+                        app.chatme.data.readingFiles(draftRows.map { it.localPath }) {
+                            draftRows.filterNot { it.id.startsWith("page:") }.map { attachment ->
+                                val file = PendingFile(attachment.name, attachment.mime, attachment.localPath)
+                                try {
+                                    file.restoreDocument(attachment.draftDocument, pickedDir)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    attachmentError = "草稿附件不可读，请移除后重选：${e.message}"
+                                    if (file.mime == PDF_MIME || file.mime == DOCX_MIME || attachment.draftDocument != null)
+                                        file.copy(doc = DocMeta(if (file.mime == PDF_MIME) "pdf" else "docx", 0, ready = false, blockingReason = attachmentError))
+                                    else file
+                                }
+                            }
+                        }
+                    }
+                    val loaded = writes.withLock {
+                    check(db.admission.ticket() == epoch) { "数据已恢复，请重新打开" }
+                    val attachments = db.chat().attachments(id)
+                    if (attachments.filter { it.messageId == null } != draftRows) return@withLock false
                     val conversation = db.chat().conversation(id) ?: error("对话已不存在")
                     val allMessages = db.chat().messages(id)
                     val preferredLeaf = if (!streamer.isSendingSession(id) && targetMessageId != null && allMessages.any { it.id == targetMessageId }) {
@@ -406,23 +430,6 @@ class ChatViewModel internal constructor(
                     } else {
                         selectionIssue(model, effectiveEffort)
                     }
-                    val attachments = db.chat().attachments(id)
-                    var attachmentError = ""
-                    val files = withContext(Dispatchers.IO) {
-                        attachments.filter { it.messageId == null && !it.id.startsWith("page:") }.map { attachment ->
-                            val file = PendingFile(attachment.name, attachment.mime, attachment.localPath)
-                            try {
-                                file.restoreDocument(attachment.draftDocument, pickedDir)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                attachmentError = "草稿附件不可读，请移除后重选：${e.message}"
-                                if (file.mime == PDF_MIME || file.mime == DOCX_MIME || attachment.draftDocument != null)
-                                    file.copy(doc = DocMeta(if (file.mime == PDF_MIME) "pdf" else "docx", 0, ready = false, blockingReason = attachmentError))
-                                else file
-                            }
-                        }
-                    }
                     val restored = inputs[id] ?: SessionInput(conversation.draftText, files)
                     rememberLastChat(id)
                     updateSession(id) {
@@ -441,6 +448,9 @@ class ChatViewModel internal constructor(
                             currentLeafId = leafId, branches = branches,
                         )
                     }
+                    true
+                    }
+                    if (loaded) break
                 }
             } catch (e: CancellationException) {
                 throw e

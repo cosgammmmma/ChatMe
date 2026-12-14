@@ -196,6 +196,41 @@ class DocumentIntegrationTest {
         assertTrue(job.isCancelled)
     }
 
+    @Test fun pausedOcrDoesNotBlockDraftOrResurrectRemovedSource() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).build()
+        val store = ViewModelStore()
+        val started = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        try {
+            for (id in listOf("a", "b")) db.chat().upsertConversation(ConversationEntity(id, id, null, null, 1, 1))
+            suspend fun window(id: String) = withContext(Dispatchers.Main) {
+                ChatViewModel(db, Api(), { null }, { "" }, pickedDir, { "" }, ocr = {
+                    started.complete(Unit); resume.await(); "late"
+                }).also { store.put(id, it); it.open(id) }
+            }
+            val a = window("a")
+            val b = window("b")
+            val pdf = createScannedPdf(listOf("pause"))
+            withTimeout(10000) {
+                a.state.first { !it.loading && !it.recovering }
+                b.state.first { !it.loading && !it.recovering }
+                withContext(Dispatchers.Main) { a.attach("a", PendingFile("slow.pdf", PDF_MIME, pdf.path)) }
+                a.state.first { it.pending.isNotEmpty() }
+                withContext(Dispatchers.Main) { a.configureDocument(pdf.path, PdfMode.OCR, "1") }
+                started.await()
+                withContext(Dispatchers.Main) { b.editDraft("independent"); a.removeAttachment(pdf.path) }
+                db.admission.writes.withLock {
+                    assertEquals("independent", db.chat().conversation("b")!!.draftText)
+                    assertTrue(db.chat().attachments("a").isEmpty())
+                    assertTrue(pdf.exists())
+                }
+                resume.complete(Unit)
+                a.state.first { !it.importing }
+                assertTrue(db.chat().attachments("a").isEmpty())
+            }
+        } finally { resume.complete(Unit); store.clearAndJoin(); db.close() }
+    }
+
     @Test fun documentDraftRestoresExactUnitsAndRejectsChangedSource() = runBlocking {
         val pdf = createTextPdf(listOf("FIRST", "SECOND"))
         val docx = File(pickedDir, "selection.docx").apply {
