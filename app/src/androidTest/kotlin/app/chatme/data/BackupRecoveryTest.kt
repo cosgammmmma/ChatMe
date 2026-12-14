@@ -149,7 +149,7 @@ class BackupRecoveryTest {
         }
     }
 
-    @Test fun currentMergeReplacesSameIdTerminalButKeepsLocalDescendantAndDraft() = runBlocking {
+    @Test fun explicitBackupChoiceReplacesTerminalButKeepsLocalDescendantAndDraft() = runBlocking {
         val db = newDb()
         try {
             val child = question.copy(id = "child", parentId = reply.id, createdAt = 5)
@@ -159,12 +159,59 @@ class BackupRecoveryTest {
             db.chat().upsertMessage(child)
             val backup = KeylessBackup(3, listOf(provider), emptyList(), listOf(conversation),
                 listOf(question, reply), emptyList(), emptyList(), emptyList())
-            importKeylessBackup(db, serializeKeylessBackup(backup))
+            val before = snapshot(db)
+            val plan = previewRestore(db, serializeKeylessBackup(backup))
+            assertEquals(1, plan.differences.size)
+            assertEquals(before, snapshot(db))
+            assertTrue(runCatching { applyRestore(db, plan, null) }.isFailure)
+            assertEquals(before, snapshot(db))
+            applyRestore(db, plan, ConflictChoice.BACKUP)
             assertEquals(conversation, db.chat().conversation("c"))
             assertEquals(listOf(question, reply, child.copy(active = false)), db.chat().messages("c"))
         } finally {
             db.close()
         }
+    }
+
+    @Test fun promptAndMessagePreviewRechecksLocalDataAndRollsBackFailedBatch() = runBlocking {
+        val db = newDb()
+        try {
+            db.chat().upsertConversation(conversation)
+            db.chat().upsertMessage(question)
+            db.chat().upsertMessage(reply)
+            val prompt = PromptEntity(8, "标题", "本机")
+            db.prompts().upsert(prompt)
+            val raw = serializeKeylessBackup(KeylessBackup(3, listOf(provider), emptyList(), listOf(conversation),
+                listOf(question, reply.copy(status = "interrupted")), emptyList(), emptyList(), emptyList(), listOf(prompt.copy(body = "备份"))))
+            val plan = previewRestore(db, raw)
+            assertEquals(2, plan.differences.size)
+            db.chat().updateDraft("c", "changed", 6)
+            assertTrue(runCatching { applyRestore(db, plan, ConflictChoice.BACKUP) }.isFailure)
+            val fresh = previewRestore(db, raw)
+            val before = snapshot(db)
+            db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_prompt BEFORE INSERT ON prompts BEGIN SELECT RAISE(ABORT,'prompt'); END")
+            assertTrue(runCatching { applyRestore(db, fresh, ConflictChoice.BACKUP) }.isFailure)
+            assertEquals(before, snapshot(db))
+            applyRestore(db, fresh, ConflictChoice.LOCAL)
+            assertEquals(reply, db.chat().messages("c").last())
+            assertEquals(prompt, db.prompts().all().single())
+            assertEquals("changed", db.chat().conversation("c")!!.draftText)
+        } finally { db.close() }
+    }
+
+    @Test fun restoreRejectsLiveWritersAndStaleCommits() = runBlocking {
+        val db = newDb()
+        try {
+            val gate = db.admission
+            val epoch = gate.ticket()
+            gate.write { assertTrue(runCatching { gate.restore { error("must not enter") } }.exceptionOrNull()?.message?.contains("正在写入") == true) }
+            gate.restore {
+                assertTrue(runCatching { saveGlobalSystemPrompt(db, "late") }.isFailure)
+                assertFalse(gate.claim(ReplyRun("c", null, kotlinx.coroutines.Job())))
+            }
+            assertTrue(runCatching { gate.write(epoch) { saveGlobalSystemPrompt(db, "late") } }.isFailure)
+            assertNull(db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT))
+        } finally { db.close() }
     }
 
     @Test fun draftFileLivesUntilLastOwnerReleasesIt() = runBlocking {
@@ -186,6 +233,10 @@ class BackupRecoveryTest {
             assertTrue(file.exists())
             assertEquals("other", db.chat().allAttachments().single().conversationId)
             db.chat().deleteDraftAttachment("other", file.path)
+            readingFiles(listOf(file.path)) {
+                cleanupUnusedFiles(db, dir, listOf(file.path))
+                assertTrue(file.exists())
+            }
             cleanupUnusedFiles(db, dir, listOf(file.path), setOf(File(dir, "./shared.txt").path))
             assertTrue(file.exists())
             val outside = File.createTempFile("outside", null, context.cacheDir)

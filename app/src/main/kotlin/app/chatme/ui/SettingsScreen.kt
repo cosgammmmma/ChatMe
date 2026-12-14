@@ -120,6 +120,9 @@ import app.chatme.data.deleteRouteMode
 import app.chatme.data.exportKeylessBackup
 import app.chatme.data.gearsOf
 import app.chatme.data.BackupSummary
+import app.chatme.data.RestorePreview
+import app.chatme.data.ConflictChoice
+import app.chatme.data.previewRestore
 import app.chatme.data.refreshOne
 import app.chatme.data.resetKeys
 import app.chatme.data.saveChatParameters
@@ -171,7 +174,7 @@ private val protocolOptions = listOf(
 @Composable
 fun SettingsScreen(
     app: ChatMeApp,
-    restore: suspend (String) -> BackupSummary,
+    restore: suspend (RestorePreview, ConflictChoice?) -> BackupSummary,
     initialTab: Int = 0,
     onCustomStyle: () -> Unit = {},
     onOpenPrompts: () -> Unit = {},
@@ -382,12 +385,13 @@ private fun ProvidersAndModelsTab(
                     busy = true
                     scope.launch {
                         try {
+                            val epoch = app.db.admission.ticket()
                             val secret = if (key.isBlank() && selected != null) {
                                 withContext(Dispatchers.IO) { app.keys.get(selected.id) }
                                     ?: if (isLocalHttpUrl(url)) "" else error("原密钥不可用，请重新填写")
                             } else key
                             val input = ProviderInput.parse(name, url, secret, kind)
-                            val saved = saveProvider(app.db, app.keys, selected?.id, input)
+                            val saved = app.db.admission.write(epoch) { saveProvider(app.db, app.keys, selected?.id, input) }
                             selectedId = saved.id
                             name = saved.name
                             url = saved.baseUrl
@@ -1181,7 +1185,7 @@ private fun NewChatDefaults(app: ChatMeApp, providers: List<ProviderEntity>, mod
 }
 
 @Composable
-private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspend (String) -> BackupSummary,
+private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspend (RestorePreview, ConflictChoice?) -> BackupSummary,
                              defaults: @Composable () -> Unit) {
     val context = LocalContext.current
     val savedTemp by app.db.settings().observe(KEY_TEMPERATURE).collectAsState(null)
@@ -1293,14 +1297,39 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
             confirmButton = { TextButton(enabled = ids.isNotEmpty() && !busy, onClick = { prepareBackup(ids) }) { Text("计算大小") } },
         )
     }
+    var preview by remember { mutableStateOf<RestorePreview?>(null) }
+    preview?.let { plan ->
+        fun apply(choice: ConflictChoice?) {
+            preview = null
+            busy = true
+            scope.launch {
+                try {
+                    val summary = restore(plan, choice)
+                    backupNote = "恢复成功：${summary.providers} 个服务、${summary.models} 个模型、${summary.conversations} 个对话、${summary.messages} 条消息、${summary.routeModes} 个路由模式。请核对服务密钥。"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    backupNote = "恢复失败：${e.message}"
+                } finally { busy = false }
+            }
+        }
+        AlertDialog(onDismissRequest = { preview = null }, title = { Text("恢复备份 · ${plan.differences.size} 项冲突") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("选择将应用于全部冲突消息和提示词。其他数据按备份合并，本机草稿保留。")
+                plan.differences.forEach { Text(it, Modifier.padding(vertical = 8.dp)) }
+            } },
+            confirmButton = {
+                if (plan.differences.isNotEmpty()) TextButton(onClick = { apply(ConflictChoice.LOCAL) }) { Text("保留本机") }
+                TextButton(onClick = { apply(ConflictChoice.BACKUP) }) { Text("采用备份") }
+            }, dismissButton = { TextButton(onClick = { preview = null }) { Text("取消整批") } })
+    }
     val restoreBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             busy = true
             scope.launch {
                 try {
                     val raw = readUtf8FromUri(context, uri, MAX_BACKUP_CHARS)
-                    val summary = restore(raw)
-                    backupNote = "恢复成功：${summary.providers} 个服务、${summary.models} 个模型、${summary.conversations} 个对话、${summary.messages} 条消息、${summary.routeModes} 个路由模式。请到「服务与模型」重新填写公网服务 API 密钥。"
+                    preview = previewRestore(app.db, raw)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

@@ -102,7 +102,7 @@ fun Root(app: ChatMeApp) {
                 else -> ""
             }
             PromptScreen(
-                dao = app.db.prompts(),
+                db = app.db,
                 modelName = state.model?.displayName,
                 overrideNote = overrideNote,
                 onClose = { prompts = false },
@@ -233,7 +233,7 @@ fun Root(app: ChatMeApp) {
             else -> ""
         }
         PromptScreen(
-            dao = app.db.prompts(),
+            db = app.db,
             modelName = state.model?.displayName,
             overrideNote = overrideNote,
             onClose = { prompts = false },

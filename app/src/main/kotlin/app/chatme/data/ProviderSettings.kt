@@ -60,13 +60,17 @@ internal suspend fun providerCredentials(db: AppDb, id: String, keyFor: (String)
         }
     }
 
-internal suspend fun resetKeys(db: AppDb, keys: Keys) = providerWrites.withLock {
+private suspend fun <T> AppDb.changeProvider(action: suspend () -> T) = admission.write {
+    providerWrites.withLock { action() }
+}
+
+internal suspend fun resetKeys(db: AppDb, keys: Keys) = db.changeProvider {
     db.admission.keyEpoch++
     withContext(Dispatchers.IO + NonCancellable) { keys.reset() }
 }
 
 internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, input: ProviderInput): ProviderEntity =
-    providerWrites.withLock {
+    db.changeProvider {
         withContext(Dispatchers.IO + NonCancellable) {
             val old = id?.let { db.providers().get(it) ?: error("供应商已删除") }
             val providerId = old?.id ?: UUID.randomUUID().toString()
@@ -96,7 +100,7 @@ internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, input: Pro
         }
     }
 
-internal suspend fun deleteProvider(db: AppDb, keys: Keys, id: String) = providerWrites.withLock {
+internal suspend fun deleteProvider(db: AppDb, keys: Keys, id: String) = db.changeProvider {
     withContext(Dispatchers.IO + NonCancellable) {
         val oldKey = keys.get(id)
         db.admission.bindings[id] = (db.admission.bindings[id] ?: 0L) + 1

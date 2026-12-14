@@ -62,11 +62,13 @@ private enum class PromptPage(val title: String) {
 
 @Composable
 internal fun PromptScreen(
-    dao: PromptDao,
+    db: app.chatme.data.AppDb,
     modelName: String?,
     overrideNote: String = "",
     onClose: () -> Unit,
 ) {
+    val dao = db.prompts()
+    val epoch = remember(db) { db.admission.restored.value }
     val prompts by remember(dao) { dao.observe() }.collectAsState(initial = null)
     var page by rememberSaveable { mutableStateOf(PromptPage.LIST) }
     var editingId by rememberSaveable { mutableLongStateOf(0L) }
@@ -91,7 +93,7 @@ internal fun PromptScreen(
         error = ""
         scope.launch {
             try {
-                action()
+                db.admission.write(epoch, action)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -25,11 +25,15 @@ internal fun List<AppSettingEntity>.chatDefaults(): ChatDefaults {
     return ChatDefaults(value(KEY_DEFAULT_MODEL), value(KEY_DEFAULT_EFFORT), value(KEY_DEFAULT_CASE))
 }
 
-internal suspend fun saveChatDefaults(db: AppDb, defaults: ChatDefaults) = db.withTransaction {
+private suspend fun <T> AppDb.setting(action: suspend () -> T): T = admission.write {
+    withContext(Dispatchers.IO + NonCancellable) { action() }
+}
+
+internal suspend fun saveChatDefaults(db: AppDb, defaults: ChatDefaults) = db.setting { db.withTransaction {
     db.settings().upsert(AppSettingEntity(KEY_DEFAULT_MODEL, defaults.modelId))
     db.settings().upsert(AppSettingEntity(KEY_DEFAULT_EFFORT, defaults.effort))
     db.settings().upsert(AppSettingEntity(KEY_DEFAULT_CASE, defaults.caseId))
-}
+} }
 const val MAX_SYSTEM_PROMPT_CHARS = 16_000
 const val MAX_OUTPUT_TOKENS_LIMIT = 1_000_000
 const val MAX_CONTEXT_MESSAGES_LIMIT = 200
@@ -84,7 +88,7 @@ internal suspend fun loadChatParameters(db: AppDb): ChatParameters = withContext
 }
 
 internal suspend fun saveChatParameters(db: AppDb, params: ChatParameters) =
-    withContext(Dispatchers.IO + NonCancellable) {
+    db.setting {
         db.withTransaction {
             db.settings().upsert(AppSettingEntity(KEY_TEMPERATURE, params.temperature?.toString().orEmpty()))
             db.settings().upsert(AppSettingEntity(KEY_TOP_P, params.topP?.toString().orEmpty()))
@@ -191,7 +195,7 @@ class RouteModeInput private constructor(
 }
 
 internal suspend fun saveGlobalSystemPrompt(db: AppDb, rawPrompt: String): String =
-    withContext(Dispatchers.IO + NonCancellable) {
+    db.setting {
         val normalized = normalizeSystemPrompt(rawPrompt)
         db.settings().upsert(AppSettingEntity(KEY_GLOBAL_SYSTEM_PROMPT, normalized))
         normalized
@@ -202,7 +206,7 @@ internal suspend fun saveManualModel(
     providerId: String,
     existingId: String?,
     input: ManualModelInput,
-): ModelEntity = withContext(Dispatchers.IO + NonCancellable) {
+): ModelEntity = db.setting {
     db.withTransaction {
         db.providers().get(providerId) ?: error("供应商已不存在")
         val now = System.currentTimeMillis()
@@ -231,12 +235,12 @@ internal suspend fun saveManualModel(
 }
 
 internal suspend fun setModelHidden(db: AppDb, modelId: String, hidden: Boolean) =
-    withContext(Dispatchers.IO + NonCancellable) {
+    db.setting {
         db.models().setHidden(modelId, hidden, System.currentTimeMillis())
     }
 
 internal suspend fun deleteManualModel(db: AppDb, modelId: String) =
-    withContext(Dispatchers.IO + NonCancellable) {
+    db.setting {
         db.withTransaction {
             val model = db.models().get(modelId) ?: return@withTransaction
             require(model.manual || model.removed) { "远端同步中的模型请使用隐藏，不能直接删除" }
@@ -248,7 +252,7 @@ internal suspend fun saveRouteMode(
     db: AppDb,
     existingModeId: String?,
     input: RouteModeInput,
-): Pair<RouteModeEntity, List<RouteCaseEntity>> = withContext(Dispatchers.IO + NonCancellable) {
+): Pair<RouteModeEntity, List<RouteCaseEntity>> = db.setting {
     db.withTransaction {
         val now = System.currentTimeMillis()
         val old = existingModeId?.let { db.routes().getMode(it) ?: error("自定义模式已删除") }
@@ -286,7 +290,7 @@ internal suspend fun saveRouteMode(
 }
 
 internal suspend fun deleteRouteMode(db: AppDb, modeId: String) =
-    withContext(Dispatchers.IO + NonCancellable) {
+    db.setting {
         db.withTransaction {
             db.routes().deleteCasesForMode(modeId)
             db.routes().deleteMode(modeId)

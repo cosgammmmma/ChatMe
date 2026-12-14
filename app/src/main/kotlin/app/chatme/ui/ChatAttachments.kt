@@ -24,7 +24,7 @@ internal class ChatAttachmentManager(
     private val pickedDir: File,
     private val ocr: suspend (Bitmap) -> String,
     private val scope: CoroutineScope,
-    private val writes: Mutex,
+    private val writes: app.chatme.data.SessionWrites,
     private val state: MutableStateFlow<ChatState>,
     private val inputs: MutableMap<String, SessionInput>,
     private val deletedSessions: Set<String>,
@@ -47,6 +47,7 @@ internal class ChatAttachmentManager(
     }
 
     private fun importFile(session: String, context: Context, uri: Uri, image: Boolean) {
+        val epoch = db.admission.restored.value
         imports++
         state.update { it.copy(importing = true) }
         scope.launch {
@@ -54,6 +55,7 @@ internal class ChatAttachmentManager(
             var transferred = false
             try {
                 withContext(Dispatchers.IO) { copied = copyPicked(context, uri, image) }
+                check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
                 transferred = true
                 storeAttachment(session, checkNotNull(copied))
             } catch (e: TimeoutCancellationException) {
@@ -130,6 +132,7 @@ internal class ChatAttachmentManager(
         if (snapshot.recovering || snapshot.loading || snapshot.sending || imports != 0) return
         val session = snapshot.sessionKey
         val target = snapshot.pending.firstOrNull { it.path == path } ?: return
+        val epoch = db.admission.restored.value
         val meta = target.doc ?: return
         imports++
         state.update { it.copy(importing = true, notice = "") }
@@ -155,6 +158,7 @@ internal class ChatAttachmentManager(
                 withContext(NonCancellable) {
                     writes.withLock {
                         val currentList = if (state.value.sessionKey == session) state.value.pending else inputs[session]?.files.orEmpty()
+                        check(epoch == db.admission.ticket()) { "数据已恢复，请重新配置文档" }
                         if (session in deletedSessions || currentList.none { it.path == path }) return@withLock
                         val oldImages = currentList.first { it.path == path }.doc?.renderedImages.orEmpty()
                         val replaced = currentList.map { if (it.path == path) updated else it }

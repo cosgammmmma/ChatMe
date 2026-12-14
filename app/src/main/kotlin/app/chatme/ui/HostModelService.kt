@@ -74,6 +74,7 @@ internal class HostModelService(
         preview: ActionPreview, choice: ModelChoice, active: StateFlow<ExtensionRegistry>,
     ): ModelResult = coroutineScope {
         val request = preview.request
+        val epoch = db.admission.ticket()
         require(request.entry.point == ExtensionPoint.MESSAGE && request.valid(state.value, active.value))
         val turns = ContextBuilder.plugin(preview.content)
         val owner = this
@@ -99,7 +100,7 @@ internal class HostModelService(
                 ChatOptions(maxTokens = budget, includeUsage = true), { usage = it }, ::count, ::count)
             val summary = "输入 ${usage?.promptTokens ?: "—"} · 输出 ${usage?.completionTokens ?: "—"} Token"
             val record = "${request.entry.id} · ${provider.name} / ${model.remoteId} · $summary"
-            db.settings().upsert(AppSettingEntity("last_plugin_usage", record))
+            db.admission.write(epoch) { db.settings().upsert(AppSettingEntity("last_plugin_usage", record)) }
             if (!request.valid(state.value, active.value)) throw CancellationException("操作已失效")
             check(answer.isNotBlank()) { "模型未返回正文" }
             ModelResult(ActionPreview(request, answer), record)

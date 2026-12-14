@@ -19,12 +19,17 @@ suspend fun refreshProviders(db: AppDb, keys: Keys, api: Api): List<RefreshResul
 
 suspend fun refreshOne(db: AppDb, keys: Keys, api: Api, provider: ProviderEntity): RefreshResult {
     return try {
-        val (current, key) = providerCredentials(db, provider.id, keys::get)
+        val epoch = db.admission.ticket()
+        val binding = providerCredentials(db, provider.id, keys::get)
+        val (current, key) = binding
         require(current == provider) { "供应商已变更，请重新刷新" }
         val listed = api.listModels(provider.baseUrl, key, provider.kind)
-        db.withTransaction {
+        db.admission.write(epoch) {
+            binding.checkCurrent(db)
+            db.withTransaction {
             if (db.providers().get(provider.id) != provider) error("供应商已变更，请重新刷新")
             mergeModels(db, provider.id, listed, System.currentTimeMillis())
+            }
         }
         RefreshResult(provider.name, true, "已更新 ${listed.size} 个模型")
     } catch (e: CancellationException) {
@@ -34,7 +39,7 @@ suspend fun refreshOne(db: AppDb, keys: Keys, api: Api, provider: ProviderEntity
     }
 }
 
-suspend fun mergeModels(db: AppDb, providerId: String, listed: List<ListedModel>, now: Long) = db.withTransaction {
+suspend fun mergeModels(db: AppDb, providerId: String, listed: List<ListedModel>, now: Long) = db.admission.write { db.withTransaction {
     val existing = db.models().forProvider(providerId).associateBy { it.remoteId }
     val rows = listed.map { remote ->
         val old = existing[remote.id]
@@ -59,4 +64,4 @@ suspend fun mergeModels(db: AppDb, providerId: String, listed: List<ListedModel>
     val keep = listed.mapTo(HashSet(listed.size)) { it.id }
     val missing = existing.values.filter { !it.manual && it.remoteId !in keep }.map { it.remoteId }
     missing.chunked(500).forEach { chunk -> db.models().markMissingByRemoteIds(providerId, chunk, now) }
-}
+} }

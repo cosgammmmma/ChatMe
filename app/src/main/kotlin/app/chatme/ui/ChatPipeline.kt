@@ -56,7 +56,7 @@ internal class ChatPipeline(
     private val keyFor: (String) -> String?,
     private val pickedDir: File,
     private val scope: CoroutineScope,
-    private val writes: Mutex,
+    private val writes: app.chatme.data.SessionWrites,
     private val state: MutableStateFlow<ChatState>,
     private val inputs: MutableMap<String, SessionInput>,
     private val deletedSessions: Set<String>,

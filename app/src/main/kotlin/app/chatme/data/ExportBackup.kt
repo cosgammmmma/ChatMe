@@ -483,12 +483,59 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
     return KeylessBackup(exportedAt, providers, models, conversations, messages, settings, routeModes, routeCases, prompts)
 }
 
-suspend fun importKeylessBackup(db: AppDb, rawJson: String): BackupSummary =
+enum class ConflictChoice { LOCAL, BACKUP }
+
+class RestorePreview internal constructor(
+    internal val incoming: KeylessBackup,
+    internal val local: KeylessBackup,
+    internal val attachments: List<AttachmentEntity>,
+    internal val epoch: Long,
+    val differences: List<String>,
+)
+
+private suspend fun AppDb.localRows() = KeylessBackup(0, providers().all(), models().all(),
+    chat().allConversations(), chat().allMessages(), settings().all(), routes().allModes(), routes().allCases(), prompts().all())
+
+internal suspend fun previewRestore(db: AppDb, raw: String): RestorePreview = withContext(Dispatchers.IO) {
+    val epoch = db.admission.ticket()
+    val backup = parseKeylessBackup(raw)
+    val (local, files) = db.withTransaction { db.localRows() to db.chat().allAttachments() }
+    val rows = local.messages.associateBy { it.id }
+    val prompts = local.prompts.associateBy { it.id }
+    val differences = mutableListOf<String>()
+    for (row in backup.messages) {
+        val old = rows[row.id] ?: continue
+        require(old.conversationId == row.conversationId && old.role == row.role && old.parentId == row.parentId) {
+            "消息 ${row.id} 的所属会话、角色或父节点不同，无法安全合并"
+        }
+        if (old.copy(active = row.active) != row) {
+            val names = files.filter { it.messageId == row.id }.joinToString { it.name }
+            differences += "消息 ${row.id}\n本机：$old\n备份：$row" +
+                if (names.isEmpty()) "" else "\n本机附件：$names；采用备份将保留原分支，另建无附件分支。"
+        }
+    }
+    for (prompt in backup.prompts) {
+        val old = prompts[prompt.id] ?: continue
+        if (old != prompt) differences += "提示词 ${prompt.id}\n本机：$old\n备份：$prompt"
+    }
+    RestorePreview(backup, local, files, epoch, differences)
+}
+
+internal suspend fun importKeylessBackup(db: AppDb, rawJson: String): BackupSummary =
+    applyRestore(db, previewRestore(db, rawJson), null)
+
+internal suspend fun applyRestore(db: AppDb, preview: RestorePreview, choice: ConflictChoice?): BackupSummary =
     withContext(Dispatchers.IO + NonCancellable) {
-        val backup = parseKeylessBackup(rawJson)
+        require(choice != null || preview.differences.isEmpty()) { "请先确认备份冲突" }
+        val backup = preview.incoming
+        val locals = preview.local.messages.associateBy { it.id }
+        val localPrompts = preview.local.prompts.associateBy { it.id }
+        val attached = preview.attachments.mapNotNullTo(hashSetOf()) { it.messageId }
         val byConversation = backup.messages.groupBy { it.conversationId }
-        db.withTransaction {
+        db.admission.restore { db.withTransaction {
             val chat = db.chat()
+            require(preview.epoch == db.admission.restored.value && db.localRows() == preview.local &&
+                chat.allAttachments() == preview.attachments) { "预览后本机数据已变化，请重新导入" }
             require(!chat.hasStreamingMessages()) { "请等待回复完成或先停止生成，再恢复备份" }
             backup.providers.forEach { provider ->
                 // A key is stored separately and bound to the local ID. Never redirect it on restore.
@@ -499,6 +546,12 @@ suspend fun importKeylessBackup(db: AppDb, rawJson: String): BackupSummary =
                 }
                 db.providers().upsert(provider)
             }
+            for (model in backup.models) {
+                val old = db.models().get(model.id)
+                require(old == null || old.providerId == model.providerId && old.remoteId == model.remoteId) { "同 ID 模型指向不同服务或远端模型" }
+                val duplicate = db.models().byRemoteId(model.providerId, model.remoteId)
+                require(duplicate == null || duplicate.id == model.id) { "远端模型与本机 ID 不一致" }
+            }
             if (backup.models.isNotEmpty()) db.models().upsert(backup.models)
             backup.conversations.forEach { conversation ->
                 val id = conversation.id
@@ -507,8 +560,22 @@ suspend fun importKeylessBackup(db: AppDb, rawJson: String): BackupSummary =
                 incoming.map { it.id }.chunked(500).forEach { ids ->
                     require(!chat.hasMessageConflict(id, ids)) { "备份消息 ID 已被其他本机对话使用" }
                 }
-                val path = resolveBranchPath(incoming, conversation.currentLeafId)
-                // V1 omits drafts and attachment files. Keep local rows and never import a file path.
+                val fork = mutableMapOf<String, String>()
+                if (choice == ConflictChoice.BACKUP) {
+                    val children = incoming.groupBy { it.parentId }
+                    val queue = ArrayDeque(incoming.filter { it.id in attached && locals[it.id]?.copy(active = it.active) != it })
+                    while (queue.isNotEmpty()) {
+                        val item = queue.removeFirst()
+                        if (item.id in fork) continue
+                        fork[item.id] = java.util.UUID.randomUUID().toString()
+                        queue.addAll(children[item.id].orEmpty())
+                    }
+                }
+                val merged = incoming.map { row ->
+                    if (choice == ConflictChoice.LOCAL) locals[row.id] ?: row
+                    else row.copy(id = fork[row.id] ?: row.id, parentId = fork[row.parentId] ?: row.parentId)
+                }
+                val path = resolveBranchPath(merged, fork[conversation.currentLeafId] ?: conversation.currentLeafId)
                 chat.upsertConversation(conversation.copy(
                     draftText = local?.draftText.orEmpty(),
                     currentLeafId = path.lastOrNull()?.id ?: local?.currentLeafId,
@@ -516,17 +583,22 @@ suspend fun importKeylessBackup(db: AppDb, rawJson: String): BackupSummary =
                 if (path.isNotEmpty()) {
                     val active = path.mapTo(hashSetOf()) { it.id }
                     chat.deactivateAllMessages(id)
-                    incoming.forEach { chat.upsertMessage(it.copy(active = it.id in active)) }
+                    merged.forEach { chat.upsertMessage(it.copy(active = it.id in active)) }
                 }
             }
             backup.settings.forEach { db.settings().upsert(it) }
+            val localCases = preview.local.routeCases.associateBy { it.id }
+            backup.routeCases.forEach { row ->
+                require(localCases[row.id]?.modeId?.let { it == row.modeId } != false) { "路由情况归属冲突" }
+                require(db.models().get(row.modelId)?.providerId == row.providerId) { "路由模型与服务不匹配" }
+            }
             backup.routeModes.forEach {
                 db.routes().upsertMode(it)
                 db.routes().deleteCasesForMode(it.id)
             }
             if (backup.routeCases.isNotEmpty()) db.routes().upsertCases(backup.routeCases)
-            backup.prompts.forEach { db.prompts().upsert(it) }
-        }
+            backup.prompts.forEach { if (choice != ConflictChoice.LOCAL || it.id !in localPrompts) db.prompts().upsert(it) }
+        } }
         BackupSummary(
             providers = backup.providers.size,
             models = backup.models.size,

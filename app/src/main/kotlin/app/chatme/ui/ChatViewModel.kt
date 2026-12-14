@@ -18,7 +18,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filterNotNull
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.BackupSummary
-import app.chatme.data.importKeylessBackup
+import app.chatme.data.applyRestore
+import app.chatme.data.previewRestore
+import app.chatme.data.RestorePreview
+import app.chatme.data.ConflictChoice
 import app.chatme.data.BranchExport
 import app.chatme.data.ConversationEntity
 import app.chatme.data.ConversationSearchHit
@@ -117,6 +120,23 @@ class ChatViewModel internal constructor(
     )
 
     init {
+        var epoch = db.admission.restored.value
+        viewModelScope.launch {
+            db.admission.restored.collect { current ->
+                if (current != epoch) {
+                    epoch = current
+                    inputs.clear()
+                    try {
+                        deletedSessions.removeAll(db.chat().allConversations().mapTo(hashSetOf()) { it.id })
+                        _state.value.conversationId?.let { loadConversation(it, null, reload = true) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        _state.update { it.copy(notice = "已恢复，页面刷新失败：${e.message}") }
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             activeRun.collect { run -> _state.update { it.copy(sending = run != null) } }
         }
@@ -288,7 +308,9 @@ class ChatViewModel internal constructor(
         }
     }
 
-    suspend fun restoreBackup(raw: String): BackupSummary = withContext(Dispatchers.Main.immediate) {
+    internal suspend fun restoreBackup(raw: String) = restoreBackup(previewRestore(db, raw), null)
+
+    internal suspend fun restoreBackup(preview: RestorePreview, choice: ConflictChoice?): BackupSummary = withContext(Dispatchers.Main.immediate) {
         val state = _state.value
         require(!state.loading && !state.sending && !state.importing && !state.recovering) {
             "请等待当前操作完成再恢复"
@@ -296,12 +318,7 @@ class ChatViewModel internal constructor(
         _state.update { it.copy(recovering = true) }
         try {
             withContext(kotlinx.coroutines.NonCancellable) {
-                writes.withLock {
-                    val summary = importKeylessBackup(db, raw)
-                    deletedSessions.removeAll(db.chat().allConversations().mapTo(hashSetOf()) { it.id })
-                    _state.value.conversationId?.let { loadConversation(it, null, reload = true) }
-                    summary
-                }
+                applyRestore(db, preview, choice)
             }
         } finally {
             _state.update { it.copy(recovering = false) }
