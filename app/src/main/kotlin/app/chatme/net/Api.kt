@@ -125,7 +125,7 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
         applyAuthHeaders(builder, protocol, apiKey)
         val delivery = Any()
         receive(client, builder.build(), delivery) { response, active ->
-            if (!response.isSuccessful) throw IOException(formatHttpError("对话失败", response))
+            if (!response.isSuccessful) throw ReplyFailure("HTTP ${response.code}", formatHttpError("对话失败", response))
             if (response.body?.contentType()?.let { "${it.type}/${it.subtype}" } != "text/event-stream") {
                 throw IOException("接口没有返回 text/event-stream")
             }
@@ -134,6 +134,7 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
             val fullReasoning = StringBuilder()
             val event = StringBuilder()
             var completed = false
+            var failure: String? = null
             var promptTokens: Int? = null
             var completionTokens: Int? = null
             val tools = if (options.calculator) ToolStream(protocol, options.rounds.size) else null
@@ -155,6 +156,7 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
                     if (delta.promptTokens != null) promptTokens = delta.promptTokens
                     if (delta.completionTokens != null) completionTokens = delta.completionTokens
                     if (delta.finished) completed = true
+                    delta.failure?.let { failure = it }
                     synchronized(delivery) {
                         if (active() && (delta.text.isNotEmpty() || delta.reasoning.isNotEmpty())) {
                             require(full.length + fullReasoning.length + delta.text.length + delta.reasoning.length <= 2 * 1024 * 1024) {
@@ -177,16 +179,20 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
                     event.append(line.removePrefix("data:"))
                 }
             }
-            if (!completed || event.isNotEmpty()) throw IOException("回复意外中断，已保留收到的片段")
-            tools?.complete()?.let { call ->
-                synchronized(delivery) {
-                    if (active()) checkNotNull(options.onTool)(call, tools.signature)
-                }
-            }
             if (promptTokens != null || completionTokens != null) {
                 synchronized(delivery) {
                     if (active()) onUsage(ChatUsage(promptTokens, completionTokens))
                 }
+            }
+            failure?.let { throw ReplyFailure(it) }
+            if (!completed || event.isNotEmpty()) throw ReplyFailure("回复意外中断，已保留收到的片段")
+            val call = tools?.complete()
+            if (call != null) {
+                synchronized(delivery) {
+                    if (active()) checkNotNull(options.onTool)(call, tools.signature)
+                }
+            } else if (full.isBlank() && fullReasoning.isNotBlank()) {
+                throw ReplyFailure("仅收到思考过程，没有正文。可降低思考强度后重试")
             }
             full.toString()
         }
@@ -544,12 +550,16 @@ internal fun parseGeminiModelList(json: String): List<ListedModel> {
     }
 }
 
+// Only persist a local summary; provider error details can echo request data.
+internal class ReplyFailure(val summary: String, detail: String = summary) : IOException(detail)
+
 internal data class Delta(
     val text: String,
     val reasoning: String,
     val finished: Boolean,
     val promptTokens: Int? = null,
     val completionTokens: Int? = null,
+    val failure: String? = null,
 )
 
 private fun Json.Obj.optionalNonNegInt(key: String): Int? =
@@ -561,7 +571,7 @@ private fun parseDelta(root: Json.Obj): Delta {
     val errorNode = root.map["error"]
     if (errorNode != null && errorNode != Json.Null) {
         val detail = extractErrorNode(errorNode)
-        throw IOException(if (detail.isNullOrBlank()) "服务返回流式错误" else "服务返回流式错误：$detail")
+        throw ReplyFailure("服务返回流式错误", if (detail.isNullOrBlank()) "服务返回流式错误" else "服务返回流式错误：$detail")
     }
     val usageObj = root.map["usage"] as? Json.Obj
     val promptTokens = usageObj?.optionalNonNegInt("prompt_tokens")
@@ -579,9 +589,15 @@ private fun parseDelta(root: Json.Obj): Delta {
     val reason = choice.map["finish_reason"]
     val finished = reason != null && reason != Json.Null
     if (finished) require(reason is Json.Str && reason.value.isNotBlank()) { "完成原因无效" }
+    val failure = when ((reason as? Json.Str)?.value) {
+        "length" -> "已达输出长度上限。可降低思考强度或提高输出上限"
+        "content_filter" -> "服务端过滤了回复"
+        "insufficient_system_resource" -> "服务端资源不足，请稍后重试"
+        else -> null
+    }
     val deltaNode = choice.map["delta"]
     if (deltaNode == null || deltaNode == Json.Null) {
-        return Delta("", "", finished, promptTokens, completionTokens)
+        return Delta("", "", finished, promptTokens, completionTokens, failure)
     }
     val delta = deltaNode as? Json.Obj ?: error("对话数据 delta 格式错误")
     val text = when (val content = delta.map["content"]) {
@@ -604,7 +620,7 @@ private fun parseDelta(root: Json.Obj): Delta {
             (rawReasoningAlt as? Json.Str)?.value ?: error("推理内容不是文字")
         else -> ""
     }
-    return Delta(text, reasoning, finished, promptTokens, completionTokens)
+    return Delta(text, reasoning, finished, promptTokens, completionTokens, failure)
 }
 
 internal fun parseAnthropicDelta(json: String) = parseAnthropicDelta(Json.parse(json) as Json.Obj)

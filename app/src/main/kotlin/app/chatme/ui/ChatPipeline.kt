@@ -18,6 +18,7 @@ import app.chatme.data.syncActiveBranch
 import app.chatme.net.ChatOptions
 import app.chatme.net.ChatTurn
 import app.chatme.net.ChatUsage
+import app.chatme.net.ReplyFailure
 import app.chatme.net.ToolCall
 import app.chatme.net.ToolExecutor
 import app.chatme.net.ToolRegistry
@@ -184,6 +185,14 @@ internal class ChatPipeline(
                 throw e
             } catch (e: Exception) {
                 status = "failed"
+                val summary = when (e) {
+                    is ReplyFailure -> e.summary
+                    is java.net.SocketTimeoutException -> "网络读写超时"
+                    is java.net.UnknownHostException -> "无法解析服务地址"
+                    is java.net.SocketException, is java.io.EOFException, is java.net.ProtocolException -> "网络连接中断"
+                    else -> "请求异常（${e.javaClass.simpleName}）"
+                }
+                pending.assistant = pending.assistant?.copy(failureSummary = summary)
                 failure = "请求失败：${e.message}"
             } finally {
                 finalizeReply(snapshot, pending.assistant, full, reasoning, usage.get(), status, failure,
@@ -663,6 +672,7 @@ internal class ChatPipeline(
                         if (message.id == assistant?.id) {
                             message.copy(
                                 toolTrace = assistant.toolTrace,
+                                failureSummary = assistant.failureSummary,
                                 text = full.toString(),
                                 reasoning = fullReasoning.toString(),
                                 status = status,

@@ -408,6 +408,10 @@ class Phase4IntegrationTest {
     fun ratexRendersValidMathAndDegradesGracefullyOnInvalidLatex() = runBlocking {
         val inlineRes = renderLatexCached(context, "a_1 + b_1 = c^2", displayMode = false, colorArgb = Color.BLACK)
         assertTrue("expected inline LaTeX Ready, got $inlineRes", inlineRes is MathRenderResult.Ready)
+        for (latex in listOf("""\overline{CS}""", """\boxed{A_0=0,\ A_1\text{任意}}""")) {
+            val result = renderLatexCached(context, latex, displayMode = false, colorArgb = Color.BLACK)
+            assertTrue("$latex: $result", result is MathRenderResult.Ready)
+        }
         val blockRes = renderLatexCached(context, """\int_0^1 \frac{x^2}{2}\,dx = \frac{1}{6}""", displayMode = true, colorArgb = Color.BLACK)
         assertTrue("expected block LaTeX Ready, got $blockRes", blockRes is MathRenderResult.Ready)
 

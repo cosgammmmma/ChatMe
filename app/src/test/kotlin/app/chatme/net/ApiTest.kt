@@ -202,6 +202,30 @@ class ApiTest {
     }
 
     @Test
+    fun longReasoningDistinguishesTruncationFromDroppedStreamAndSuccess() = runBlocking {
+        MockWebServer().use { server ->
+            val reasoning = "思".repeat(32139)
+            val first = """data: {"choices":[{"delta":{"reasoning_content":"$reasoning"}}]}""" + "\n\n"
+            suspend fun stream(end: String): String {
+                server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(first + end))
+                return Api().streamChat(server.loopback("/v1"), "test", "model", listOf(ChatTurn("user", "hi")),
+                    onReasoningDelta = { assertEquals(reasoning, it) }) {}
+            }
+            val done = "\n\ndata: [DONE]\n\n"
+            for ((end, expected) in listOf(
+                "" to "中断",
+                "data: [DONE]\n\n" to "没有正文",
+                """data: {"choices":[{"finish_reason":"length"}]}""" + done to "长度上限",
+                """data: {"choices":[{"finish_reason":"insufficient_system_resource","delta":{}}]}""" + done to "资源不足",
+            )) {
+                val error = runCatching { stream(end) }.exceptionOrNull()
+                assertTrue("$error", error is ReplyFailure && expected in error.summary)
+            }
+            assertEquals("ok", stream("""data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}""" + done))
+        }
+    }
+
+    @Test
     fun streamChatDeliversReasoningAndContentSeparately() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(

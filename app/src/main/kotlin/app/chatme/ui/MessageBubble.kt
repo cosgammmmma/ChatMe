@@ -77,7 +77,7 @@ internal fun MessageBubble(
     val status = when (message.status) {
         "streaming" -> if (body.isEmpty() && message.reasoning.isBlank()) "正在等待回复…" else "正在回复…"
         "stopped" -> "已停止"
-        "failed" -> "回复失败 · 此轮不会进入后续请求"
+        "failed" -> listOfNotNull("回复失败", message.failureSummary, "此轮不会进入后续请求").joinToString(" · ")
         "interrupted" -> "回复中断 · 此轮不会进入后续请求"
         "complete" -> if (!fromUser && body.isEmpty() && attachments.isEmpty()) "未收到回复正文" else null
         else -> null

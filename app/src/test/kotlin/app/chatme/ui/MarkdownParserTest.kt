@@ -48,6 +48,23 @@ class MarkdownParserTest {
     }
 
     @Test
+    fun backslashMathPreservesCodeAndEscapes() {
+        val blocks = parseMarkdown("""当 \(\overline{CS}\) 为低，`\(code\)` 和 \\(literal\\)
+
+\[
+\boxed{A_0=0,\ A_1\text{任意}}
+\]
+
+```
+\[code\]
+```""")
+        val paragraph = blocks.filterIsInstance<MdBlock.Paragraph>().single()
+        assertEquals(listOf("""\overline{CS}"""), paragraph.inlines.filterIsInstance<MdInline.Math>().map { it.latex })
+        assertEquals("""\(code\)""", paragraph.inlines.filterIsInstance<MdInline.Code>().single().value)
+        assertEquals("""\boxed{A_0=0,\ A_1\text{任意}}""", blocks.filterIsInstance<MdBlock.MathBlock>().single().latex)
+    }
+
+    @Test
     fun extractsInlineAndBlockMathOutsideCodeWithoutManglingSubscripts() {
         val md = """
             价格是 $5 和 $10，转义 \${'$'}x\${'$'} 不是公式，行内公式是 ${'$'}a_1 + b_1 = c_2${'$'}，代码里的 `${'$'}not_math${'$'}` 也不解析。

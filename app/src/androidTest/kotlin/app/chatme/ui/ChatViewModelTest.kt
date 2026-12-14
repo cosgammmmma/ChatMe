@@ -164,6 +164,7 @@ class ChatViewModelTest {
         server.enqueue(MockResponse().setResponseCode(401).setBody("bad key"))
         withContext(Dispatchers.Main) { vm.editDraft("失败后还在"); vm.send() }
         waitFor { !it.sending && it.notice.contains("401") }
+        assertEquals("HTTP 401", db.chat().messages("a").last().failureSummary)
         assertEquals("失败后还在", vm.state.value.draft)
         assertEquals("", db.chat().messages("a").last().text)
     }

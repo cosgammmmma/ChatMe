@@ -101,7 +101,7 @@ private fun chooseSentinel(text: String): String {
 }
 
 /**
- * Extracts `$$...$$` block math and `$...$` inline math while leaving fenced code blocks
+ * Extracts dollar and backslash-delimited math while leaving fenced code blocks
  * and inline backtick code spans untouched, protecting LaTeX syntax from CommonMark escaping.
  */
 private fun extractMathOutsideCode(input: String): MathExtraction {
@@ -163,6 +163,21 @@ private fun extractMathOutsideCode(input: String): MathExtraction {
 
         // Skip backslash-escaped characters so `\$` stays literal
         if (ch == '\\' && i + 1 < n) {
+            val opener = input[i + 1]
+            if (opener == '(' || opener == '[') {
+                val block = opener == '['
+                val end = findMathEnd(input, i + 2, if (block) "\\]" else "\\)")
+                if (end >= 0) {
+                    val body = input.substring(i + 2, end).trim()
+                    if (body.isNotEmpty()) {
+                        val formulas = if (block) blockMath else inlineMath
+                        out.append(sentinel).append(if (block) 'B' else 'I').append(formulas.size).append('E')
+                        formulas.add(body)
+                        i = end + 2
+                        continue
+                    }
+                }
+            }
             out.append(ch).append(input[i + 1])
             i += 2
             continue
@@ -186,7 +201,7 @@ private fun extractMathOutsideCode(input: String): MathExtraction {
 
         // Block math: $$...$$
         if (ch == '$' && i + 1 < n && input[i + 1] == '$') {
-            val close = findClosingDoubleDollar(input, i + 2)
+            val close = findMathEnd(input, i + 2, "$$")
             if (close >= 0) {
                 val body = input.substring(i + 2, close).trim()
                 if (body.isNotEmpty()) {
@@ -239,10 +254,14 @@ private fun findClosingBackticks(input: String, start: Int, tickLen: Int): Int {
     return -1
 }
 
-private fun findClosingDoubleDollar(input: String, start: Int): Int {
+private fun findMathEnd(input: String, start: Int, delimiter: String): Int {
     var i = start
+    val opener = input.substring(start - 2, start)
     val limit = minOf(input.length - 1, start + MAX_MATH_CHARS)
     while (i < limit) {
+        if (input.startsWith(delimiter, i)) return i
+        if (delimiter != "$$" && (input[i] == '`' || input.startsWith(opener, i))) return -1
+        if (delimiter == "\\)" && input[i] == '\n') return -1
         if (input[i] == '\\' && i + 1 < input.length) {
             i += 2
             continue
@@ -251,9 +270,6 @@ private fun findClosingDoubleDollar(input: String, start: Int): Int {
         if (input[i] == '\n' && i + 3 < input.length) {
             val a = input[i + 1]
             if ((a == '`' || a == '~') && input[i + 2] == a && input[i + 3] == a) return -1
-        }
-        if (input[i] == '$' && input[i + 1] == '$') {
-            return i
         }
         i++
     }
