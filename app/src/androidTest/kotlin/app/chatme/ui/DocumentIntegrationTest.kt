@@ -240,12 +240,16 @@ class DocumentIntegrationTest {
             val input = PendingFile(file.name, parsed.mime, file.path)
             val frozen = input.copy(text = parsed.text, doc = parsed.meta).freezeDocument()
             val raw = frozen.documentJson()
+            assertFalse(input.restoreDocument(null, pickedDir).doc!!.ready)
+            assertTrue(runCatching { input.restoreDocument("{", pickedDir) }.isFailure)
             val restored = input.restoreDocument(raw, pickedDir)
             assertEquals(listOf(2), restored.doc!!.selectedUnits)
             assertEquals(frozen.doc, restored.doc)
             assertEquals(frozen.text, restored.text)
             file.appendText("changed")
             assertFalse(input.restoreDocument(raw, pickedDir).doc!!.ready)
+            assertTrue(file.delete())
+            assertTrue(runCatching { input.restoreDocument(raw, pickedDir) }.isFailure)
         }
     }
 
