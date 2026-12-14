@@ -644,7 +644,7 @@ private fun ProvidersAndModelsTab(
                     busy = true
                     scope.launch {
                         try {
-                            resetKeys(app.keys)
+                            resetKeys(app.db, app.keys)
                             key = ""; note = "密钥存储已重置，请逐个重新填写"
                         } catch (e: CancellationException) {
                             throw e

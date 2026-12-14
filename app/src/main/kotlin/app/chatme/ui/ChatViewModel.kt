@@ -80,7 +80,8 @@ class ChatViewModel internal constructor(
     val state: StateFlow<ChatState> = _state
     internal val pendingExport = PendingExport()
     private var loadJob: Job? = null
-    private val writes = Mutex()
+    private val writes = db.admission.writes
+    internal val activeRun = db.admission.active
     private val inputs = mutableMapOf<String, SessionInput>()
     private val deletedSessions = mutableSetOf<String>()
 
@@ -116,6 +117,9 @@ class ChatViewModel internal constructor(
     )
 
     init {
+        viewModelScope.launch {
+            activeRun.collect { run -> _state.update { it.copy(sending = run != null) } }
+        }
         viewModelScope.launch {
             db.chat().observeConversations().collect { rows ->
                 _state.update { it.copy(conversations = rows) }
@@ -229,6 +233,7 @@ class ChatViewModel internal constructor(
     }
 
     fun newChat(title: String = "") {
+        if (!db.admission.ready) return
         val name = title.trim()
         rememberInput()
         val previous = _state.value
@@ -236,7 +241,6 @@ class ChatViewModel internal constructor(
             discardSession(previous.sessionKey)
         }
         loadJob?.cancel()
-        stop()
         _state.update {
             val inheritedIssue = if (it.routeModeId != null || it.model != null) currentSelectionIssue(it) else ""
             ChatState(
@@ -244,6 +248,7 @@ class ChatViewModel internal constructor(
                 providerId = it.providerId, providerName = it.providerName,
                 model = it.model, models = it.models, effort = it.effort,
                 conversationTitle = name, loading = name.isNotEmpty(),
+                sending = streamer.isSending,
                 recovering = it.recovering,
                 importing = it.importing,
                 globalSystemPrompt = it.globalSystemPrompt,
@@ -300,7 +305,9 @@ class ChatViewModel internal constructor(
         }
     }
 
-    fun open(id: String, targetMessageId: String? = null) = loadConversation(id, targetMessageId, false)
+    fun open(id: String, targetMessageId: String? = null) {
+        if (db.admission.ready) loadConversation(id, targetMessageId, false)
+    }
 
     private fun loadConversation(id: String, targetMessageId: String?, reload: Boolean) {
         if (!reload && _state.value.conversationId == id) {
@@ -315,12 +322,13 @@ class ChatViewModel internal constructor(
             discardSession(previous.sessionKey)
         }
         loadJob?.cancel()
-        stop()
         val input = inputs[id] ?: SessionInput("", emptyList())
         _state.update {
             ChatState(
                 conversations = it.conversations, providers = it.providers,
                 conversationId = id, sessionKey = id, loading = true,
+                sending = streamer.isSending,
+                toolRequest = streamer.request.takeIf { streamer.isSendingSession(id) },
                 draft = input.text, pending = input.files,
                 recovering = it.recovering,
                 importing = it.importing,
@@ -332,12 +340,10 @@ class ChatViewModel internal constructor(
         }
         loadJob = viewModelScope.launch {
             try {
-                // Wait for the previous stream's final save before reading its messages.
-                streamer.awaitIdle()
                 writes.withLock {
                     val conversation = db.chat().conversation(id) ?: error("对话已不存在")
                     val allMessages = db.chat().messages(id)
-                    val preferredLeaf = if (targetMessageId != null && allMessages.any { it.id == targetMessageId }) {
+                    val preferredLeaf = if (!streamer.isSendingSession(id) && targetMessageId != null && allMessages.any { it.id == targetMessageId }) {
                         descendToLeaf(allMessages, targetMessageId)
                     } else {
                         conversation.currentLeafId
@@ -679,6 +685,7 @@ class ChatViewModel internal constructor(
     }
 
     fun deleteChat(id: String) {
+        if (!db.admission.ready) return
         deletedSessions.add(id)
         val activeSend = streamer.cancelForSession(id)
         val pendingSnapshot = if (_state.value.sessionKey == id) _state.value.pending else emptyList()

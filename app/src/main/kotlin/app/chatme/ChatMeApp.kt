@@ -29,10 +29,12 @@ class ChatMeApp : Application() {
         ensurePdfBoxInit(this)
         appearance = Appearance(this)
         db = AppDb.open(this)
+        db.admission.ready = false
         keys = Keys(this)
         storageReady = CoroutineScope(SupervisorJob() + Dispatchers.IO).async {
             try {
                 recoverStorage(db, File(filesDir, "picked"))
+                db.admission.ready = true
                 ""
             } catch (e: CancellationException) {
                 throw e

@@ -55,6 +55,11 @@ private enum class SettingsPage { HOME, CUSTOM_STYLE }
 fun Root(app: ChatMeApp) {
     val vm: ChatViewModel = viewModel(factory = ChatViewModel.factory(app))
     val state by vm.state.collectAsState()
+    val run by vm.activeRun.collectAsState()
+    if (!app.db.admission.ready) {
+        Text(state.notice.ifBlank { "正在恢复本地数据…" })
+        return
+    }
     val extensions by app.extensions.active.collectAsState()
     var history by remember { mutableStateOf(false) }
     var prompts by rememberSaveable { mutableStateOf(false) }
@@ -111,6 +116,14 @@ fun Root(app: ChatMeApp) {
             Scaffold(
                 containerColor = Color.Transparent,
                 contentColor = MaterialTheme.colorScheme.onBackground,
+                bottomBar = {
+                    run?.session?.takeIf { it != state.sessionKey }?.let { owner ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { vm.open(owner) }) { Text("其他会话正在生成 · 返回原会话") }
+                            TextButton(onClick = vm::stop) { Text("停止") }
+                        }
+                    }
+                },
                 topBar = {
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(

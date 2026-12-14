@@ -131,6 +131,25 @@ class Phase4IntegrationTest {
         assertEquals(original.toolTrace, waitFor { it.messages.lastOrNull()?.id == original.id }.messages.last().toolTrace)
     }
 
+    @Test fun approvalStaysWithOwnerAndInvalidBindingStopsNextRound() = runBlocking {
+        requestCalculation(1)
+        startCalculation()
+        val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
+        withContext(Dispatchers.Main) {
+            vm.newChat()
+            assertEquals(null, vm.state.value.toolRequest)
+            vm.decideTool(call, true)
+            vm.open("c1")
+        }
+        waitFor { !it.loading && it.toolRequest === call }
+        withContext(Dispatchers.Main) {
+            db.admission.keyEpoch++
+            vm.decideTool(call, true)
+        }
+        assertEquals("failed", waitFor { !it.sending }.messages.last().status)
+        assertEquals(1, server.requestCount)
+    }
+
     @Test fun refusalAndStopNeverSendResults() = runBlocking {
         repeat(2) { requestCalculation(it) }
         startCalculation()

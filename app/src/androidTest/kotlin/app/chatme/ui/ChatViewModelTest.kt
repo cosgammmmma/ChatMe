@@ -148,7 +148,7 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun interruptedReplyIsSavedAndNeverLeaksIntoAnotherConversation() = runBlocking {
+    fun switchingKeepsOriginalReplyUntilExplicitStop() = runBlocking {
         open("a")
         val chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"保留片段\"}}]}\n\n"
         val first = chunk + ":".padEnd(1024, ' ') + "\n\n"
@@ -169,12 +169,42 @@ class ChatViewModelTest {
         assertTrue(vm.state.value.messages.isEmpty())
         attach("a", "late.txt")
         assertTrue(vm.state.value.pending.isEmpty())
+        assertTrue(vm.state.value.sending)
+        withContext(Dispatchers.Main) { vm.stop() }
+        waitFor { !it.sending }
+        assertEquals("stopped", db.chat().messages("a").last().status)
         open("a")
         assertEquals("A的草稿", vm.state.value.draft)
         assertEquals(2, vm.state.value.pending.size)
         assertEquals("保留片段", vm.state.value.messages.last().text)
         assertEquals("保留片段", db.chat().messages("a").last().text)
         assertFalse(vm.state.value.sending)
+    }
+
+    @Test fun twoViewModelsShareAdmissionAndStartupFence() = runBlocking {
+        open("a")
+        val other = withContext(Dispatchers.Main) {
+            ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("other", it); it.open("b") }
+        }
+        withTimeout(5000) { other.state.first { !it.loading && !it.recovering && it.model != null } }
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        withContext(Dispatchers.Main) {
+            vm.editDraft("first")
+            other.editDraft("second")
+            db.admission.ready = false
+            vm.send()
+            assertEquals(null, vm.activeRun.value)
+            db.admission.ready = true
+            vm.send()
+            other.send()
+            assertEquals("a", other.activeRun.value?.session)
+        }
+        checkNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+        withContext(Dispatchers.Main) { other.stop() }
+        waitFor { !it.sending }
+        assertEquals("stopped", db.chat().messages("a").last().status)
+        assertTrue(db.chat().messages("b").isEmpty())
+        assertEquals(1, server.requestCount)
     }
 
     @Test

@@ -23,6 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     exportSchema = true,
 )
 abstract class AppDb : RoomDatabase() {
+    internal val admission = Admission()
     abstract fun providers(): ProviderDao
     abstract fun models(): ModelDao
     abstract fun chat(): ChatDao

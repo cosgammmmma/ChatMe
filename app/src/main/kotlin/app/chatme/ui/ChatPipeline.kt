@@ -8,7 +8,8 @@ import app.chatme.data.ConversationEntity
 import app.chatme.data.KEY_GLOBAL_SYSTEM_PROMPT
 import app.chatme.data.MessageEntity
 import app.chatme.data.ModelEntity
-import app.chatme.data.ProviderEntity
+import app.chatme.data.Binding
+import app.chatme.data.ReplyRun
 import app.chatme.data.branchAttachments
 import app.chatme.data.computeBranchInfos
 import app.chatme.data.loadChatParameters
@@ -64,8 +65,7 @@ internal class ChatPipeline(
     private val saveInput: suspend (String, ChatState, SessionInput?) -> Unit,
 ) {
     private data class SendTarget(
-        val provider: ProviderEntity,
-        val key: String,
+        val binding: Binding,
         val model: ModelEntity,
         val effort: String,
         val systemPrompt: String,
@@ -73,8 +73,9 @@ internal class ChatPipeline(
         val actualModelLabel: String,
     )
 
-    private var sendJob: Job? = null
-    private var sendSession: String? = null
+    private val active get() = db.admission.active.value
+    var request: ToolCall? = null
+        private set
     private var approval: CompletableDeferred<Boolean>? = null
 
     fun decide(call: ToolCall, approved: Boolean) {
@@ -82,19 +83,15 @@ internal class ChatPipeline(
     }
 
     val isSending: Boolean
-        get() = sendJob?.isCompleted == false
+        get() = active != null
 
-    fun isSendingSession(session: String): Boolean = sendSession == session
+    fun isSendingSession(session: String): Boolean = active?.session == session
 
     fun stop() {
-        sendJob?.cancel()
+        active?.job?.cancel()
     }
 
-    suspend fun awaitIdle() {
-        sendJob?.join()
-    }
-
-    fun cancelForSession(id: String): Job? = sendJob.takeIf { sendSession == id }?.also { it.cancel() }
+    fun cancelForSession(id: String): Job? = active?.takeIf { it.session == id }?.job?.also { it.cancel() }
 
     private suspend fun resolveSendTarget(snapshot: ChatState): SendTarget {
         val globalPrompt = db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT).orEmpty()
@@ -123,10 +120,9 @@ internal class ChatPipeline(
             }
             checkNotNull(routeCase)
             checkNotNull(currentModel)
-            val (provider, key) = providerCredentials(db, routeCase.providerId, keyFor)
+            val binding = providerCredentials(db, routeCase.providerId, keyFor)
             return SendTarget(
-                provider,
-                key,
+                binding,
                 currentModel,
                 routeCase.effort,
                 resolveSystemPrompt(currentModel, convPrompt, globalPrompt, prompts),
@@ -136,7 +132,7 @@ internal class ChatPipeline(
         }
         val model = checkNotNull(snapshot.model)
         val providerId = checkNotNull(snapshot.providerId)
-        val (provider, key) = providerCredentials(db, providerId, keyFor)
+        val binding = providerCredentials(db, providerId, keyFor)
         val currentModel = db.models().get(model.id)
         val currentIssue = selectionIssue(currentModel, snapshot.effort)
         if (currentIssue.isNotEmpty()) {
@@ -145,8 +141,7 @@ internal class ChatPipeline(
         }
         checkNotNull(currentModel)
         return SendTarget(
-            provider,
-            key,
+            binding,
             currentModel,
             snapshot.effort,
             resolveSystemPrompt(currentModel, convPrompt, globalPrompt, prompts),
@@ -155,7 +150,7 @@ internal class ChatPipeline(
         )
     }
 
-    private class PendingReply {
+    private class PendingReply(val run: ReplyRun) {
         var assistant: MessageEntity? = null
     }
 
@@ -170,10 +165,9 @@ internal class ChatPipeline(
         persistDraft: Boolean = false,
         prepare: suspend PendingReply.() -> Pair<SendTarget, List<ChatTurn>>,
     ) {
-        state.update { it.copy(sending = true, notice = "") }
-        sendSession = snapshot.sessionKey
-        sendJob = scope.launch {
-            val pending = PendingReply()
+        lateinit var run: ReplyRun
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val pending = PendingReply(run)
             var failure: String? = null
             var status = "complete"
             val full = StringBuffer()
@@ -201,6 +195,14 @@ internal class ChatPipeline(
                     restoreDraftOnFailure = persistDraft && pending.assistant != null, persistDraft = persistDraft)
             }
         }
+        run = ReplyRun(snapshot.sessionKey, snapshot.currentLeafId, job)
+        if (!db.admission.claim(run)) {
+            job.cancel()
+            return
+        }
+        job.invokeOnCompletion { db.admission.release(run) }
+        state.update { it.copy(sending = true, notice = "") }
+        job.start()
     }
 
     fun editMessage(messageId: String, newText: String, confirmed: Boolean = false) {
@@ -244,7 +246,7 @@ internal class ChatPipeline(
                 val now = System.currentTimeMillis()
                 val newUser = MessageEntity(UUID.randomUUID().toString(), id, target.parentId, "user", trimmed, now, true)
                 val newReply = MessageEntity(
-                    UUID.randomUUID().toString(), id, newUser.id, "assistant", "", now + 1, true, "streaming",
+                    run.replyId, id, newUser.id, "assistant", "", now + 1, true, "streaming",
                     actualModelId = sendTarget.actualModelLabel,
                 )
                 val clonedAttachments = targetAttachments.map { att ->
@@ -335,7 +337,7 @@ internal class ChatPipeline(
                 val prepared = sendTarget.prepareHistory(history)
                 val now = System.currentTimeMillis()
                 val newReply = MessageEntity(
-                    UUID.randomUUID().toString(), id, userMsg.id, "assistant", "", now, true, "streaming",
+                    run.replyId, id, userMsg.id, "assistant", "", now, true, "streaming",
                     actualModelId = sendTarget.actualModelLabel,
                 )
                 writes.withLock {
@@ -442,7 +444,7 @@ internal class ChatPipeline(
                 val prepared = sendTarget.prepareHistory(history)
                 val user = MessageEntity(UUID.randomUUID().toString(), id, currentPath.lastOrNull()?.id, "user", userText, now, true)
                 val reply = MessageEntity(
-                    UUID.randomUUID().toString(), id, user.id, "assistant", "", now + 1, true, "streaming",
+                    run.replyId, id, user.id, "assistant", "", now + 1, true, "streaming",
                     actualModelId = sendTarget.actualModelLabel,
                 )
                 val autoTitle = firstSentenceTitle(snapshot.draft).ifBlank { currentFiles.firstOrNull()?.name?.take(48) ?: "新对话" }
@@ -570,8 +572,9 @@ internal class ChatPipeline(
                 while (true) {
                     var requested: ToolCall? = null
                     var signature: String? = null
+                    target.binding.checkCurrent(db)
                     val text = adapter.stream(
-                        target.provider, target.key, target.model, history, target.effort,
+                        target.binding.provider, target.binding.key, target.model, history, target.effort,
                         onReasoningDelta = { piece ->
                             fullReasoning.append(piece)
                             if (firstToken.compareAndSet(true, false)) flushUi() else uiDirty.set(true)
@@ -602,11 +605,13 @@ internal class ChatPipeline(
                     ensureActive()
                     val decision = CompletableDeferred<Boolean>()
                     approval = decision
+                    request = call
                     updateSession(sessionKey) { it.copy(toolRequest = call) }
                     val approved = try {
                         decision.await()
                     } finally {
                         approval = null
+                        request = null
                         updateSession(sessionKey) { it.copy(toolRequest = null) }
                     }
                     ensureActive()
@@ -670,11 +675,8 @@ internal class ChatPipeline(
             }
             // Persistence is complete. Release the guard before publishing an actionable UI.
             // A collector can immediately regenerate, switch branches, delete, or send again.
-            sendSession = null
-            sendJob = null
             updateSession(snapshot.sessionKey) {
                 it.copy(
-                    sending = false,
                     notice = failure ?: it.notice,
                     messages = it.messages.map { message ->
                         if (message.id == assistant?.id) {

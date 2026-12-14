@@ -40,18 +40,28 @@ class ProviderInput private constructor(
 
 private val providerWrites = Mutex()
 
-internal suspend fun providerCredentials(db: AppDb, id: String, keyFor: (String) -> String?): Pair<ProviderEntity, String> =
+internal class Binding(val provider: ProviderEntity, val key: String, val epoch: Long, val generation: Long) {
+    operator fun component1() = provider
+    operator fun component2() = key
+
+    suspend fun checkCurrent(db: AppDb) = providerWrites.withLock {
+        check(epoch == db.admission.keyEpoch && generation == (db.admission.bindings[provider.id] ?: 0L) &&
+            db.providers().get(provider.id) == provider) { "服务配置已变化，请重新发送" }
+    }
+}
+
+internal suspend fun providerCredentials(db: AppDb, id: String, keyFor: (String) -> String?): Binding =
     providerWrites.withLock {
         withContext(Dispatchers.IO) {
             val provider = db.providers().get(id) ?: error("供应商已不存在")
             val secret = keyFor(id)
-            if (secret != null) return@withContext provider to secret
-            if (isLocalHttpUrl(provider.baseUrl)) return@withContext provider to ""
-            error("这个服务还没有密钥")
+            require(secret != null || isLocalHttpUrl(provider.baseUrl)) { "这个服务还没有密钥" }
+            Binding(provider, secret.orEmpty(), db.admission.keyEpoch, db.admission.bindings[id] ?: 0L)
         }
     }
 
-internal suspend fun resetKeys(keys: Keys) = providerWrites.withLock {
+internal suspend fun resetKeys(db: AppDb, keys: Keys) = providerWrites.withLock {
+    db.admission.keyEpoch++
     withContext(Dispatchers.IO + NonCancellable) { keys.reset() }
 }
 
@@ -61,6 +71,7 @@ internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, input: Pro
             val old = id?.let { db.providers().get(it) ?: error("供应商已删除") }
             val providerId = old?.id ?: UUID.randomUUID().toString()
             val oldKey = keys.get(providerId)
+            db.admission.bindings[providerId] = (db.admission.bindings[providerId] ?: 0L) + 1
             val now = System.currentTimeMillis()
             val row = ProviderEntity(providerId, input.name, input.url, input.kind, old?.createdAt ?: now, now, (old?.revision ?: 0) + 1)
             // Keystore and Room cannot share a transaction; restore the key if the DB write fails.
@@ -88,6 +99,7 @@ internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, input: Pro
 internal suspend fun deleteProvider(db: AppDb, keys: Keys, id: String) = providerWrites.withLock {
     withContext(Dispatchers.IO + NonCancellable) {
         val oldKey = keys.get(id)
+        db.admission.bindings[id] = (db.admission.bindings[id] ?: 0L) + 1
         try {
             keys.delete(id)
             db.withTransaction {
