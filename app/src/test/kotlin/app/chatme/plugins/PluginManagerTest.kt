@@ -37,6 +37,39 @@ class PluginManagerTest {
     private val branch = ConversationSnapshot("topic", listOf(message))
     private val id = "org.sample.quote"
 
+    @Test fun officialExamplesSurviveDisabledUpgradeAndUninstall() = runBlocking {
+        val dir = folder.newFolder()
+        val manager = PluginManager(dir, host)
+        manager.start()
+        val examples = File(requireNotNull(System.getProperty("chatme.root")), "examples")
+            .walkTopDown().filter { it.extension == "json" }.map { it.readText() }.toList()
+        assertEquals(5, examples.size)
+        for (raw in examples) manager.install(raw)
+        for (raw in examples) {
+            val entry = app.chatme.core.PluginApiV1.parse(raw)
+            val key = entry.id
+            fun render(): String = host.active.value.registry.commands.run {
+                if (entry.point == app.chatme.core.ExtensionPoint.EXPORT) export(key, branch)
+                else message(key, message)
+            }
+            val original = render()
+            assertTrue(original.contains("hello"))
+            manager.setEnabled(key, false)
+            assertTrue(runCatching { render() }.isFailure)
+            manager.install(raw.replace("1.0.0", "1.0.1").replace("{{text}}", "updated:{{text}}"), key)
+            assertTrue(manager.state.value.registry.entries.none { it.id == key })
+            manager.setEnabled(key, true)
+            assertEquals(original.replace("hello", "updated:hello"), render())
+            manager.uninstall(key)
+            assertTrue(runCatching { render() }.isFailure)
+        }
+        manager.disableAll()
+        val restarted = PluginManager(dir, host)
+        restarted.start()
+        assertTrue(restarted.state.value.registry.entries.isEmpty())
+        assertEquals(BuiltInExtensions.entries.map { it.id }, restarted.state.value.plugins.map { it.manifest.id })
+    }
+
     @Test fun oldPreviewCannotSurviveReenableUpgradeOrUninstall() = runBlocking {
         val manager = PluginManager(folder.newFolder(), host)
         manager.start()
