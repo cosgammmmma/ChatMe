@@ -43,7 +43,7 @@ data class ChatOptions(
     val topP: Float? = null,
     val maxTokens: Int? = null,
     val includeUsage: Boolean = false,
-    val calculator: Boolean = false,
+    val tools: ToolRegistry = ToolRegistry.empty,
     val rounds: List<ToolRound> = emptyList(),
     val onTool: ((ToolCall, String?) -> Unit)? = null,
 )
@@ -104,6 +104,8 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
         onDelta: (String) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         val protocol = normalizeProviderKind(kind)
+        options.tools.checkActive()
+        require(options.rounds.all { it.result.call.registry === options.tools }) { "工具回传来源不匹配" }
         val images = messages.flatMap { it.images }
         require(images.size <= MAX_IMAGES_PER_REQUEST) { "每次请求最多 4 张图片" }
         var totalImageBytes = 0L
@@ -189,9 +191,8 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
             }
             failure?.let { throw ReplyFailure(it) }
             if (!completed || event.isNotEmpty()) throw ReplyFailure("回复意外中断，已保留收到的片段")
-            val call = tools.complete()
+            val call = tools.complete(options.tools)
             if (call != null) {
-                require(options.calculator) { "模型请求了未声明的工具" }
                 synchronized(delivery) {
                     if (active()) checkNotNull(options.onTool)(call, tools.signature)
                 }
@@ -329,7 +330,7 @@ private class OpenAiChatRequestBody(
         options.topP?.let { sink.writeUtf8(",\"top_p\":$it") }
         options.maxTokens?.let { sink.writeUtf8(",\"max_tokens\":$it") }
         sink.writeByte(','.code)
-        if (options.calculator) sink.writeDefinition(PROVIDER_OPENAI)
+        sink.writeDefinition(PROVIDER_OPENAI, options.tools)
         sink.writeUtf8("\"stream\":true,\"messages\":[")
         messages.forEachIndexed { i, turn ->
             if (i > 0) sink.writeByte(','.code)
@@ -379,7 +380,7 @@ private class AnthropicChatRequestBody(
             sink.writeJsonString(systemText)
         }
         sink.writeByte(','.code)
-        if (options.calculator) sink.writeDefinition(PROVIDER_ANTHROPIC)
+        sink.writeDefinition(PROVIDER_ANTHROPIC, options.tools)
         sink.writeUtf8("\"stream\":true,\"messages\":[")
         turns.forEachIndexed { i, turn ->
             if (i > 0) sink.writeByte(','.code)
@@ -455,7 +456,7 @@ private class GeminiChatRequestBody(
             needComma = true
         }
         if (needComma) sink.writeByte(','.code)
-        if (options.calculator) sink.writeDefinition(PROVIDER_GEMINI)
+        sink.writeDefinition(PROVIDER_GEMINI, options.tools)
         sink.writeUtf8("\"contents\":[")
         turns.forEachIndexed { i, turn ->
             if (i > 0) sink.writeByte(','.code)

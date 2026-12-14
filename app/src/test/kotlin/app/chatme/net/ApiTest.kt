@@ -17,6 +17,35 @@ import java.io.IOException
 import okhttp3.mockwebserver.SocketPolicy
 
 class ApiTest {
+    @Test fun calculatorPrecisionAndOneShotExecution(): Unit = runBlocking {
+        fun divide(a: String) = builtInTools.parse("d", "calculator",
+            Json.parse("""{"a":"$a","op":"/","b":"3"}""") as Json.Obj)
+        val call = divide("1")
+        assertEquals("1 / 3", call.preview)
+        assertEquals("0." + "3".repeat(34), call.execute(true).value)
+        assertTrue(runCatching { call.execute(true) }.isFailure)
+        assertTrue(runCatching { divide("1".repeat(17)) }.isFailure)
+        assertTrue(runCatching { divide("0." + "1".repeat(13)) }.isFailure)
+    }
+
+    @Test fun directAndFragmentedArgumentsAreBoundedBeforeApproval() {
+        val long = "a".repeat(1025)
+        val args = """{"a":"$long","op":"+","b":"1"}"""
+        val events = mapOf(
+            PROVIDER_OPENAI to """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"x","function":{"name":"calculator","arguments":${Json.Str(args).encoded()}}}]},"finish_reason":"tool_calls"}]}""",
+            PROVIDER_GEMINI to """{"candidates":[{"content":{"parts":[{"functionCall":{"name":"calculator","args":$args}}]},"finishReason":"STOP"}]}""",
+            PROVIDER_ANTHROPIC to """{"index":0,"content_block":{"type":"tool_use","name":"calculator","id":"x","input":$args},"delta":{"stop_reason":"tool_use"}}""",
+        )
+        for ((kind, event) in events) {
+            val stream = ToolStream(kind, 0)
+            val error = assertThrows(IllegalArgumentException::class.java) {
+                stream.accept(Json.parse(event) as Json.Obj)
+                stream.complete(builtInTools)
+            }
+            assertEquals("工具请求过长", error.message)
+        }
+    }
+
     @Test fun calculatorProtocolsCollectFragmentsAndReturnPairedResults() = runBlocking {
         val args = """{"a":"0.1","op":"+","b":"0.2"}"""
         val events = mapOf(
@@ -35,16 +64,16 @@ class ApiTest {
             var round: ToolRound? = null
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(chunks.joinToString("") { "data: $it\n\n" }))
             api.streamChat(server.loopback("/v1"), "test", "model", turns, kind = kind,
-                options = ChatOptions(calculator = true, onTool = { call, signature ->
+                options = ChatOptions(tools = builtInTools, onTool = { call, signature ->
                     assertNull("$kind 重复请求批准", round)
-                    round = ToolRound(ToolExecutor.execute(call, true), "quote: \"", signature)
+                    round = ToolRound(runBlocking { call.execute(true) }, "quote: \"", signature)
                 })) {}
             val result = checkNotNull(round)
             assertEquals("0.3", result.result.value)
-            assertThrows(IllegalStateException::class.java) { ToolExecutor.execute(result.result.call, false) }
+            assertThrows(IllegalStateException::class.java) { runBlocking { result.result.call.execute(false) } }
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
             api.streamChat(server.loopback("/v1"), "test", "model", turns, kind = kind,
-                options = ChatOptions(calculator = true, rounds = listOf(result))) {}
+                options = ChatOptions(tools = builtInTools, rounds = listOf(result))) {}
             assertEquals(2, server.requestCount)
             val initial = when (kind) {
                 PROVIDER_OPENAI -> """{"role":"system","content":"rules"},{"role":"user","content":"test"}"""
@@ -84,7 +113,7 @@ class ApiTest {
         for (args in listOf(valid.replace("2", "0"), valid.replace("1", "1e9"), valid.replace("\"2\"", "2"),
             valid.replace("/", "eval"), valid.replace("{", "{\"a\":\"4\","), valid.replace("{", "{\"x\":0,"))) {
             assertTrue(runCatching {
-                ToolRegistry.parse("c", "calculator", app.chatme.core.Json.parse(args, uniqueKeys = true) as app.chatme.core.Json.Obj)
+                builtInTools.parse("c", "calculator", app.chatme.core.Json.parse(args, uniqueKeys = true) as app.chatme.core.Json.Obj)
             }.isFailure)
         }
     }

@@ -22,7 +22,6 @@ import app.chatme.net.ModelTransport
 import app.chatme.net.includingRound
 import app.chatme.net.ReplyFailure
 import app.chatme.net.ToolCall
-import app.chatme.net.ToolExecutor
 import app.chatme.net.ToolRegistry
 import app.chatme.net.ToolRound
 import app.chatme.data.ToolRecord
@@ -53,6 +52,7 @@ internal const val STREAM_UI_THROTTLE_MS = 64L
 
 internal class ChatPipeline(
     private val db: AppDb,
+    private val tools: ToolRegistry,
     private val adapter: ModelTransport,
     private val keyFor: (String) -> String?,
     private val pickedDir: File,
@@ -176,10 +176,10 @@ internal class ChatPipeline(
     }
 
     private suspend fun SendTarget.prepareHistory(
-        calculator: Boolean, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
+        enabledTools: Set<String>, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
         text: String? = null, files: List<PendingFile> = emptyList(),
     ) = withContext(Dispatchers.IO) {
-        val plan = planChat(model, effort, systemPrompt, params, calculator, confirmed, path, attachments,
+        val plan = planChat(model, effort, systemPrompt, params, tools.select(enabledTools), confirmed, path, attachments,
             binding.provider.kind, text, files)
         validateRequest(plan.turns, pickedDir)
         binding to plan
@@ -283,7 +283,7 @@ internal class ChatPipeline(
                 }
                 val requestPath = ancestorPath + newUser
                 val requestAttachments = ancestorAttachments + clonedAttachments
-                val prepared = sendTarget.prepareHistory(snapshot.calculator, confirmed, requestPath, requestAttachments)
+                val prepared = sendTarget.prepareHistory(snapshot.enabledTools, confirmed, requestPath, requestAttachments)
                 writes.withLock {
                     require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
                     val newPath = requestPath + newReply
@@ -338,7 +338,7 @@ internal class ChatPipeline(
                     ?: error("找不到对应的提问消息")
                 val userPath = resolveBranchPath(allMessages, userMsg.id)
                 val pathAttachments = branchAttachments(userPath, allAttachments)
-                val prepared = sendTarget.prepareHistory(snapshot.calculator, confirmed, userPath, pathAttachments)
+                val prepared = sendTarget.prepareHistory(snapshot.enabledTools, confirmed, userPath, pathAttachments)
                 val now = System.currentTimeMillis()
                 val newReply = MessageEntity(
                     run.replyId, id, userMsg.id, "assistant", "", now, true, "streaming",
@@ -429,7 +429,7 @@ internal class ChatPipeline(
                 }
                 val allAttachments = db.chat().attachments(id)
                 val currentAttachments = branchAttachments(currentPath, allAttachments)
-                val prepared = sendTarget.prepareHistory(snapshot.calculator, confirmed, currentPath, currentAttachments,
+                val prepared = sendTarget.prepareHistory(snapshot.enabledTools, confirmed, currentPath, currentAttachments,
                     userText, currentFiles)
                 val user = MessageEntity(UUID.randomUUID().toString(), id, currentPath.lastOrNull()?.id, "user", userText, now, true)
                 val reply = MessageEntity(
@@ -539,6 +539,7 @@ internal class ChatPipeline(
             }
         }
         coroutineScope {
+            val revocations = launch { target.tools.watchRevocations(pending.run.job) }
             val uiFlusher = launch {
                 while (true) {
                     delay(if (full.isEmpty()) 240L else STREAM_UI_THROTTLE_MS)
@@ -567,7 +568,7 @@ internal class ChatPipeline(
                             if (firstToken.compareAndSet(true, false)) launch { flushUi() } else uiDirty.set(true)
                         },
                         options = ChatOptions(
-                            calculator = target.calculator,
+                            tools = target.tools,
                             rounds = rounds.toList(),
                             onTool = { call, token -> requested = call; signature = token },
                             temperature = target.params.temperature,
@@ -578,6 +579,7 @@ internal class ChatPipeline(
                         admit = { enqueue ->
                             binding.admit(db, target.model, epoch) {
                                 pending.run.job.ensureActive()
+                                target.tools.checkActive()
                                 check(!started)
                                 started = true
                                 usageRef.set(ChatUsage())
@@ -590,9 +592,11 @@ internal class ChatPipeline(
                         },
                     )
                     val call = requested ?: break
-                    check(rounds.size < ToolRegistry.MAX_ROUNDS) { "已达到每条回复 3 次计算上限" }
+                    check(rounds.size < ToolRegistry.MAX_ROUNDS) { "已达到每条回复 3 次工具调用上限" }
                     check(rounds.none { it.result.call.id == call.id }) { "工具调用 ID 重复" }
                     ensureActive()
+                    check(call.registry === target.tools)
+                    target.tools.checkActive()
                     val prompt = Approval(pending.run, call)
                     approval.value = prompt
                     val approved = try {
@@ -601,13 +605,15 @@ internal class ChatPipeline(
                         approval.compareAndSet(prompt, null)
                     }
                     ensureActive()
-                    if (!approved) throw CancellationException("已拒绝计算")
-                    val result = binding.admit(db, target.model, epoch) { ToolExecutor.execute(call, approved) }
+                    if (!approved) throw CancellationException("已拒绝工具调用")
+                    binding.admit(db, target.model, epoch) { target.tools.checkActive() }
+                    val result = call.execute(approved)
                     rounds += ToolRound(result, text, signature)
                     val trace = rounds.map { round ->
                         val completed = round.result
-                        ToolRecord("chatme", ToolRegistry.calculator.name, completed.call.id,
-                            "计算器 · ${completed.call.expression}", completed.value)
+                        val tool = completed.call.definition
+                        ToolRecord("chatme", tool.id, completed.call.id,
+                            "${tool.label} · ${completed.call.preview}", completed.value)
                     }.traceJson()
                     pending.assistant = reply.copy(toolTrace = trace)
                     pending.run.visible = pending.run.visible?.copy(toolTrace = trace)
@@ -618,6 +624,7 @@ internal class ChatPipeline(
                     saveCheckpoint()
                 }
             } finally {
+                revocations.cancel()
                 uiFlusher.cancelAndJoin()
                 checkpoint.cancelAndJoin()
             }

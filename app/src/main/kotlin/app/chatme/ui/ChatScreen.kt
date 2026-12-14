@@ -138,7 +138,8 @@ internal fun ChatScreen(
     onSend: () -> Unit,
     onDraft: (String) -> Unit,
     onStop: () -> Unit,
-    onToggleCalculator: () -> Unit,
+    tools: List<app.chatme.net.ToolDefinition>,
+    onToggleTool: (String) -> Unit,
     onToolDecision: (ToolCall, Boolean) -> Unit,
     onPickModel: () -> Unit,
     onAttach: (String, Context, List<Uri>, Boolean) -> Unit,
@@ -266,10 +267,10 @@ internal fun ChatScreen(
     state.toolRequest?.let { call ->
         AlertDialog(
             onDismissRequest = onStop,
-            title = { Text("允许本次计算？") },
-            text = { Column {
-                Text(call.expression, style = MaterialTheme.typography.titleMedium)
-                Text("在本机计算，结果会发回当前模型继续回答，可能产生额外费用。每条回复最多计算 3 次。")
+            title = { Text("允许本次调用「${call.definition.label}」？") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(call.preview, style = MaterialTheme.typography.titleMedium)
+                Text("在本机执行，结果会发回当前模型继续回答，可能产生额外费用。每条回复最多调用 ${app.chatme.net.ToolRegistry.MAX_ROUNDS} 次。")
                 TextButton(onClick = onStop) { Text("停止回复") }
             } },
             confirmButton = { TextButton(onClick = { onToolDecision(call, true) }) { Text("允许一次") } },
@@ -323,9 +324,12 @@ internal fun ChatScreen(
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
-                TextButton(onClick = onToggleCalculator, enabled = !state.sending && !state.loading,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                    Text(if (state.calculator) "计算器：开" else "计算器：关", style = MaterialTheme.typography.labelMedium)
+                tools.forEach { tool ->
+                    TextButton(onClick = { onToggleTool(tool.id) }, enabled = !state.sending && !state.loading,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                        val status = if (tool.id in state.enabledTools) "开" else "关"
+                        Text("${tool.label}：$status", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
                 if (state.conversationId != null && state.messages.isNotEmpty()) {
                     TextButton(

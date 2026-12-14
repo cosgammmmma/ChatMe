@@ -73,6 +73,7 @@ class ChatViewModel internal constructor(
     ocr: suspend (Bitmap) -> String = ::recognizeTextOnDevice,
     afterReplyCommit: suspend () -> Unit = {},
     afterDocxScan: suspend () -> Unit = {},
+    internal val tools: app.chatme.net.ToolRegistry = app.chatme.net.builtInTools,
 ) : ViewModel() {
     constructor(app: ChatMeApp) : this(app.db, app.api, app.keys::get, {
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
@@ -108,6 +109,7 @@ class ChatViewModel internal constructor(
     private val adapter = ProviderAdapter(api)
     internal val hostModels = HostModelService(db, adapter, keyFor, state)
     private val streamer = ChatPipeline(
+        tools = tools,
         afterCommit = afterReplyCommit,
         db = db,
         adapter = adapter,
@@ -790,7 +792,15 @@ class ChatViewModel internal constructor(
     internal fun stop(expected: app.chatme.data.ReplyRun?) = streamer.stop(expected)
     internal fun retrySave(row: MessageEntity) = streamer.retrySave(row)
 
-    fun toggleCalculator() = _state.update { if (it.sending) it else it.copy(calculator = !it.calculator) }
+    internal fun toggleTool(id: String) = _state.update {
+        val enabled = it.enabledTools
+        when {
+            it.sending || it.loading || streamer.isSending -> it
+            id in enabled -> it.copy(enabledTools = enabled - id)
+            tools.available(id) -> it.copy(enabledTools = enabled + id)
+            else -> it.copy(notice = "工具已失效")
+        }
+    }
 
     fun decideTool(call: app.chatme.net.ToolCall, approved: Boolean) = streamer.decide(call, approved)
 

@@ -19,7 +19,7 @@ import app.chatme.net.ChatTurn
 import java.util.UUID
 
 data class ChatState(
-    val calculator: Boolean = false,
+    val enabledTools: Set<String> = emptySet(),
     val toolRequest: app.chatme.net.ToolCall? = null,
     val conversations: List<ConversationEntity> = emptyList(),
     val messages: List<MessageEntity> = emptyList(),
@@ -67,17 +67,17 @@ internal data class SessionInput(val text: String, val files: List<PendingFile>)
 
 internal data class ChatPlan(
     val model: ModelEntity, val effort: String, val turns: List<ChatTurn>,
-    val params: ChatParameters, val calculator: Boolean,
+    val params: ChatParameters, val tools: app.chatme.net.ToolRegistry,
 )
 
 internal fun ChatPlan.roundBudget(kind: String, rounds: List<app.chatme.net.ToolRound>): Int? {
-    val extra = if (calculator && model.contextWindow != null) app.chatme.net.toolTokens(kind, rounds) else 0L
+    val extra = if (tools.definitions.isNotEmpty() && model.contextWindow != null) app.chatme.net.toolTokens(kind, tools, rounds) else 0L
     return ContextBuilder.outputBudget(model, turns, params.maxTokens, extra)
 }
 
 internal fun planChat(
     model: ModelEntity, effort: String, prompt: String, params: ChatParameters,
-    calculator: Boolean, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
+    tools: app.chatme.net.ToolRegistry, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
     kind: String, newText: String? = null, files: List<PendingFile> = emptyList(),
 ): ChatPlan {
     val turns = if (newText == null) {
@@ -89,7 +89,7 @@ internal fun planChat(
         require(model.vision != "NO") { "当前模型仅支持文字，不能发送图片" }
         require(model.vision != "UNKNOWN" || confirmed) { "看图能力已变化，请确认后重新发送" }
     }
-    val plan = ChatPlan(model, effort, turns, params, calculator)
+    val plan = ChatPlan(model, effort, turns, params, tools)
     return plan.copy(params = params.copy(maxTokens = plan.roundBudget(kind, emptyList())))
 }
 

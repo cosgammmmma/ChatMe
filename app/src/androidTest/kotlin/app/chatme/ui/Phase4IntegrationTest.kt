@@ -149,7 +149,7 @@ class Phase4IntegrationTest {
         withContext(Dispatchers.Main) { vm.open("c1") }
         waitFor { it.conversationId == "c1" && !it.loading }
         withContext(Dispatchers.Main) {
-            vm.toggleCalculator()
+            vm.toggleTool("calculator")
             vm.editDraft("6 * 7")
             vm.send()
         }

@@ -1,53 +1,98 @@
 package app.chatme.net
 
 import app.chatme.core.Json
-import java.math.BigDecimal
-import java.math.MathContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-internal data class ToolDefinition(val name: String, val schema: String)
+internal data class ToolDefinition(
+    val id: String, val name: String, val label: String, val description: String, val schema: String,
+) {
+    init {
+        require(id.matches(Regex("[a-zA-Z0-9_.:-]{1,128}")) && name.matches(Regex("[a-zA-Z_][a-zA-Z0-9_]{0,63}")))
+        require(label.isNotBlank() && description.isNotBlank())
+        val obj = Json.parse(schema, uniqueKeys = true) as Json.Obj
+        require(obj.map["type"] == Json.Str("object") && obj.map["properties"] is Json.Obj)
+    }
+}
 
-internal object ToolRegistry {
-    const val MAX_ROUNDS = 3
-    val calculator = ToolDefinition("calculator", """{"type":"object","properties":{"a":{"type":"string"},"op":{"type":"string","enum":["+","-","*","/"]},"b":{"type":"string"}},"required":["a","op","b"]}""")
-    private val decimal = Regex("-?[0-9]{1,16}(\\.[0-9]{1,12})?")
-    private val identifier = Regex("[a-zA-Z0-9_.:-]{1,128}")
+/** Preparation is pure. Capture only validated immutable inputs for the approved operation. */
+internal class PreparedTool(val preview: String, val execute: suspend () -> String)
+internal class LocalTool(val definition: ToolDefinition, val prepare: (Json.Obj) -> PreparedTool) {
+    private val invalidated = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val revoked get() = invalidated.isCompleted
+    fun revoke() { invalidated.complete(Unit) }
+    suspend fun awaitRevocation() = invalidated.await()
+}
 
-    fun parse(id: String, name: String, args: Json.Obj): ToolCall {
-        require(name == calculator.name && identifier.matches(id)) { "未知工具或调用 ID 无效" }
-        require(args.map.keys == setOf("a", "op", "b")) { "计算器参数不完整或包含未知字段" }
-        fun number(key: String): BigDecimal {
-            val value = args.string(key)
-            require(decimal.matches(value)) { "计算器仅接受整数部分不超过 16 位、小数部分不超过 12 位的十进制字符串" }
-            return value.toBigDecimal()
+/** A run keeps its exact registrations even while its conversation is off screen. */
+class ToolRegistry internal constructor(entries: List<LocalTool>) {
+    private val byName = entries.associateBy { it.definition.name }
+    internal val definitions = java.util.Collections.unmodifiableList(entries.map { it.definition })
+    init {
+        require(entries.size == byName.size) { "工具名称重复" }
+        require(entries.size == definitions.distinctBy { it.id }.size) { "工具 ID 重复" }
+    }
+
+    internal fun select(ids: Set<String>): ToolRegistry {
+        val selected = byName.values.filter { it.definition.id in ids }
+        require(selected.size == ids.size) { "工具未注册" }
+        return ToolRegistry(selected).also { it.checkActive() }
+    }
+
+    internal fun checkActive() = check(byName.values.none { it.revoked }) { "工具已失效" }
+
+    internal fun available(id: String) = byName.values.any { it.definition.id == id && !it.revoked }
+
+    internal suspend fun watchRevocations(run: kotlinx.coroutines.Job) = kotlinx.coroutines.coroutineScope {
+        byName.values.forEach { entry ->
+            launch {
+                entry.awaitRevocation()
+                run.cancel()
+            }
         }
-        val op = args.string("op")
-        val b = number("b")
-        require(op in setOf("+", "-", "*", "/") && !(op == "/" && b.signum() == 0)) { "运算符无效或除数为零" }
-        return ToolCall(id, number("a"), op, b)
+    }
+
+    internal fun parse(id: String, name: String, args: Json.Obj, generated: Boolean = false): ToolCall {
+        checkActive()
+        val entry = requireNotNull(byName[name]) { "模型请求了未声明的工具" }
+        require(id.matches(Regex("[a-zA-Z0-9_.:-]{1,128}"))) { "调用 ID 无效" }
+        val encoded = args.encoded()
+        require(encoded.length <= 1024) { "工具请求过长" }
+        val prepared = entry.prepare(args)
+        require(prepared.preview.isNotBlank() && entry.definition.label.length + prepared.preview.length + 3 <= 512)
+        prepared.preview.encodeToByteArray(throwOnInvalidSequence = true)
+        return ToolCall(this, entry.definition, id, generated, encoded, prepared)
+    }
+
+    companion object {
+        const val MAX_ROUNDS = 3
+        val empty = ToolRegistry(emptyList())
     }
 }
 
 internal fun Json.Obj.string(key: String) = (map[key] as? Json.Str)?.value ?: error("工具字段 $key 无效")
 
-data class ToolCall internal constructor(
-    val id: String, val a: BigDecimal, val op: String, val b: BigDecimal, val generatedId: Boolean = false,
+class ToolCall internal constructor(
+    internal val registry: ToolRegistry, internal val definition: ToolDefinition,
+    val id: String, internal val generatedId: Boolean, internal val arguments: String,
+    private val prepared: PreparedTool,
 ) {
-    val expression get() = "${a.toPlainString()} $op ${b.toPlainString()}"
-    internal val arguments get() = """{"a":"${a.toPlainString()}","op":"$op","b":"${b.toPlainString()}"}"""
-}
+    val preview get() = prepared.preview
+    private val consumed = java.util.concurrent.atomic.AtomicBoolean()
 
-data class ToolResult internal constructor(val call: ToolCall, val value: String)
-
-internal object ToolExecutor {
-    fun execute(call: ToolCall, approved: Boolean): ToolResult {
-        check(approved) { "已拒绝计算" }
-        val result = when (call.op) {
-            "+" -> call.a + call.b
-            "-" -> call.a - call.b
-            "*" -> call.a * call.b
-            "/" -> call.a.divide(call.b, MathContext.DECIMAL128)
-            else -> error("未知计算方式")
-        }
-        return ToolResult(call, result.stripTrailingZeros().toPlainString())
+    internal suspend fun execute(approved: Boolean): ToolResult = withContext(Dispatchers.Default) {
+        check(approved && consumed.compareAndSet(false, true)) { "未授权或重复执行" }
+        registry.checkActive()
+        ensureActive()
+        val value = prepared.execute()
+        ensureActive()
+        registry.checkActive()
+        require(value.length <= 8192) { "工具结果过长" }
+        value.encodeToByteArray(throwOnInvalidSequence = true)
+        ToolResult(this@ToolCall, value)
     }
 }
+
+class ToolResult internal constructor(val call: ToolCall, val value: String)

@@ -21,7 +21,7 @@ class ChatLogicTest {
         val image = AttachmentEntity("i", "u", "c", "photo", "image/png", "/photo", 1)
         val attachments = listOf(image, image.copy(messageId = "side", localPath = "/side"))
         fun plan(rows: List<MessageEntity>, text: String? = null) = planChat(model.copy(maxOutput = 30), "high",
-            "prompt", app.chatme.data.ChatParameters(0.5f, 0.8f, 80, 3), true, true, rows, attachments, "openai", text)
+            "prompt", app.chatme.data.ChatParameters(0.5f, 0.8f, 80, 3), app.chatme.net.builtInTools, true, rows, attachments, "openai", text)
         val send = plan(path, "next")
         val edit = plan(listOf(user.copy(text = "edited")))
         val regenerate = plan(path.dropLast(1))
@@ -33,7 +33,7 @@ class ChatLogicTest {
             assertEquals(listOf("/photo"), plan.turns.flatMap { it.images }.map { it.path })
             assertEquals(30, plan.params.maxTokens)
             assertEquals("high", plan.effort)
-            assertTrue(plan.calculator)
+            assertEquals("calculator", plan.tools.definitions.single().id)
         }
     }
     @Test fun pluginBudgetReservesInputAndNeverTruncatesIt() {

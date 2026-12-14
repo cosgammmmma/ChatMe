@@ -225,7 +225,8 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                     onSend = { dispatch { vm.send() } },
                     onDraft = { dispatch { vm.editDraft(it) } },
                     onStop = { vm.stop(run) },
-                    onToggleCalculator = { dispatch { vm.toggleCalculator() } },
+                    tools = vm.tools.definitions,
+                    onToggleTool = { id -> dispatch { vm.toggleTool(id) } },
                     onToolDecision = { call, approved -> dispatch { vm.decideTool(call, approved) } },
                     onPickModel = { picking = true },
                     onAttach = { session, context, uris, image ->
