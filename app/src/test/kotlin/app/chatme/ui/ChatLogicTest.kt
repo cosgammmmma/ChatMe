@@ -14,6 +14,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatLogicTest {
+    @Test fun plansFreezeSelectedBranchAndOnlyItsImages() {
+        val user = MessageEntity("u", "c", null, "user", "question", 1, true)
+        val answer = MessageEntity("a", "c", "u", "assistant", "old", 2, true)
+        val path = mutableListOf(user, answer)
+        val image = AttachmentEntity("i", "u", "c", "photo", "image/png", "/photo", 1)
+        val attachments = listOf(image, image.copy(messageId = "side", localPath = "/side"))
+        fun plan(rows: List<MessageEntity>, text: String? = null) = planChat(model.copy(maxOutput = 30), "high",
+            "prompt", app.chatme.data.ChatParameters(0.5f, 0.8f, 80, 3), true, true, rows, attachments, text)
+        val send = plan(path, "next")
+        val edit = plan(listOf(user.copy(text = "edited")))
+        val regenerate = plan(path.dropLast(1))
+        path.clear()
+        assertEquals(listOf("prompt", "question", "old", "next"), send.turns.map { it.text })
+        assertEquals(listOf("prompt", "edited"), edit.turns.map { it.text })
+        assertEquals(listOf("prompt", "question"), regenerate.turns.map { it.text })
+        for (plan in listOf(send, edit, regenerate)) {
+            assertEquals(listOf("/photo"), plan.turns.flatMap { it.images }.map { it.path })
+            assertEquals(30, plan.params.maxTokens)
+            assertEquals("high", plan.effort)
+            assertTrue(plan.calculator)
+        }
+    }
     @Test fun pluginBudgetReservesInputAndNeverTruncatesIt() {
         val turns = ContextBuilder.plugin("你好")
         assertEquals(14, ContextBuilder.outputBudget(model.copy(contextWindow = 20), turns, 100))

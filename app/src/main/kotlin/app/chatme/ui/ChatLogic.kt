@@ -4,6 +4,7 @@ import app.chatme.data.AttachmentEntity
 import app.chatme.data.BranchInfo
 import app.chatme.data.ConversationEntity
 import app.chatme.data.ChatDefaults
+import app.chatme.data.ChatParameters
 import app.chatme.data.MODEL_NAME_TOKEN
 import app.chatme.data.MessageEntity
 import app.chatme.data.ModelEntity
@@ -61,6 +62,29 @@ data class ChatState(
 }
 
 internal data class SessionInput(val text: String, val files: List<PendingFile>)
+
+internal data class ChatPlan(
+    val model: ModelEntity, val effort: String, val turns: List<ChatTurn>,
+    val params: ChatParameters, val calculator: Boolean,
+)
+
+internal fun planChat(
+    model: ModelEntity, effort: String, prompt: String, params: ChatParameters,
+    calculator: Boolean, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
+    newText: String? = null, files: List<PendingFile> = emptyList(),
+): ChatPlan {
+    val turns = if (newText == null) {
+        requestHistoryForPath(model, path, attachments, prompt, params.contextMessages)
+    } else {
+        requestHistory(model, path, newText, files, attachments, prompt, params.contextMessages)
+    }
+    if (turns.any { it.images.isNotEmpty() }) {
+        require(model.vision != "NO") { "当前模型仅支持文字，不能发送图片" }
+        require(model.vision != "UNKNOWN" || confirmed) { "看图能力已变化，请确认后重新发送" }
+    }
+    val budget = ContextBuilder.outputBudget(model, turns, params.maxTokens)
+    return ChatPlan(model, effort, turns, params.copy(maxTokens = budget), calculator)
+}
 
 internal data class CatalogSnapshot(
     val providers: List<ProviderEntity>,

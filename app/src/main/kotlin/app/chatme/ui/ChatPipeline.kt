@@ -17,7 +17,6 @@ import app.chatme.data.providerCredentials
 import app.chatme.data.resolveBranchPath
 import app.chatme.data.syncActiveBranch
 import app.chatme.net.ChatOptions
-import app.chatme.net.ChatTurn
 import app.chatme.net.ChatUsage
 import app.chatme.net.ReplyFailure
 import app.chatme.net.ToolCall
@@ -174,16 +173,19 @@ internal class ChatPipeline(
         }
     }
 
-    private suspend fun SendTarget.prepareHistory(history: List<ChatTurn>) = withContext(Dispatchers.IO) {
-        validateRequest(history, pickedDir)
-        val budget = ContextBuilder.outputBudget(model, history, params.maxTokens)
-        copy(params = params.copy(maxTokens = budget)) to history
+    private suspend fun SendTarget.prepareHistory(
+        calculator: Boolean, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
+        text: String? = null, files: List<PendingFile> = emptyList(),
+    ) = withContext(Dispatchers.IO) {
+        val plan = planChat(model, effort, systemPrompt, params, calculator, confirmed, path, attachments, text, files)
+        validateRequest(plan.turns, pickedDir)
+        binding to plan
     }
 
     private fun startReply(
         snapshot: ChatState,
         persistDraft: Boolean = false,
-        prepare: suspend PendingReply.() -> Pair<SendTarget, List<ChatTurn>>,
+        prepare: suspend PendingReply.() -> Pair<Binding, ChatPlan>,
     ) {
         lateinit var run: ReplyRun
         val revision = if (persistDraft) db.admission.revision(snapshot.sessionKey) else null
@@ -197,9 +199,9 @@ internal class ChatPipeline(
             try {
                 val paths = snapshot.pending.flatMap { it.allLocalPaths() } + snapshot.attachments.map { it.localPath }
                 app.chatme.data.readingFiles(paths) {
-                    val (target, history) = pending.prepare()
+                    val (binding, plan) = pending.prepare()
                     ensureActive()
-                    streamReply(snapshot, target, history, pending, full, reasoning, usage)
+                    streamReply(binding, plan, pending, full, reasoning, usage)
                 }
             } catch (e: CancellationException) {
                 status = "stopped"
@@ -260,7 +262,6 @@ internal class ChatPipeline(
         }
         startReply(snapshot) {
                 val sendTarget = resolveSendTarget(snapshot)
-                val currentModel = sendTarget.model
                 val allMessages = db.chat().messages(id)
                 val allAttachments = db.chat().attachments(id)
                 val target = allMessages.firstOrNull { it.id == messageId && it.role == "user" } ?: error("原问题已不存在")
@@ -279,18 +280,7 @@ internal class ChatPipeline(
                 }
                 val requestPath = ancestorPath + newUser
                 val requestAttachments = ancestorAttachments + clonedAttachments
-                val includedIds = includedHistoryIdsForContext(requestPath, sendTarget.params.contextMessages)
-                val hasImages = requestAttachments.any { it.mime.startsWith("image/") && it.messageId in includedIds }
-                if (hasImages && currentModel.vision == "NO") error("当前模型仅支持文字，不能发送图片")
-                if (hasImages && currentModel.vision == "UNKNOWN" && !confirmed) error("看图能力已变化，请确认后重新发送")
-                val history = requestHistoryForPath(
-                    currentModel,
-                    requestPath,
-                    requestAttachments,
-                    sendTarget.systemPrompt,
-                    sendTarget.params.contextMessages,
-                )
-                val prepared = sendTarget.prepareHistory(history)
+                val prepared = sendTarget.prepareHistory(snapshot.calculator, confirmed, requestPath, requestAttachments)
                 writes.withLock {
                     require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
                     val newPath = requestPath + newReply
@@ -338,7 +328,6 @@ internal class ChatPipeline(
         }
         startReply(snapshot) {
                 val sendTarget = resolveSendTarget(snapshot)
-                val currentModel = sendTarget.model
                 val allMessages = db.chat().messages(id)
                 val allAttachments = db.chat().attachments(id)
                 val target = allMessages.firstOrNull { it.id == assistantMessageId && it.role == "assistant" } ?: error("原回复已不存在")
@@ -346,18 +335,7 @@ internal class ChatPipeline(
                     ?: error("找不到对应的提问消息")
                 val userPath = resolveBranchPath(allMessages, userMsg.id)
                 val pathAttachments = branchAttachments(userPath, allAttachments)
-                val includedIds = includedHistoryIdsForContext(userPath, sendTarget.params.contextMessages)
-                val hasImages = pathAttachments.any { it.mime.startsWith("image/") && it.messageId in includedIds }
-                if (hasImages && currentModel.vision == "NO") error("当前模型仅支持文字，不能发送图片")
-                if (hasImages && currentModel.vision == "UNKNOWN" && !confirmed) error("看图能力已变化，请确认后重新发送")
-                val history = requestHistoryForPath(
-                    currentModel,
-                    userPath,
-                    pathAttachments,
-                    sendTarget.systemPrompt,
-                    sendTarget.params.contextMessages,
-                )
-                val prepared = sendTarget.prepareHistory(history)
+                val prepared = sendTarget.prepareHistory(snapshot.calculator, confirmed, userPath, pathAttachments)
                 val now = System.currentTimeMillis()
                 val newReply = MessageEntity(
                     run.replyId, id, userMsg.id, "assistant", "", now, true, "streaming",
@@ -434,7 +412,6 @@ internal class ChatPipeline(
                     }
                 }
                 val sendTarget = resolveSendTarget(snapshot)
-                val currentModel = sendTarget.model
                 val now = System.currentTimeMillis()
                 val id = snapshot.conversationId ?: snapshot.sessionKey
                 val userText = snapshot.draft.trim() + currentFiles.joinToString("") {
@@ -449,21 +426,8 @@ internal class ChatPipeline(
                 }
                 val allAttachments = db.chat().attachments(id)
                 val currentAttachments = branchAttachments(currentPath, allAttachments)
-                val includedIds = includedHistoryIdsForContext(currentPath, sendTarget.params.contextMessages, reserveForNewUser = true)
-                val actualImages = currentFiles.any { it.attachedImages().isNotEmpty() } ||
-                    currentAttachments.any { it.mime.startsWith("image/") && it.messageId in includedIds }
-                if (actualImages && currentModel.vision == "NO") error("当前模型仅支持文字，不能发送图片")
-                if (actualImages && currentModel.vision == "UNKNOWN" && !confirmed) error("看图能力已变化，请确认后重新发送")
-                val history = requestHistory(
-                    currentModel,
-                    currentPath,
-                    userText,
-                    currentFiles,
-                    currentAttachments,
-                    sendTarget.systemPrompt,
-                    sendTarget.params.contextMessages,
-                )
-                val prepared = sendTarget.prepareHistory(history)
+                val prepared = sendTarget.prepareHistory(snapshot.calculator, confirmed, currentPath, currentAttachments,
+                    userText, currentFiles)
                 val user = MessageEntity(UUID.randomUUID().toString(), id, currentPath.lastOrNull()?.id, "user", userText, now, true)
                 val reply = MessageEntity(
                     run.replyId, id, user.id, "assistant", "", now + 1, true, "streaming",
@@ -540,16 +504,15 @@ internal class ChatPipeline(
     }
 
     private suspend fun streamReply(
-        snapshot: ChatState,
-        target: SendTarget,
-        history: List<ChatTurn>,
+        binding: Binding,
+        target: ChatPlan,
         pending: PendingReply,
         full: StringBuffer,
         fullReasoning: StringBuffer,
         usageRef: AtomicReference<ChatUsage?>,
     ) {
         val reply = checkNotNull(pending.assistant)
-        val sessionKey = snapshot.sessionKey
+        val sessionKey = pending.run.session
         val rounds = mutableListOf<ToolRound>()
         val checkpoints = Mutex()
         suspend fun saveCheckpoint() = checkpoints.withLock {
@@ -588,15 +551,15 @@ internal class ChatPipeline(
                 while (true) {
                     var requested: ToolCall? = null
                     var signature: String? = null
-                    target.binding.checkCurrent(db)
+                    binding.checkCurrent(db)
                     val text = adapter.stream(
-                        target.binding.provider, target.binding.key, target.model, history, target.effort,
+                        binding.provider, binding.key, target.model, target.turns, target.effort,
                         onReasoningDelta = { piece ->
                             fullReasoning.append(piece)
                             if (firstToken.compareAndSet(true, false)) launch { flushUi() } else uiDirty.set(true)
                         },
                         options = ChatOptions(
-                            calculator = snapshot.calculator,
+                            calculator = target.calculator,
                             rounds = rounds.toList(),
                             onTool = { call, token -> requested = call; signature = token },
                             temperature = target.params.temperature,
