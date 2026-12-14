@@ -5,6 +5,8 @@ import app.chatme.core.Json
 import app.chatme.core.ListedModel
 import app.chatme.core.parseModelList
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -98,6 +100,7 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
         kind: String = PROVIDER_OPENAI,
         options: ChatOptions = ChatOptions(),
         onUsage: (ChatUsage) -> Unit = {},
+        admit: suspend (() -> Unit) -> Unit = { it() },
         onDelta: (String) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         val protocol = normalizeProviderKind(kind)
@@ -124,7 +127,7 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
         val builder = Request.Builder().url(requestUrl).post(body)
         applyAuthHeaders(builder, protocol, apiKey)
         val delivery = Any()
-        receive(client, builder.build(), delivery) { response, active ->
+        receive(client, builder.build(), delivery, admit) { response, active ->
             if (!response.isSuccessful) throw ReplyFailure("HTTP ${response.code}", formatHttpError("对话失败", response))
             if (response.body?.contentType()?.let { "${it.type}/${it.subtype}" } != "text/event-stream") {
                 throw IOException("接口没有返回 text/event-stream")
@@ -137,7 +140,7 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
             var failure: String? = null
             var promptTokens: Int? = null
             var completionTokens: Int? = null
-            val tools = if (options.calculator) ToolStream(protocol, options.rounds.size) else null
+            val tools = ToolStream(protocol, options.rounds.size)
             while (active() && !source.exhausted()) {
                 val line = source.readUtf8LineStrict(1024 * 1024)
                 if (line.isEmpty()) {
@@ -145,8 +148,8 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
                     val data = event.toString().trim()
                     event.setLength(0)
                     if (data == "[DONE]") { completed = true; break }
-                    val root = Json.parse(data, uniqueKeys = tools != null) as? Json.Obj ?: error("对话数据不是 JSON 对象")
-                    tools?.accept(root)
+                    val root = Json.parse(data, uniqueKeys = true) as? Json.Obj ?: error("对话数据不是 JSON 对象")
+                    tools.accept(root)
                     val delta = when (protocol) {
                         PROVIDER_OPENAI -> parseDelta(root)
                         PROVIDER_ANTHROPIC -> parseAnthropicDelta(root)
@@ -186,8 +189,9 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
             }
             failure?.let { throw ReplyFailure(it) }
             if (!completed || event.isNotEmpty()) throw ReplyFailure("回复意外中断，已保留收到的片段")
-            val call = tools?.complete()
+            val call = tools.complete()
             if (call != null) {
+                require(options.calculator) { "模型请求了未声明的工具" }
                 synchronized(delivery) {
                     if (active()) checkNotNull(options.onTool)(call, tools.signature)
                 }
@@ -198,11 +202,14 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
         }
     }
 
-    private suspend fun <T> receive(client: OkHttpClient, request: Request, delivery: Any = Any(), read: (Response, () -> Boolean) -> T): T =
+    private suspend fun <T> receive(
+        client: OkHttpClient, request: Request, delivery: Any = Any(),
+        admit: suspend (() -> Unit) -> Unit = { it() }, read: (Response, () -> Boolean) -> T,
+    ): T = coroutineScope {
         suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
             continuation.invokeOnCancellation { synchronized(delivery) { call.cancel() } }
-            call.enqueue(object : Callback {
+            val callback = object : Callback {
                 override fun onFailure(call: Call, e: IOException) { continuation.resumeWithException(e) }
                 override fun onResponse(call: Call, response: Response) {
                     try {
@@ -212,8 +219,16 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
                         continuation.resumeWithException(e)
                     }
                 }
-            })
+            }
+            launch {
+                try {
+                    admit { if (continuation.isActive) call.enqueue(callback) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    continuation.cancel(e)
+                }
+            }
         }
+    }
 }
 
 fun normalizeProviderKind(raw: String): String {

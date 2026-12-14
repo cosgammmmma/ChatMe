@@ -98,9 +98,37 @@ class Phase4IntegrationTest {
     private suspend fun waitFor(predicate: (ChatState) -> Boolean): ChatState =
         withTimeout(5000) { vm.state.first(predicate) }
 
-    private fun requestCalculation(id: Int) {
+    private fun requestCalculation(id: Int, usage: String = "") {
         val event = """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"calc$id","function":{"name":"calculator","arguments":"{\"a\":\"6\",\"op\":\"*\",\"b\":\"7\"}"}}]},"finish_reason":"tool_calls"}]}"""
-        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: $event\n\ndata: [DONE]\n\n"))
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: $event\n\n${usage}data: [DONE]\n\n"))
+    }
+
+    @Test fun secondRoundCountsToolsAndDoesNotFillMissingUsageWithZero() = runBlocking {
+        db.models().upsert(listOf(model.copy(contextWindow = 1000)))
+        requestCalculation(1, "data: {\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":3}}\n\n")
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":25}}\n\ndata: [DONE]\n\n"))
+        startCalculation()
+        val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
+        withContext(Dispatchers.Main) { vm.decideTool(call, true) }
+        val done = waitFor { !it.sending }.messages.last()
+        assertEquals(39, done.promptTokens)
+        assertNull(done.completionTokens)
+        fun body() = org.json.JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
+        val first = body().getInt("max_tokens")
+        assertTrue(first < 900)
+        assertTrue(body().getInt("max_tokens") < first)
+    }
+
+    @Test fun repeatedCallIdNeverGetsSecondApproval() = runBlocking {
+        repeat(2) { requestCalculation(1) }
+        startCalculation()
+        val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
+        withContext(Dispatchers.Main) { vm.decideTool(call, true) }
+        val end = waitFor { !it.sending }
+        assertTrue(end.notice.contains("ID 重复"))
+        assertNull(end.toolRequest)
+        assertEquals(2, server.requestCount)
     }
 
     private suspend fun startCalculation() {

@@ -7,6 +7,8 @@ import app.chatme.net.modelsUrl
 import app.chatme.net.normalizeProviderKind
 import app.chatme.secure.Keys
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,10 +46,27 @@ internal class Binding(val provider: ProviderEntity, val key: String, val epoch:
     operator fun component1() = provider
     operator fun component2() = key
 
-    suspend fun checkCurrent(db: AppDb) = providerWrites.withLock {
+    suspend fun checkCurrent(db: AppDb) = providerWrites.withLock { verify(db) }
+
+    private suspend fun verify(db: AppDb) {
         check(epoch == db.admission.keyEpoch && generation == (db.admission.bindings[provider.id] ?: 0L) &&
             db.providers().get(provider.id) == provider) { "服务配置已变化，请重新发送" }
     }
+
+    // Serialize only admission (enqueue or local commit), never the network wait.
+    suspend fun <T> admit(db: AppDb, model: ModelEntity, ticket: Long, action: suspend () -> T): T =
+        db.admission.write(ticket) {
+            providerWrites.withLock {
+                db.withTransaction {
+                    verify(db)
+                    check(model.providerId == provider.id && !model.removed && db.models().get(model.id) == model) {
+                        "模型配置已变化，请重新选择"
+                    }
+                    currentCoroutineContext().ensureActive()
+                    action()
+                }
+            }
+        }
 }
 
 internal suspend fun providerCredentials(db: AppDb, id: String, keyFor: (String) -> String?): Binding =

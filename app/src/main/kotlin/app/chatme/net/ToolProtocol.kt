@@ -80,6 +80,15 @@ internal class ToolStream(private val protocol: String, private val round: Int) 
 
 data class ToolRound(val result: ToolResult, val text: String, val signature: String?)
 
+internal fun toolTokens(kind: String, rounds: List<ToolRound>): Long {
+    val protocol = normalizeProviderKind(kind)
+    val bytes = okio.Buffer().apply {
+        writeDefinition(protocol)
+        writeRounds(protocol, rounds)
+    }.size
+    return (bytes + 2) / 3
+}
+
 internal fun BufferedSink.writeDefinition(protocol: String) {
     val tool = ToolRegistry.calculator
     val head = "\"name\":\"${tool.name}\",\"description\":\"Calculate a op b. Use decimal strings without exponents.\""

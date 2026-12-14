@@ -51,7 +51,7 @@ internal const val STREAM_UI_THROTTLE_MS = 64L
 
 internal class ChatPipeline(
     private val db: AppDb,
-    private val adapter: ProviderAdapter,
+    private val adapter: ModelTransport,
     private val keyFor: (String) -> String?,
     private val pickedDir: File,
     private val scope: CoroutineScope,
@@ -179,7 +179,7 @@ internal class ChatPipeline(
     ) = withContext(Dispatchers.IO) {
         val plan = planChat(model, effort, systemPrompt, params, calculator, confirmed, path, attachments, text, files)
         validateRequest(plan.turns, pickedDir)
-        binding to plan
+        binding to plan.copy(params = plan.params.copy(maxTokens = plan.roundBudget(binding.provider.kind, emptyList())))
     }
 
     private fun startReply(
@@ -201,7 +201,7 @@ internal class ChatPipeline(
                 app.chatme.data.readingFiles(paths) {
                     val (binding, plan) = pending.prepare()
                     ensureActive()
-                    streamReply(binding, plan, pending, full, reasoning, usage)
+                    streamReply(binding, plan, snapshot.restoreEpoch, pending, full, reasoning, usage)
                 }
             } catch (e: CancellationException) {
                 status = "stopped"
@@ -506,6 +506,7 @@ internal class ChatPipeline(
     private suspend fun streamReply(
         binding: Binding,
         target: ChatPlan,
+        epoch: Long,
         pending: PendingReply,
         full: StringBuffer,
         fullReasoning: StringBuffer,
@@ -551,7 +552,11 @@ internal class ChatPipeline(
                 while (true) {
                     var requested: ToolCall? = null
                     var signature: String? = null
-                    binding.checkCurrent(db)
+                    val budget = if (rounds.isEmpty()) target.params.maxTokens else withContext(Dispatchers.Default) {
+                        target.roundBudget(binding.provider.kind, rounds)
+                    }
+                    val previous = usageRef.get()
+                    var started = false
                     val text = adapter.stream(
                         binding.provider, binding.key, target.model, target.turns, target.effort,
                         onReasoningDelta = { piece ->
@@ -564,20 +569,23 @@ internal class ChatPipeline(
                             onTool = { call, token -> requested = call; signature = token },
                             temperature = target.params.temperature,
                             topP = target.params.topP,
-                            maxTokens = target.params.maxTokens,
+                            maxTokens = budget,
                         ),
-                        onUsage = { usage ->
-                            val previous = usageRef.get()
-                            fun sum(a: Int?, b: Int?) = if (a == null && b == null) null else Math.addExact(a ?: 0, b ?: 0)
-                            usageRef.set(ChatUsage(
-                                sum(previous?.promptTokens, usage.promptTokens),
-                                sum(previous?.completionTokens, usage.completionTokens),
-                            ))
+                        onUsage = { usage -> usageRef.set(previous.includingRound(usage)) },
+                        admit = { enqueue ->
+                            binding.admit(db, target.model, epoch) {
+                                pending.run.job.ensureActive()
+                                check(!started)
+                                started = true
+                                usageRef.set(ChatUsage())
+                                enqueue()
+                            }
                         },
-                    ) { piece ->
-                        full.append(piece)
-                        if (firstToken.compareAndSet(true, false)) launch { flushUi() } else uiDirty.set(true)
-                    }
+                        onDelta = { piece ->
+                            full.append(piece)
+                            if (firstToken.compareAndSet(true, false)) launch { flushUi() } else uiDirty.set(true)
+                        },
+                    )
                     val call = requested ?: break
                     check(rounds.size < ToolRegistry.MAX_ROUNDS) { "已达到每条回复 3 次计算上限" }
                     check(rounds.none { it.result.call.id == call.id }) { "工具调用 ID 重复" }
@@ -591,7 +599,7 @@ internal class ChatPipeline(
                     }
                     ensureActive()
                     if (!approved) throw CancellationException("已拒绝计算")
-                    val result = ToolExecutor.execute(call, approved)
+                    val result = binding.admit(db, target.model, epoch) { ToolExecutor.execute(call, approved) }
                     rounds += ToolRound(result, text, signature)
                     val trace = rounds.map { round ->
                         val completed = round.result

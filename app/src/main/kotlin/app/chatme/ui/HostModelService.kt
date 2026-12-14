@@ -21,23 +21,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-internal class ProviderAdapter(private val api: Api) {
-    suspend fun stream(
-        provider: ProviderEntity, key: String, model: ModelEntity, messages: List<ChatTurn>,
-        effort: String, options: ChatOptions, onUsage: (ChatUsage) -> Unit,
-        onReasoningDelta: (String) -> Unit = {}, onDelta: (String) -> Unit,
-    ): String {
-        require(provider.id == model.providerId) { "模型与服务不匹配" }
-        return api.streamChat(provider.baseUrl, key, model.remoteId, messages,
-            effort.takeUnless { it == "default" }, onReasoningDelta, provider.kind, options, onUsage, onDelta)
-    }
-}
-
 internal object ContextBuilder {
     // shortcut: UTF-8 text estimate, replace when provider-specific tokenizers are available.
-    fun outputBudget(model: ModelEntity, turns: List<ChatTurn>, requested: Int?): Int? {
+    fun outputBudget(model: ModelEntity, turns: List<ChatTurn>, requested: Int?, extra: Long = 0): Int? {
         val limit = model.contextWindow?.let { window ->
-            val remaining = window.toLong() - turns.sumOf { 4L + (it.text.encodeToByteArray().size + 2) / 3 }
+            val remaining = window.toLong() - extra - turns.sumOf { 4L + (it.text.encodeToByteArray().size + 2) / 3 }
             require(remaining > 0) { "预计超出模型上下文，请减少消息或附件内容" }
             remaining.toInt()
         }
@@ -98,7 +86,7 @@ internal class HostModelService(
                 require(length <= 32768) { "模型回复过长" }
             }
             val answer = adapter.stream(provider, key, model, turns, "default",
-                ChatOptions(maxTokens = budget, includeUsage = true), { usage = it }, ::count, ::count)
+                ChatOptions(maxTokens = budget, includeUsage = true), { usage = it }, ::count, ::count) { it() }
             val summary = "输入 ${usage?.promptTokens ?: "—"} · 输出 ${usage?.completionTokens ?: "—"} Token"
             val record = "${request.entry.id} · ${provider.name} / ${model.remoteId} · $summary"
             db.admission.write(epoch) { db.settings().upsert(AppSettingEntity("last_plugin_usage", record)) }
