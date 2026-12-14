@@ -160,8 +160,8 @@ internal fun ChatScreen(
     val rhine = LocalRhine.current
     val welcome = state.messages.isEmpty() && !state.loading
     var blueprint by rememberSaveable { mutableStateOf(false) }
-    var imageSession by remember { mutableStateOf(state.sessionKey) }
-    var fileSession by remember { mutableStateOf(state.sessionKey) }
+    var imageSession by remember { mutableStateOf<String?>(null) }
+    var fileSession by remember { mutableStateOf<String?>(null) }
     var pendingVisionAction by remember { mutableStateOf<PendingVisionAction?>(null) }
     var nonVisionImageAlert by remember { mutableStateOf(false) }
     var previewPendingPath by remember { mutableStateOf<String?>(null) }
@@ -178,26 +178,30 @@ internal fun ChatScreen(
     var request by remember(state.sessionKey, extensions, state.currentLeafId) { mutableStateOf<ActionRequest?>(null) }
 
     val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
+        val source = imageSession ?: return@rememberLauncherForActivityResult
+        imageSession = null
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         if (state.model?.vision == "NO") {
             nonVisionImageAlert = true
             return@rememberLauncherForActivityResult
         }
-        onAttach(imageSession, context.applicationContext, uris, true)
+        onAttach(source, context.applicationContext, uris, true)
     }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val source = fileSession ?: return@rememberLauncherForActivityResult
+        fileSession = null
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         if (state.model?.vision == "NO") {
             val (imgUris, otherUris) = uris.partition { isImageUri(context, it) }
             if (imgUris.isNotEmpty()) {
                 nonVisionImageAlert = true
                 if (otherUris.isNotEmpty()) {
-                    onAttach(fileSession, context.applicationContext, otherUris, false)
+                    onAttach(source, context.applicationContext, otherUris, false)
                 }
                 return@rememberLauncherForActivityResult
             }
         }
-        onAttach(fileSession, context.applicationContext, uris, false)
+        onAttach(source, context.applicationContext, uris, false)
     }
     var formatting by remember { mutableStateOf(false) }
     val saveDocument = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->

@@ -50,9 +50,15 @@ import app.chatme.ChatMeApp
 
 private enum class SettingsPage { HOME, CUSTOM_STYLE }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Root(app: ChatMeApp) {
+    val epoch by app.db.admission.restored.collectAsState()
+    androidx.compose.runtime.key(epoch) { SessionRoot(app, epoch) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SessionRoot(app: ChatMeApp, epoch: Long) {
     val vm: ChatViewModel = viewModel(factory = ChatViewModel.factory(app))
     val state by vm.state.collectAsState()
     val run by vm.activeRun.collectAsState()
@@ -221,7 +227,9 @@ fun Root(app: ChatMeApp) {
                     onToggleCalculator = vm::toggleCalculator,
                     onToolDecision = vm::decideTool,
                     onPickModel = { picking = true },
-                    onAttach = vm::importFiles,
+                    onAttach = { session, context, uris, image ->
+                        if (epoch == app.db.admission.restored.value) vm.importFiles(session, context, uris, image)
+                    },
                     onRemoveAttachment = vm::removeAttachment,
                     onConfigureDocument = vm::configureDocument,
                     onConfirmedSend = { vm.send(confirmed = true) },

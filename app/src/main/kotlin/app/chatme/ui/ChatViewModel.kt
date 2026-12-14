@@ -128,12 +128,18 @@ class ChatViewModel internal constructor(
                     epoch = current
                     inputs.clear()
                     try {
-                        deletedSessions.removeAll(db.chat().allConversations().mapTo(hashSetOf()) { it.id })
-                        _state.value.conversationId?.let { loadConversation(it, null, reload = true) }
+                        val visible = _state.value.sessionKey
+                        _state.update { it.copy(loading = true) }
+                        val ids = db.chat().allConversations().mapTo(hashSetOf()) { it.id }
+                        deletedSessions.removeAll(ids)
+                        if (_state.value.sessionKey == visible) {
+                            if (visible in ids) loadConversation(visible, null, reload = true)
+                            else _state.update { it.copy(loading = false) }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        _state.update { it.copy(notice = "已恢复，页面刷新失败：${e.message}") }
+                        _state.update { it.copy(loading = false, notice = "已恢复，页面刷新失败：${e.message}") }
                     }
                 }
             }

@@ -625,6 +625,7 @@ class ChatViewModelTest {
         withContext(Dispatchers.Main) { vm.editDraft("test"); vm.send() }
         val result = waitFor { !it.sending && it.notice.contains("未保存") }.messages.last()
         assertEquals("unsaved", result.status)
+        assertTrue(runCatching { db.admission.restore { Unit } }.isFailure)
         assertEquals("result", result.text)
         assertEquals("streaming", db.chat().messages("a").last().status)
         open("b")

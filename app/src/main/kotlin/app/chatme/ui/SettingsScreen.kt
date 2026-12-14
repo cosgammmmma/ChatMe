@@ -248,6 +248,7 @@ private fun ProvidersAndModelsTab(
     var addingModel by remember { mutableStateOf(false) }
     var deletingModel by remember { mutableStateOf<ModelEntity?>(null) }
     val scope = rememberCoroutineScope()
+    val epoch = remember(app.db) { app.db.admission.restored.value }
 
     Column(
         Modifier
@@ -385,7 +386,7 @@ private fun ProvidersAndModelsTab(
                     busy = true
                     scope.launch {
                         try {
-                            val epoch = app.db.admission.ticket()
+                            check(epoch == app.db.admission.ticket()) { "数据已恢复，请重新操作" }
                             val secret = if (key.isBlank() && selected != null) {
                                 withContext(Dispatchers.IO) { app.keys.get(selected.id) }
                                     ?: if (isLocalHttpUrl(url)) "" else error("原密钥不可用，请重新填写")
@@ -417,7 +418,7 @@ private fun ProvidersAndModelsTab(
                         busy = true
                         scope.launch {
                             try {
-                                val result = refreshOne(app.db, app.keys, app.api, selected)
+                                val result = refreshOne(app.db, app.keys, app.api, selected, epoch)
                                 note = result.detail
                             } catch (e: CancellationException) {
                                 throw e
@@ -517,7 +518,7 @@ private fun ProvidersAndModelsTab(
                                 onClick = {
                                     scope.launch {
                                         try {
-                                            setModelHidden(app.db, model.id, !model.hidden)
+                                            app.db.admission.write(epoch) { setModelHidden(app.db, model.id, !model.hidden) }
                                         } catch (e: CancellationException) {
                                             throw e
                                         } catch (e: Exception) {
@@ -549,7 +550,7 @@ private fun ProvidersAndModelsTab(
                 scope.launch {
                     try {
                         val input = ManualModelInput.parse(remoteId, displayName, vision, efforts)
-                        val saved = saveManualModel(app.db, selected.id, null, input)
+                        val saved = app.db.admission.write(epoch) { saveManualModel(app.db, selected.id, null, input) }
                         addingModel = false
                         note = "已手动添加模型：${saved.displayName}"
                     } catch (e: CancellationException) {
@@ -571,7 +572,7 @@ private fun ProvidersAndModelsTab(
                 scope.launch {
                     try {
                         val input = ManualModelInput.parse(remoteId, displayName, vision, efforts)
-                        val saved = saveManualModel(app.db, target.providerId, target.id, input)
+                        val saved = app.db.admission.write(epoch) { saveManualModel(app.db, target.providerId, target.id, input) }
                         editingModel = null
                         note = "已更新模型：${saved.displayName}"
                     } catch (e: CancellationException) {
@@ -595,7 +596,7 @@ private fun ProvidersAndModelsTab(
                     deletingModel = null
                     scope.launch {
                         try {
-                            deleteManualModel(app.db, id)
+                            app.db.admission.write(epoch) { deleteManualModel(app.db, id) }
                             note = "已删除模型：${target.displayName}"
                         } catch (e: CancellationException) {
                             throw e
@@ -621,7 +622,7 @@ private fun ProvidersAndModelsTab(
                     busy = true
                     scope.launch {
                         try {
-                            deleteProvider(app.db, app.keys, id)
+                            app.db.admission.write(epoch) { deleteProvider(app.db, app.keys, id) }
                             selectedId = null; name = ""; url = ""; key = ""; note = "服务已删除，历史保留"
                         } catch (e: CancellationException) {
                             throw e
@@ -648,7 +649,7 @@ private fun ProvidersAndModelsTab(
                     busy = true
                     scope.launch {
                         try {
-                            resetKeys(app.db, app.keys)
+                            app.db.admission.write(epoch) { resetKeys(app.db, app.keys) }
                             key = ""; note = "密钥存储已重置，请逐个重新填写"
                         } catch (e: CancellationException) {
                             throw e
@@ -753,6 +754,7 @@ private fun RouteModesTab(
     var busy by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val epoch = remember(app.db) { app.db.admission.restored.value }
 
     val usableModels = remember(allModels) { allModels.filter { !it.removed } }
 
@@ -912,7 +914,7 @@ private fun RouteModesTab(
                                 modeName,
                                 cases.map { RouteCaseInput(it.id, it.caseName, it.providerId, it.modelId, it.effort) },
                             )
-                            val (savedMode, savedCases) = saveRouteMode(app.db, selectedMode?.id, input)
+                            val (savedMode, savedCases) = app.db.admission.write(epoch) { saveRouteMode(app.db, selectedMode?.id, input) }
                             selectedModeId = savedMode.id
                             modeName = savedMode.name
                             cases = savedCases.map { EditableRouteCase(it.id, it.caseName, it.providerId, it.modelId, it.effort) }
@@ -948,7 +950,7 @@ private fun RouteModesTab(
                     busy = true
                     scope.launch {
                         try {
-                            deleteRouteMode(app.db, id)
+                            app.db.admission.write(epoch) { deleteRouteMode(app.db, id) }
                             selectedModeId = null
                             modeName = ""
                             cases = if (providers.isNotEmpty()) listOf(defaultCase(0)) else emptyList()
@@ -1122,6 +1124,7 @@ private fun NewChatDefaults(app: ChatMeApp, providers: List<ProviderEntity>, mod
     var menu by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val epoch = remember(app.db) { app.db.admission.restored.value }
     val route = cases.firstOrNull { it.id == draft.caseId }
     val mode = modes.firstOrNull { it.id == route?.modeId }
     val model = models.firstOrNull { it.id == (route?.modelId ?: draft.modelId) && !it.hidden && !it.removed }
@@ -1171,7 +1174,7 @@ private fun NewChatDefaults(app: ChatMeApp, providers: List<ProviderEntity>, mod
         Button(enabled = valid && draft != saved, onClick = {
             scope.launch {
                 try {
-                    saveChatDefaults(app.db, draft)
+                    app.db.admission.write(epoch) { saveChatDefaults(app.db, draft) }
                     note = "已保存，下次新建对话时生效"
                 } catch (e: android.database.SQLException) {
                     note = "保存失败：${e.message}"
@@ -1204,6 +1207,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
     var backupNote by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val epoch = remember(app.db) { app.db.admission.restored.value }
 
     val backup: BackupPicker = viewModel()
     var selecting by remember { mutableStateOf(false) }
@@ -1329,7 +1333,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
             scope.launch {
                 try {
                     val raw = readUtf8FromUri(context, uri, MAX_BACKUP_CHARS)
-                    preview = previewRestore(app.db, raw)
+                    preview = previewRestore(app.db, raw).also { check(it.epoch == epoch) { "数据已恢复，请重新导入" } }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1381,7 +1385,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
                     busy = true
                     scope.launch {
                         try {
-                            val saved = saveGlobalSystemPrompt(app.db, draft)
+                            val saved = app.db.admission.write(epoch) { saveGlobalSystemPrompt(app.db, draft) }
                             draft = saved
                             note = if (saved.isEmpty()) "已恢复默认背景提示词" else "已保存全局背景提示词"
                         } catch (e: CancellationException) {
@@ -1401,7 +1405,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
                         busy = true
                         scope.launch {
                             try {
-                                saveGlobalSystemPrompt(app.db, "")
+                                app.db.admission.write(epoch) { saveGlobalSystemPrompt(app.db, "") }
                                 draft = ""
                                 note = "已清空并恢复默认背景提示词"
                             } catch (e: CancellationException) {
@@ -1481,7 +1485,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
                     scope.launch {
                         try {
                             val parsed = ChatParameters.parse(tempDraft, topPDraft, maxTokensDraft, contextMsgsDraft)
-                            saveChatParameters(app.db, parsed)
+                            app.db.admission.write(epoch) { saveChatParameters(app.db, parsed) }
                             tempDraft = parsed.temperature?.toString().orEmpty()
                             topPDraft = parsed.topP?.toString().orEmpty()
                             maxTokensDraft = parsed.maxTokens?.toString().orEmpty()
@@ -1503,7 +1507,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
                     busy = true
                     scope.launch {
                         try {
-                            saveChatParameters(app.db, ChatParameters())
+                            app.db.admission.write(epoch) { saveChatParameters(app.db, ChatParameters()) }
                             tempDraft = ""; topPDraft = ""; maxTokensDraft = ""; contextMsgsDraft = ""
                             paramNote = "已恢复默认参数"
                         } catch (e: CancellationException) {
