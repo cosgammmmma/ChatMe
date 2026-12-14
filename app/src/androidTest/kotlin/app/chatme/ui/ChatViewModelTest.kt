@@ -111,6 +111,118 @@ class ChatViewModelTest {
         createVm()
         open("a")
         assertTrue("draft must be recoverable or fence released", vm.state.value.draft == "queued" || !db.admission.draftPending("a"))
+        assertEquals("queued", vm.state.value.draft)
+        assertEquals("queued", db.chat().conversation("a")!!.draftText)
+        assertFalse(db.admission.draftPending("a"))
+        val raw = app.chatme.data.serializeKeylessBackup(app.chatme.data.exportKeylessBackup(db))
+        val epoch = db.admission.ticket()
+        vm.restoreBackup(raw)
+        waitFor { it.restoreEpoch > epoch && !it.loading }
+        assertEquals("queued", vm.state.value.draft)
+        assertEquals("queued", db.chat().conversation("a")!!.draftText)
+    }
+
+    @Test fun queuedDraftFollowsSurvivingPeerAndRejectsClearedCallback(): Unit = runBlocking {
+        open("a")
+        val old = vm
+        val previous = store
+        store = ViewModelStore()
+        createVm()
+        open("a")
+        db.admission.writes.withLock {
+            withContext(Dispatchers.Main) { old.editDraft("old") }
+            assertEquals("old", vm.state.value.draft)
+            previous.clearAndJoin()
+            withContext(Dispatchers.Main) { vm.editDraft("new"); old.editDraft("late") }
+        }
+        db.admission.writes.withLock { assertEquals("new", db.chat().conversation("a")!!.draftText) }
+        assertEquals("new", vm.state.value.draft)
+        assertFalse(db.admission.draftPending("a"))
+    }
+
+    @Test fun queuedQuickDraftSurvivesClearBeforeFirstInsert(): Unit = runBlocking {
+        open("a")
+        val id = db.admission.writes.withLock {
+            withContext(Dispatchers.Main) { vm.newChat(); vm.editDraft("first") }
+            val id = vm.state.value.sessionKey
+            store.clearAndJoin()
+            assertNull(db.chat().conversation(id))
+            id
+        }
+        db.admission.writes.withLock { assertEquals("first", db.chat().conversation(id)!!.draftText) }
+        store = ViewModelStore()
+        createVm()
+        val reopened = waitFor { it.conversationId == id && !it.loading }
+        assertEquals("first", reopened.draft)
+        assertEquals("m1", reopened.model?.id)
+    }
+
+    @Test fun failedQuickDraftCanBeTakenOverWithoutRoomRow(): Unit = runBlocking {
+        open("a")
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_first BEFORE INSERT ON conversations BEGIN SELECT RAISE(ABORT, 'full'); END")
+        withContext(Dispatchers.Main) { vm.newChat(); vm.editDraft("recover me") }
+        val id = waitFor { it.notice.contains("草稿保存失败") }.sessionKey
+        store.clearAndJoin()
+        store = ViewModelStore()
+        createVm()
+        val recovered = waitFor { it.sessionKey == id && !it.loading && it.draft == "recover me" }
+        assertTrue(recovered.notice.contains("草稿"))
+        assertNull(db.chat().conversation(id))
+        assertTrue(db.admission.draftPending(id))
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_first")
+        withContext(Dispatchers.Main) { vm.editDraft("recovered") }
+        db.admission.writes.withLock { assertEquals("recovered", db.chat().conversation(id)!!.draftText) }
+        assertFalse(db.admission.draftPending(id))
+    }
+
+    @Test fun queuedDraftKeepsDocumentSelectionAcrossDiskReopen(): Unit = runBlocking {
+        store.clearAndJoin()
+        db.close()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "draft-${UUID.randomUUID()}.db"
+        fun disk() = Room.databaseBuilder(context, AppDb::class.java, name).build()
+        db = disk()
+        try {
+            db.chat().upsertConversation(ConversationEntity("a", "doc", null, null, 1, 1))
+            store = ViewModelStore()
+            createVm()
+            open("a")
+            val source = File(pickedDir, "selected.docx").apply {
+                writeBytes(app.chatme.core.docxOf(listOf("first", "second").map { app.chatme.core.DocBlock(it) }))
+            }
+            withContext(Dispatchers.Main) { vm.attach("a", PendingFile(source.name, DOCX_MIME, source.path)) }
+            waitFor { it.pending.isNotEmpty() && !it.importing }
+            withContext(Dispatchers.Main) { vm.configureDocument(source.path, PdfMode.TEXT, "2") }
+            waitFor { it.pending.single().doc?.selectedUnits == listOf(2) && !it.importing }
+            db.admission.writes.withLock {
+                withContext(Dispatchers.Main) { vm.editDraft("with selection") }
+                store.clearAndJoin()
+            }
+            db.admission.writes.withLock { assertFalse(db.admission.draftPending("a")) }
+            db.close()
+            db = disk()
+            app.chatme.data.recoverStorage(db, pickedDir)
+            store = ViewModelStore()
+            createVm()
+            open("a")
+            assertEquals("with selection", vm.state.value.draft)
+            assertEquals(listOf(2), vm.state.value.pending.single().doc!!.selectedUnits)
+            assertTrue(source.exists())
+        } finally {
+            store.clearAndJoin()
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test fun deletingWithQueuedSaveCannotResurrectConversation(): Unit = runBlocking {
+        open("a")
+        db.admission.writes.withLock {
+            withContext(Dispatchers.Main) { vm.editDraft("queued"); vm.deleteChat("a") }
+        }
+        waitFor { it.sessionKey != "a" }
+        db.admission.writes.withLock { assertNull(db.chat().conversation("a")) }
+        assertFalse(db.admission.draftPending("a"))
     }
 
     @Test fun pausedDocxAllowsStopFinishAndRemoval() = pausedDocx("remove")
@@ -946,6 +1058,11 @@ class ChatViewModelTest {
         waitFor { it.notice.contains("草稿保存失败") }
         assertEquals("磁盘失败仍保留", vm.state.value.draft)
         assertEquals("", db.chat().conversation("a")!!.draftText)
+        store.clearAndJoin()
+        store = ViewModelStore()
+        createVm()
+        open("a")
+        assertEquals("磁盘失败仍保留", vm.state.value.draft)
         db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_draft")
         val raw = app.chatme.data.serializeKeylessBackup(app.chatme.data.exportKeylessBackup(db))
         assertTrue(runCatching { vm.restoreBackup(raw) }.exceptionOrNull()?.message?.contains("草稿") == true)
