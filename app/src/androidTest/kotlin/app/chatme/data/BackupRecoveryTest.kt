@@ -3,7 +3,6 @@ package app.chatme.data
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import app.chatme.ui.cleanupUnusedFiles
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -187,6 +186,15 @@ class BackupRecoveryTest {
             assertTrue(file.exists())
             assertEquals("other", db.chat().allAttachments().single().conversationId)
             db.chat().deleteDraftAttachment("other", file.path)
+            cleanupUnusedFiles(db, dir, listOf(file.path), setOf(File(dir, "./shared.txt").path))
+            assertTrue(file.exists())
+            val outside = File.createTempFile("outside", null, context.cacheDir)
+            try {
+                assertTrue(runCatching { cleanupUnusedFiles(db, dir, listOf(outside.path)) }.exceptionOrNull() is IllegalArgumentException)
+                assertTrue(outside.exists())
+            } finally {
+                outside.delete()
+            }
             cleanupUnusedFiles(db, dir, listOf(file.path))
             assertFalse(file.exists())
         } finally {

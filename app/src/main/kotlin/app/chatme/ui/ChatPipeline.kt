@@ -24,6 +24,7 @@ import app.chatme.net.ToolExecutor
 import app.chatme.net.ToolRegistry
 import app.chatme.net.ToolRound
 import app.chatme.data.ToolRecord
+import app.chatme.data.MAX_FILE_BYTES
 import app.chatme.data.traceJson
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ensureActive

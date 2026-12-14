@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import app.chatme.data.AppDb
+import app.chatme.data.cleanupUnusedFiles
+import app.chatme.data.deletePickedFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,22 +18,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-
-internal suspend fun cleanupUnusedFiles(
-    db: AppDb,
-    pickedDir: File,
-    candidatePaths: Iterable<String>,
-    extraRetained: Set<String> = emptySet(),
-) {
-    val distinct = candidatePaths.distinct()
-    if (distinct.isEmpty()) return
-    withContext(Dispatchers.IO) {
-        val retained = (db.chat().attachmentPaths() + extraRetained).mapTo(hashSetOf()) { File(it).canonicalPath }
-        for (path in distinct) {
-            if (File(path).canonicalPath !in retained) deletePickedFile(pickedDir, path)
-        }
-    }
-}
 
 internal class ChatAttachmentManager(
     private val db: AppDb,

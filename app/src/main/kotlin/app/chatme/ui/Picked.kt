@@ -5,12 +5,12 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.runInterruptible
+import app.chatme.data.MAX_FILE_BYTES
+import app.chatme.data.copyLimited
+import app.chatme.data.deletePickedFile
+import app.chatme.data.newPickedFile
 import kotlinx.coroutines.withTimeout
 import java.io.File
-import java.io.IOException
-import java.io.InputStream
-import java.util.UUID
 import kotlin.coroutines.coroutineContext
 
 data class PendingFile(
@@ -22,7 +22,6 @@ data class PendingFile(
     val doc: DocMeta? = null,
 )
 
-internal const val MAX_FILE_BYTES = 5L * 1024 * 1024
 internal const val MAX_TOTAL_BYTES = 12L * 1024 * 1024
 internal const val MAX_FILES = 4
 
@@ -36,8 +35,7 @@ internal suspend fun copyPicked(context: Context, uri: Uri, image: Boolean): Pen
     require(name.length <= 240 && name.none { it.code < 32 }) { "文件名称无效或过长" }
     val declared = resolver.getType(uri) ?: "application/octet-stream"
     val dir = File(context.filesDir, "picked")
-    check(dir.isDirectory || dir.mkdirs()) { "无法创建附件目录" }
-    val file = File(dir, UUID.randomUUID().toString())
+    val file = newPickedFile(dir)
     var kept = false
     try {
         withTimeout(30_000) {
@@ -83,32 +81,10 @@ internal suspend fun inspectPicked(fileInfo: PendingFile): PendingFile {
     }
 }
 
-internal suspend fun copyLimited(input: InputStream, file: File) {
-    file.outputStream().use { output ->
-        val buffer = ByteArray(8192)
-        var total = 0L
-        while (true) {
-            coroutineContext.ensureActive()
-            val count = runInterruptible { input.read(buffer) }
-            if (count == -1) break
-            total += count
-            require(total <= MAX_FILE_BYTES) { "单个附件不能超过 5 MiB" }
-            output.write(buffer, 0, count)
-        }
-        require(total > 0) { "附件为空" }
-    }
-}
-
 internal fun validateFiles(files: List<PendingFile>) {
     require(files.size <= MAX_FILES) { "每次最多 4 个附件" }
     require(files.distinctBy { it.path }.size == files.size) { "附件引用重复" }
     val sizes = files.map { File(it.path).length() }
     require(sizes.all { it in 1..MAX_FILE_BYTES }) { "附件缺失、为空或超过 5 MiB" }
     require(sizes.sum() <= MAX_TOTAL_BYTES) { "附件总量不能超过 12 MiB" }
-}
-
-internal fun deletePickedFile(dir: File, path: String) {
-    val file = File(path)
-    require(file.canonicalFile.parentFile == dir.canonicalFile) { "附件路径不在私有附件目录" }
-    if (file.exists() && !file.delete()) throw IOException("无法删除本地附件")
 }

@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import app.chatme.data.MAX_FILE_BYTES
+
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test

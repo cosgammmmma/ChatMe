@@ -25,7 +25,9 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.util.UUID
+import app.chatme.data.MAX_FILE_BYTES
+import app.chatme.data.deletePickedFile
+import app.chatme.data.newPickedFile
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.SAXParserFactory
 import kotlin.coroutines.coroutineContext
@@ -682,16 +684,16 @@ internal suspend fun inspectPdf(
                     selected.forEach { pageNumber ->
                         coroutineContext.ensureActive()
                         val bitmap = renderPageBitmap(renderer, pageNumber, PDF_RENDER_MAX_EDGE)
-                        val outFile = File(dir, UUID.randomUUID().toString())
-                        created.add(outFile.absolutePath)
                         try {
+                            val outFile = newPickedFile(dir)
+                            created.add(outFile.absolutePath)
                             outFile.outputStream().use { output ->
                                 check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "渲染第 $pageNumber 页图片失败" }
                             }
+                            require(outFile.length() in 1..MAX_FILE_BYTES) { "第 $pageNumber 页渲染图片超过 5 MiB，请改用本地 OCR" }
                         } finally {
                             bitmap.recycle()
                         }
-                        require(outFile.length() in 1..MAX_FILE_BYTES) { "第 $pageNumber 页渲染图片超过 5 MiB，请改用本地 OCR" }
                     }
                 }
             } catch (e: Exception) {

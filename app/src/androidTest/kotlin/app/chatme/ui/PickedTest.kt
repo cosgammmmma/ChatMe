@@ -1,5 +1,8 @@
 package app.chatme.ui
 
+import app.chatme.data.MAX_FILE_BYTES
+import app.chatme.data.copyLimited
+
 import android.graphics.Bitmap
 import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4

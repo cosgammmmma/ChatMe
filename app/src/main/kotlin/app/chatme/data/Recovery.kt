@@ -1,7 +1,6 @@
 package app.chatme.data
 
 import androidx.room.withTransaction
-import app.chatme.ui.deletePickedFile
 import java.io.File
 
 /** Recover interrupted streams and retain files owned by saved messages or drafts. */
@@ -10,9 +9,8 @@ internal suspend fun recoverStorage(db: AppDb, dir: File) {
         db.chat().interruptUnfinished()
         db.chat().deleteOrphanAttachments()
     }
-    val referenced = db.chat().attachmentPaths().mapTo(hashSetOf()) { File(it).canonicalPath }
     if (dir.exists()) {
         val files = checkNotNull(dir.listFiles()) { "无法读取附件目录" }
-        files.filter { it.isFile && it.canonicalPath !in referenced }.forEach { deletePickedFile(dir, it.path) }
+        cleanupUnusedFiles(db, dir, files.filter { it.isFile }.map { it.path })
     }
 }

@@ -43,8 +43,7 @@ class PackageBoundaryTest {
                 violations(file.readText(), module == "core").map { "${file.relativeTo(root).invariantSeparatorsPath} -> $it" }
             }
         }
-        // Remove with 2B-3. Do not permit any other UI symbol, even in Recovery.kt.
-        assertEquals(listOf("app/src/main/kotlin/app/chatme/data/Recovery.kt -> app.chatme.ui.deletePickedFile"), actual)
+        assertEquals(emptyList<String>(), actual)
     }
 
     @Test fun catchesImportsAndQualifiedReferencesWithoutBlockingContracts() {
