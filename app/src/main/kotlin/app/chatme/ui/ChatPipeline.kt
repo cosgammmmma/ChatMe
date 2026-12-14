@@ -63,6 +63,7 @@ internal class ChatPipeline(
     private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
     private val notice: (String, String) -> Unit,
     private val saveInput: suspend (String, ChatState, SessionInput?) -> Unit,
+    private val afterCommit: suspend () -> Unit,
 ) {
     private data class SendTarget(
         val binding: Binding,
@@ -161,6 +162,7 @@ internal class ChatPipeline(
         check(revision == null || revision == db.admission.revision(run.session)) { "草稿已变化，请重新发送" }
         withContext(NonCancellable) {
             db.withTransaction {
+                run.job.ensureActive()
                 val conversation = db.chat().conversation(run.session)
                 check(conversation?.currentLeafId == run.leaf) { "分支已变化，请重新打开对话" }
                 check(db.models().get(target.model.id)?.providerId == target.binding.provider.id) { "模型归属已变化" }
@@ -168,6 +170,7 @@ internal class ChatPipeline(
                 db.chat().insertMessage(reply)
             }
             assistant = reply
+            afterCommit()
         }
     }
 
@@ -214,7 +217,7 @@ internal class ChatPipeline(
                 failure = "请求失败：${e.message}"
             } finally {
                 finalizeReply(snapshot, pending.assistant, full, reasoning, usage.get(), status, failure,
-                    restoreDraftOnFailure = pending.assistant != null && revision == db.admission.revision(snapshot.sessionKey), persistDraft = persistDraft)
+                    restoreRevision = revision)
             }
         }
         run = ReplyRun(snapshot.sessionKey, snapshot.currentLeafId, job)
@@ -537,7 +540,6 @@ internal class ChatPipeline(
                             input.files.filterNot { it in snapshot.pending },
                         )
                     }
-                    saveInput(snapshot.sessionKey, snapshot, null)
                 }
                 prepared
         }
@@ -688,8 +690,7 @@ internal class ChatPipeline(
         usage: ChatUsage?,
         status: String,
         initialFailure: String?,
-        restoreDraftOnFailure: Boolean,
-        persistDraft: Boolean,
+        restoreRevision: Long?,
     ) {
         withContext(NonCancellable) {
             var failure = initialFailure
@@ -701,10 +702,14 @@ internal class ChatPipeline(
                 db.admission.unsaved.value = terminal
                 failure = "回复未保存，请重试本地保存：${e.message}"
             }
-            if (initialFailure != null && restoreDraftOnFailure) restoreInput(snapshot)
-            if (persistDraft) {
+            if (initialFailure != null && terminal != null && restoreRevision != null) {
                 try {
-                    writes.withLock { saveInput(snapshot.sessionKey, snapshot, null) }
+                    writes.withLock {
+                        if (restoreRevision == db.admission.revision(snapshot.sessionKey)) {
+                            restoreInput(snapshot)
+                            saveInput(snapshot.sessionKey, snapshot, null)
+                        }
+                    }
                 } catch (e: Exception) {
                     failure = "草稿保存失败：${e.message}"
                 }

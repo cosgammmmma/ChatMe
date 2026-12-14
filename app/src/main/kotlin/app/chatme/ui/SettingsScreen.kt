@@ -397,7 +397,7 @@ private fun ProvidersAndModelsTab(
                             url = saved.baseUrl
                             kind = saved.kind
                             key = ""
-                            val result = refreshOne(app.db, app.keys, app.api, saved)
+                            val result = refreshOne(app.db, app.keys, app.api, saved, epoch)
                             note = if (result.ok) result.detail else "已保存，但拉取模型失败：${result.detail}（可下方手动添加模型）"
                         } catch (e: CancellationException) {
                             throw e

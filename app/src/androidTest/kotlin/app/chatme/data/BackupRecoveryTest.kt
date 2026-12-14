@@ -173,6 +173,28 @@ class BackupRecoveryTest {
         }
     }
 
+    @Test fun adoptingChangedQuestionForksItsChildrenWithoutRebindingLocalFiles() = runBlocking {
+        val db = newDb()
+        try {
+            db.chat().upsertConversation(conversation)
+            db.chat().upsertMessage(question)
+            db.chat().upsertMessage(reply)
+            val file = AttachmentEntity("saved", question.id, "c", "original.txt", "text/plain", "/test/original", 1)
+            db.chat().upsertAttachment(file)
+            val raw = serializeKeylessBackup(KeylessBackup(3, listOf(provider), emptyList(), listOf(conversation),
+                listOf(question.copy(text = "不同问题"), reply.copy(text = "不同回答")), emptyList(), emptyList(), emptyList()))
+            val plan = previewRestore(db, raw)
+            assertTrue(plan.differences.first().contains(file.name))
+            applyRestore(db, plan, ConflictChoice.BACKUP)
+            val all = db.chat().messages("c")
+            val branch = resolveBranchPath(all, db.chat().conversation("c")!!.currentLeafId)
+            assertEquals(listOf("不同问题", "不同回答"), branch.map { it.text })
+            assertTrue(branch.all { it.active })
+            assertEquals(setOf(question.copy(active = false), reply.copy(active = false)), all.filterNot { it.active }.toSet())
+            assertEquals(file, db.chat().allAttachments().single())
+        } finally { db.close() }
+    }
+
     @Test fun promptAndMessagePreviewRechecksLocalDataAndRollsBackFailedBatch() = runBlocking {
         val db = newDb()
         try {

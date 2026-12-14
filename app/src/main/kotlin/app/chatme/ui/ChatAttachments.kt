@@ -35,6 +35,7 @@ internal class ChatAttachmentManager(
     private var imports = 0
 
     fun importFiles(session: String, context: Context, uris: List<Uri>, image: Boolean) {
+        if (!db.admission.ready || db.admission.restoring || state.value.recovering) return
         if (imports != 0) {
             notice(session, "请等待当前附件读取完成")
             return
@@ -81,16 +82,20 @@ internal class ChatAttachmentManager(
     private suspend fun storeAttachment(session: String, file: PendingFile) {
         var kept = false
         try {
+            val epoch = db.admission.ticket()
+            val inspected = withContext(Dispatchers.IO) {
+                require(File(file.path).canonicalFile.parentFile == pickedDir.canonicalFile) { "附件路径无效" }
+                (if (file.doc != null) file else inspectPicked(file)).freezeDocument()
+            }
             writes.withLock {
+                check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
                 require(!state.value.recovering) { "本地数据尚未恢复" }
                 require(session !in deletedSessions) { "原对话已删除或已放弃" }
-                require(File(file.path).canonicalFile.parentFile == pickedDir.canonicalFile) { "附件路径无效" }
                 val existing = if (state.value.sessionKey == session) state.value.pending else inputs[session]?.files.orEmpty()
-                val inspected = withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     validateFiles(existing + file)
                     val digest = fileDigest(file.path)
                     require(existing.none { fileDigest(it.path) == digest }) { "同一内容的附件已添加，请勿重复选择" }
-                    (if (file.doc != null) file else inspectPicked(file)).freezeDocument()
                 }
                 require(session !in deletedSessions) { "原对话已删除或已放弃" }
                 withContext(NonCancellable) {

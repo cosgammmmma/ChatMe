@@ -181,6 +181,38 @@ class ChatViewModelTest {
         assertFalse(vm.state.value.sending)
     }
 
+    @Test fun stopAtCommitBoundaryFinalizesOnceWithoutStartingNetwork() = runBlocking {
+        store.clearAndJoin()
+        val committed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        withContext(Dispatchers.Main) {
+            vm = ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }, afterReplyCommit = {
+                committed.complete(Unit)
+                release.await()
+            })
+            store.put("chat", vm)
+        }
+        open("a")
+        withContext(Dispatchers.Main) { vm.editDraft("A"); vm.send() }
+        try {
+            withTimeout(5000) { committed.await() }
+            assertEquals("streaming", db.chat().messages("a").last().status)
+            withContext(Dispatchers.Main) {
+                vm.stop()
+                vm.editDraft("B")
+                vm.editDraft("A")
+                vm.send()
+                assertTrue(vm.state.value.sending)
+            }
+        } finally { release.complete(Unit) }
+        val done = waitFor { !it.sending }
+        assertEquals("A", done.draft)
+        assertEquals(listOf("complete", "stopped"), db.chat().messages("a").map { it.status })
+        assertEquals(0, server.requestCount)
+        waitFor { it.conversations.any { row -> row.id == "a" && row.draftText == "A" } }
+        assertEquals("A", db.chat().conversation("a")!!.draftText)
+    }
+
     @Test fun responseCompletesInOriginalBranchWhileBrowsingElsewhere() = runBlocking {
         open("a")
         val release = java.util.concurrent.CountDownLatch(1)

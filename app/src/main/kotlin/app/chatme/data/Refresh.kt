@@ -14,12 +14,15 @@ data class RefreshResult(val providerName: String, val ok: Boolean, val detail: 
  * One refresh per saved provider when the app opens. A failed provider keeps its last list.
  * Manual vision marks (source=manual) are not overwritten.
  */
-suspend fun refreshProviders(db: AppDb, keys: Keys, api: Api): List<RefreshResult> =
-    db.providers().all().map { refreshOne(db, keys, api, it) }
+suspend fun refreshProviders(db: AppDb, keys: Keys, api: Api): List<RefreshResult> {
+    val epoch = db.admission.restored.value
+    return db.providers().all().map { refreshOne(db, keys, api, it, epoch) }
+}
 
-suspend fun refreshOne(db: AppDb, keys: Keys, api: Api, provider: ProviderEntity): RefreshResult {
+suspend fun refreshOne(db: AppDb, keys: Keys, api: Api, provider: ProviderEntity,
+    epoch: Long = db.admission.restored.value): RefreshResult {
     return try {
-        val epoch = db.admission.ticket()
+        check(epoch == db.admission.ticket()) { "恢复后请重新刷新" }
         val binding = providerCredentials(db, provider.id, keys::get)
         val (current, key) = binding
         require(current == provider) { "供应商已变更，请重新刷新" }
@@ -27,8 +30,8 @@ suspend fun refreshOne(db: AppDb, keys: Keys, api: Api, provider: ProviderEntity
         db.admission.write(epoch) {
             binding.checkCurrent(db)
             db.withTransaction {
-            if (db.providers().get(provider.id) != provider) error("供应商已变更，请重新刷新")
-            mergeModels(db, provider.id, listed, System.currentTimeMillis())
+                if (db.providers().get(provider.id) != provider) error("供应商已变更，请重新刷新")
+                mergeRows(db, provider.id, listed, System.currentTimeMillis())
             }
         }
         RefreshResult(provider.name, true, "已更新 ${listed.size} 个模型")
@@ -39,7 +42,11 @@ suspend fun refreshOne(db: AppDb, keys: Keys, api: Api, provider: ProviderEntity
     }
 }
 
-suspend fun mergeModels(db: AppDb, providerId: String, listed: List<ListedModel>, now: Long) = db.admission.write { db.withTransaction {
+suspend fun mergeModels(db: AppDb, providerId: String, listed: List<ListedModel>, now: Long) = db.admission.write {
+    db.withTransaction { mergeRows(db, providerId, listed, now) }
+}
+
+private suspend fun mergeRows(db: AppDb, providerId: String, listed: List<ListedModel>, now: Long) {
     val existing = db.models().forProvider(providerId).associateBy { it.remoteId }
     val rows = listed.map { remote ->
         val old = existing[remote.id]
@@ -64,4 +71,4 @@ suspend fun mergeModels(db: AppDb, providerId: String, listed: List<ListedModel>
     val keep = listed.mapTo(HashSet(listed.size)) { it.id }
     val missing = existing.values.filter { !it.manual && it.remoteId !in keep }.map { it.remoteId }
     missing.chunked(500).forEach { chunk -> db.models().markMissingByRemoteIds(providerId, chunk, now) }
-} }
+}

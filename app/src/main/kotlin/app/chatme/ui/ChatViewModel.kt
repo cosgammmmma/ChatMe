@@ -72,6 +72,7 @@ class ChatViewModel internal constructor(
     private val pickedDir: File,
     prepare: suspend () -> String,
     ocr: suspend (Bitmap) -> String = ::recognizeTextOnDevice,
+    afterReplyCommit: suspend () -> Unit = {},
 ) : ViewModel() {
     constructor(app: ChatMeApp) : this(app.db, app.api, app.keys::get, {
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
@@ -106,6 +107,7 @@ class ChatViewModel internal constructor(
     private val adapter = ProviderAdapter(api)
     internal val hostModels = HostModelService(db, adapter, keyFor, state)
     private val streamer = ChatPipeline(
+        afterCommit = afterReplyCommit,
         db = db,
         adapter = adapter,
         keyFor = keyFor,
@@ -468,7 +470,6 @@ class ChatViewModel internal constructor(
                             notice = selectionIssue(model, effort),
                         )
                     }
-                    saveInput(session, _state.value.takeIf { it.sessionKey == session } ?: snapshot)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -523,7 +524,6 @@ class ChatViewModel internal constructor(
                             notice = issue,
                         )
                     }
-                    saveInput(session, _state.value.takeIf { it.sessionKey == session } ?: snapshot)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -719,20 +719,22 @@ class ChatViewModel internal constructor(
             try {
                 db.admission.write {
                     activeSend?.join()
-                    writes.withLock { withContext(kotlinx.coroutines.NonCancellable) {
-                    val files = db.chat().attachments(id)
-                    val inputFiles = inputs[id]?.files.orEmpty() + pendingSnapshot
-                    db.withTransaction {
-                        db.chat().deleteAttachments(id)
-                        db.chat().deleteMessages(id)
-                        db.chat().deleteConversation(id)
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        writes.withLock {
+                            val files = db.chat().attachments(id)
+                            val inputFiles = inputs[id]?.files.orEmpty() + pendingSnapshot
+                            db.withTransaction {
+                                db.chat().deleteAttachments(id)
+                                db.chat().deleteMessages(id)
+                                db.chat().deleteConversation(id)
+                            }
+                            committed = true
+                            if (unsaved.value?.conversationId == id) unsaved.value = null
+                            if (_state.value.sessionKey == id) newChat()
+                            inputs.remove(id)
+                            cleanupUnusedFiles(db, pickedDir, files.map { it.localPath } + inputFiles.flatMap { it.allLocalPaths() })
+                        }
                     }
-                    committed = true
-                    if (unsaved.value?.conversationId == id) unsaved.value = null
-                    if (_state.value.sessionKey == id) newChat()
-                    inputs.remove(id)
-                    cleanupUnusedFiles(db, pickedDir, files.map { it.localPath } + inputFiles.flatMap { it.allLocalPaths() })
-                    } }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -823,16 +825,23 @@ class ChatViewModel internal constructor(
                     }
                     if (unsaved.value?.id in deletedIds) unsaved.value = null
                     val remainingAttachments = allAttachments.filterNot { it.messageId in deletedIds }
+                    val cleanupNotice = try {
+                        cleanupUnusedFiles(db, pickedDir, removedPaths)
+                        ""
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        "消息已删除，附件清理失败：${e.message}"
+                    }
                     updateSession(snapshot.sessionKey) {
                         it.copy(
                             messages = newPath,
                             currentLeafId = actualLeafId,
                             branches = computeBranchInfos(remaining, newPath),
                             attachments = branchAttachments(newPath, remainingAttachments),
-                            notice = "",
+                            notice = cleanupNotice,
                         )
                     }
-                    cleanupUnusedFiles(db, pickedDir, removedPaths)
                 }
             } catch (e: CancellationException) {
                 throw e

@@ -480,6 +480,12 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
     }
 
     validateBackupBranches(conversations, messages)
+    require(providers.distinctBy { it.id }.size == providers.size && models.distinctBy { it.id }.size == models.size &&
+        models.distinctBy { it.providerId to it.remoteId }.size == models.size &&
+        routeModes.distinctBy { it.id }.size == routeModes.size && routeCases.distinctBy { it.id }.size == routeCases.size &&
+        prompts.distinctBy { it.id }.size == prompts.size && settings.distinctBy { it.key }.size == settings.size) {
+        "备份包含重复服务、模型、路由、提示词或设置"
+    }
     return KeylessBackup(exportedAt, providers, models, conversations, messages, settings, routeModes, routeCases, prompts)
 }
 
@@ -501,6 +507,7 @@ internal suspend fun previewRestore(db: AppDb, raw: String): RestorePreview = wi
     val backup = parseKeylessBackup(raw)
     val (local, files) = db.withTransaction { db.localRows() to db.chat().allAttachments() }
     val rows = local.messages.associateBy { it.id }
+    val attached = files.groupBy { it.messageId }
     val prompts = local.prompts.associateBy { it.id }
     val differences = mutableListOf<String>()
     for (row in backup.messages) {
@@ -509,17 +516,22 @@ internal suspend fun previewRestore(db: AppDb, raw: String): RestorePreview = wi
             "消息 ${row.id} 的所属会话、角色或父节点不同，无法安全合并"
         }
         if (old.copy(active = row.active) != row) {
-            val names = files.filter { it.messageId == row.id }.joinToString { it.name }
-            differences += "消息 ${row.id}\n本机：$old\n备份：$row" +
+            val names = attached[row.id].orEmpty().joinToString { it.name }
+            differences += "消息 ${row.id}\n本机：${old.describe()}\n备份：${row.describe()}" +
                 if (names.isEmpty()) "" else "\n本机附件：$names；采用备份将保留原分支，另建无附件分支。"
         }
     }
     for (prompt in backup.prompts) {
         val old = prompts[prompt.id] ?: continue
-        if (old != prompt) differences += "提示词 ${prompt.id}\n本机：$old\n备份：$prompt"
+        if (old != prompt) differences += "提示词 ${prompt.id}\n本机：${old.describe()}\n备份：${prompt.describe()}"
     }
     RestorePreview(backup, local, files, epoch, differences)
 }
+
+private fun MessageEntity.describe() = "$status · $createdAt · ${actualModelId.orEmpty()}\n$text\n推理：$reasoning\n工具：$toolTrace\n" +
+    "用量：${promptTokens ?: "—"}/${completionTokens ?: "—"} ${failureSummary.orEmpty()}"
+
+private fun PromptEntity.describe() = "$name（${if (enabled) "已启用" else "已停用"}）\n$body"
 
 internal suspend fun importKeylessBackup(db: AppDb, rawJson: String): BackupSummary =
     applyRestore(db, previewRestore(db, rawJson), null)
@@ -547,6 +559,7 @@ internal suspend fun applyRestore(db: AppDb, preview: RestorePreview, choice: Co
                 db.providers().upsert(provider)
             }
             for (model in backup.models) {
+                require(db.providers().get(model.providerId) != null) { "备份模型缺少所属服务" }
                 val old = db.models().get(model.id)
                 require(old == null || old.providerId == model.providerId && old.remoteId == model.remoteId) { "同 ID 模型指向不同服务或远端模型" }
                 val duplicate = db.models().byRemoteId(model.providerId, model.remoteId)
@@ -588,7 +601,9 @@ internal suspend fun applyRestore(db: AppDb, preview: RestorePreview, choice: Co
             }
             backup.settings.forEach { db.settings().upsert(it) }
             val localCases = preview.local.routeCases.associateBy { it.id }
+            val modes = backup.routeModes.mapTo(hashSetOf()) { it.id }
             backup.routeCases.forEach { row ->
+                require(row.modeId in modes) { "路由情况缺少所属模式" }
                 require(localCases[row.id]?.modeId?.let { it == row.modeId } != false) { "路由情况归属冲突" }
                 require(db.models().get(row.modelId)?.providerId == row.providerId) { "路由模型与服务不匹配" }
             }
