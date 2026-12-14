@@ -1,5 +1,9 @@
 # Core 1.0 · 写入点清单
 
+## Session 11 · 2F-1
+
+`editDraft → Admission.editing → AppDb.draftWrites → SessionWrites → saveDraft`：按原恢复代次接收，锁内核对待写行身份，事务后按修订确认。附件命令同锁替换草稿文件行；发送按输入修订消费，失败回填同门登记并写入。删除提交后撤销待写值；清理额外保留 pendingPaths。恢复继续拒绝写者和未保存值。旧版 VM.saveInput 写点由 data/DraftWrites.kt 替代。
+
 ## Session 8 · 2D 请求与提交（`939ed98`）
 
 `Binding.admit` 沿用 W → 服务锁 → Room 短事务，网络等待不持锁。聊天建行、检查点和终写仍属 `ChatPipeline`。`HostModelService` 在有效非空结果后才写 `last_plugin_usage`，事务内写前后检查调用 Job、注册表、会话投影与消息来源，旧恢复票、失效服务或模型拒绝提交。草稿仍经 `Root.dispatch → insertPreview → editDraft`；追加时复核当前来源。见 `Phase4IntegrationTest`、`ChatViewModelTest.pluginPreviewAndLateUsageCannotCrossRestore` 和 `PluginManagerTest.oldPreviewCannotSurviveReenableUpgradeOrUninstall`。
