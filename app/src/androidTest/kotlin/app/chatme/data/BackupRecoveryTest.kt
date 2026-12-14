@@ -88,21 +88,71 @@ class BackupRecoveryTest {
         }
     }
 
+    // Query Room directly: a backup projection would hide drafts, files and local settings.
+    private suspend fun snapshot(db: AppDb) = mapOf(
+        "providers" to db.providers().all(), "models" to db.models().all(),
+        "conversations" to db.chat().allConversations(), "messages" to db.chat().allMessages(),
+        "attachments" to db.chat().allAttachments(), "settings" to db.settings().all(),
+        "modes" to db.routes().allModes(), "cases" to db.routes().allCases(), "prompts" to db.prompts().all(),
+    )
+
+    private suspend fun assertRejectedWithoutChanges(db: AppDb, backup: KeylessBackup) {
+        val raw = serializeKeylessBackup(backup)
+        parseKeylessBackup(raw) // A malformed input would never reach the transaction.
+        val before = snapshot(db)
+        val result = runCatching { importKeylessBackup(db, raw) }
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(before, snapshot(db))
+    }
+
     @Test fun messageOwnerConflictRollsBackEntireTransaction() = runBlocking {
         val db = newDb()
         try {
             val local = conversation.copy(id = "local", currentLeafId = question.id)
             db.chat().upsertConversation(local)
             db.chat().upsertMessage(question.copy(conversationId = local.id))
+            db.chat().upsertAttachment(AttachmentEntity("d", null, local.id, "draft.txt", "text/plain", "/test/d", 1))
+            db.settings().upsert(AppSettingEntity(KEY_TEMPERATURE, "0.2"))
+            val earlier = conversation.copy(id = "earlier", currentLeafId = "other")
             val backup = KeylessBackup(
-                3, listOf(provider), emptyList(), listOf(conversation), listOf(question, reply),
-                emptyList(), emptyList(), emptyList(),
+                3, listOf(provider), emptyList(), listOf(earlier, conversation),
+                listOf(question.copy(id = "other", conversationId = earlier.id), question, reply),
+                listOf(AppSettingEntity(KEY_TEMPERATURE, "0.8")), emptyList(), emptyList(),
             )
-            val result = runCatching { importKeylessBackup(db, serializeKeylessBackup(backup)) }
-            assertTrue(result.exceptionOrNull() is IllegalArgumentException)
-            assertNull(db.providers().get("p"))
-            assertEquals(listOf(local), db.chat().allConversations())
-            assertEquals(local.id, db.chat().allMessages().single().conversationId)
+            assertRejectedWithoutChanges(db, backup)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test fun providerAddressOrProtocolConflictRollsBackEarlierProvider() = runBlocking {
+        val db = newDb()
+        try {
+            db.providers().upsert(provider)
+            for (conflict in listOf(provider.copy(baseUrl = "https://other.example/v1"), provider.copy(kind = "anthropic"))) {
+                assertRejectedWithoutChanges(db, KeylessBackup(
+                    3, listOf(provider.copy(id = "new"), conflict), emptyList(), listOf(conversation),
+                    listOf(question, reply), emptyList(), emptyList(), emptyList(),
+                ))
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test fun currentMergeReplacesSameIdTerminalButKeepsLocalDescendantAndDraft() = runBlocking {
+        val db = newDb()
+        try {
+            val child = question.copy(id = "child", parentId = reply.id, createdAt = 5)
+            db.chat().upsertConversation(conversation.copy(currentLeafId = child.id, updatedAt = 5))
+            db.chat().upsertMessage(question)
+            db.chat().upsertMessage(reply.copy(text = "本机较新终态", createdAt = 4, failureSummary = "本机摘要"))
+            db.chat().upsertMessage(child)
+            val backup = KeylessBackup(3, listOf(provider), emptyList(), listOf(conversation),
+                listOf(question, reply), emptyList(), emptyList(), emptyList())
+            importKeylessBackup(db, serializeKeylessBackup(backup))
+            assertEquals(conversation, db.chat().conversation("c"))
+            assertEquals(listOf(question, reply, child.copy(active = false)), db.chat().messages("c"))
         } finally {
             db.close()
         }
