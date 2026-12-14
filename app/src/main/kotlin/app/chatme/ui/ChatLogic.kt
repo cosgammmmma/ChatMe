@@ -17,6 +17,8 @@ import app.chatme.net.ChatTurn
 import java.util.UUID
 
 data class ChatState(
+    val calculator: Boolean = false,
+    val toolRequest: app.chatme.net.ToolCall? = null,
     val conversations: List<ConversationEntity> = emptyList(),
     val messages: List<MessageEntity> = emptyList(),
     val conversationId: String? = null,

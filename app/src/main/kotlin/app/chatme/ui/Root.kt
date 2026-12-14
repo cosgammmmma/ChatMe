@@ -194,6 +194,8 @@ fun Root(app: ChatMeApp) {
                     onSend = { vm.send() },
                     onDraft = vm::editDraft,
                     onStop = vm::stop,
+                    onToggleCalculator = vm::toggleCalculator,
+                    onToolDecision = vm::decideTool,
                     onPickModel = { picking = true },
                     onAttach = vm::importFiles,
                     onRemoveAttachment = vm::removeAttachment,

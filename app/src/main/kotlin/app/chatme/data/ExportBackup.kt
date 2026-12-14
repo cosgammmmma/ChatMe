@@ -1,5 +1,9 @@
 package app.chatme.data
 
+import app.chatme.net.readTrace
+import app.chatme.net.toolLabels
+import app.chatme.net.traceJson
+
 import androidx.room.withTransaction
 import app.chatme.core.Json
 import app.chatme.net.modelsUrl
@@ -70,6 +74,7 @@ fun exportConversationMarkdown(
             append("<details>\n<summary>思考过程</summary>\n\n")
             append(msg.reasoning.trim()).append("\n\n</details>\n\n")
         }
+        if (msg.toolTrace != "[]") append(msg.toolTrace.toolLabels()).append("\n\n")
         if (msg.text.isNotEmpty()) {
             append(msg.text).append("\n")
         }
@@ -112,6 +117,7 @@ fun exportConversationJson(
         append(",\"role\":").appendJson(msg.role)
         append(",\"text\":").appendJson(msg.text)
         append(",\"reasoning\":").appendJson(msg.reasoning)
+        if (msg.toolTrace != "[]") append(",\"toolTrace\":").append(msg.toolTrace)
         append(",\"status\":").appendJson(msg.status)
         append(",\"createdAt\":").append(msg.createdAt)
         append(",\"promptTokens\":").append(msg.promptTokens?.toString() ?: "null")
@@ -230,6 +236,7 @@ fun serializeKeylessBackup(backup: KeylessBackup): String = buildString {
         append(",\"active\":").append(m.active)
         append(",\"status\":").appendJson(m.status)
         append(",\"reasoning\":").appendJson(m.reasoning)
+        if (m.toolTrace != "[]") append(",\"toolTrace\":").append(m.toolTrace)
         append(",\"promptTokens\":").append(m.promptTokens?.toString() ?: "null")
         append(",\"completionTokens\":").append(m.completionTokens?.toString() ?: "null")
         append(",\"actualModelId\":").appendNullableJson(m.actualModelId)
@@ -402,6 +409,10 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
             active = o.optBool("active") ?: true,
             status = status,
             reasoning = o.optString("reasoning") ?: "",
+            toolTrace = if ("toolTrace" in o.map) {
+                require(role == "assistant") { "只有助手回复可含工具记录" }
+                readTrace(o.reqArray("toolTrace")).traceJson()
+            } else "[]",
             promptTokens = o.optInt("promptTokens")?.takeIf { it >= 0 },
             completionTokens = o.optInt("completionTokens")?.takeIf { it >= 0 },
             actualModelId = o.optString("actualModelId")?.trim()?.take(120)?.ifEmpty { null },

@@ -77,8 +77,8 @@ interface ChatDao {
     @Query("DELETE FROM attachments WHERE conversationId = :id AND messageId IS NULL")
     suspend fun clearDraftAttachments(id: String)
 
-    @Query("UPDATE messages SET text = :text, reasoning = :reasoning WHERE id = :id AND status = 'streaming'")
-    suspend fun checkpoint(id: String, text: String, reasoning: String = "")
+    @Query("UPDATE messages SET text = :text, reasoning = :reasoning, toolTrace = :trace WHERE id = :id AND status = 'streaming'")
+    suspend fun checkpoint(id: String, text: String, reasoning: String = "", trace: String = "[]")
 
     @Query("UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'")
     suspend fun interruptUnfinished()

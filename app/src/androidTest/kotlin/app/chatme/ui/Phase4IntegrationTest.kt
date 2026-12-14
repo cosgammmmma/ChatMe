@@ -99,6 +99,67 @@ class Phase4IntegrationTest {
     private suspend fun waitFor(predicate: (ChatState) -> Boolean): ChatState =
         withTimeout(5000) { vm.state.first(predicate) }
 
+    private fun requestCalculation(id: Int) {
+        val event = """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"calc$id","function":{"name":"calculator","arguments":"{\"a\":\"6\",\"op\":\"*\",\"b\":\"7\"}"}}]},"finish_reason":"tool_calls"}]}"""
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: $event\n\ndata: [DONE]\n\n"))
+    }
+
+    private suspend fun startCalculation() {
+        withContext(Dispatchers.Main) { vm.open("c1") }
+        waitFor { it.conversationId == "c1" && !it.loading }
+        withContext(Dispatchers.Main) {
+            vm.toggleCalculator()
+            vm.editDraft("6 * 7")
+            vm.send()
+        }
+    }
+
+    @Test fun calculationFollowsOriginalBranchAfterRegeneration() = runBlocking {
+        requestCalculation(1)
+        repeat(2) { server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+            .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"answer$it\"}}]}\n\ndata: [DONE]\n\n")) }
+        startCalculation()
+        val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
+        assertEquals(1, server.requestCount)
+        withContext(Dispatchers.Main) { vm.decideTool(call, true) }
+        val original = waitFor { !it.sending }.messages.last()
+        assertEquals("answer0", original.text)
+        assertTrue(original.toolTrace.contains("\"result\":\"42\""))
+        withContext(Dispatchers.Main) { vm.regenerate(original.id) }
+        val second = waitFor { !it.sending && it.messages.last().text == "answer1" }
+        assertEquals("[]", second.messages.last().toolTrace)
+        withContext(Dispatchers.Main) { vm.switchBranch(original.id) }
+        assertEquals(original.toolTrace, waitFor { it.messages.lastOrNull()?.id == original.id }.messages.last().toolTrace)
+    }
+
+    @Test fun refusalAndStopNeverSendResults() = runBlocking {
+        repeat(2) { requestCalculation(it) }
+        startCalculation()
+        val first = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
+        withContext(Dispatchers.Main) { vm.decideTool(first, false) }
+        val stopped = waitFor { !it.sending }.messages.last()
+        assertEquals("stopped", stopped.status)
+        assertEquals(1, server.requestCount)
+        withContext(Dispatchers.Main) { vm.regenerate(stopped.id) }
+        waitFor { it.toolRequest != null }
+        withContext(Dispatchers.Main) { vm.stop() }
+        assertEquals("[]", waitFor { !it.sending && it.toolRequest == null }.messages.last().toolTrace)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun fourthCalculationIsBlocked() = runBlocking {
+        repeat(4) { requestCalculation(it) }
+        startCalculation()
+        repeat(3) { i ->
+            val call = checkNotNull(waitFor { it.toolRequest?.id == "calc$i" }.toolRequest)
+            withContext(Dispatchers.Main) { vm.decideTool(call, true) }
+        }
+        val end = waitFor { !it.sending }
+        assertTrue(end.notice.contains("上限"))
+        assertEquals(3, Regex("calculator").findAll(end.messages.last().toolTrace).count())
+        assertEquals(4, server.requestCount)
+    }
+
     @Test fun pluginUsesOnlyConfirmedTextAndCancelsWhenBindingChanges() = runBlocking {
         val host = app.chatme.ExtensionHost()
         val registry = host.active.value

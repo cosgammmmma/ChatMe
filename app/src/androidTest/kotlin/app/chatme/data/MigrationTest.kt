@@ -32,16 +32,16 @@ class MigrationTest {
                 db.execSQL("INSERT INTO attachments VALUES ('a','msg','c','附件.txt','text/plain','/test',1)")
             }
             helper.runMigrationsAndValidate(
-                name, 10, true,
+                name, 11, true,
                 AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5,
                 AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8,
-                AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10,
+                AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10, AppDb.MIGRATION_10_11,
             ).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
                 .addMigrations(
                     AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5,
                     AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8,
-                    AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10,
+                    AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10, AppDb.MIGRATION_10_11,
                 ).build()
             try {
                 val conv = db.chat().conversation("c")!!
@@ -55,6 +55,7 @@ class MigrationTest {
                 assertFalse(migratedModel.manual)
                 assertFalse(migratedModel.hidden)
                 assertEquals("保留正文", db.chat().messages("c").single().text)
+                assertEquals("[]", db.chat().messages("c").single().toolTrace)
                 assertEquals("complete", db.chat().messages("c").single().status)
                 assertEquals("", db.chat().messages("c").single().reasoning)
                 assertEquals(0L, db.providers().get("migration-provider")!!.revision)
@@ -182,7 +183,7 @@ class MigrationTest {
             }
             helper.runMigrationsAndValidate(name, 10, true, AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
-                .addMigrations(AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10).build()
+                .addMigrations(AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10, AppDb.MIGRATION_10_11).build()
             try {
                 val model = db.models().get("m1")!!
                 assertFalse(model.manual)

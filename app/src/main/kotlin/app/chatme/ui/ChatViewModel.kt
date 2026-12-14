@@ -682,6 +682,10 @@ class ChatViewModel internal constructor(
 
     fun stop() = streamer.stop()
 
+    fun toggleCalculator() = _state.update { if (it.sending) it else it.copy(calculator = !it.calculator) }
+
+    fun decideTool(call: app.chatme.net.ToolCall, approved: Boolean) = streamer.decide(call, approved)
+
     suspend fun currentBranchExport(conversationId: String): BranchExport = writes.withLock {
         val conversation = db.chat().conversation(conversationId) ?: error("对话已不存在")
         val allMessages = db.chat().messages(conversationId)

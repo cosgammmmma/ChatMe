@@ -72,6 +72,7 @@ data class MessageEntity(
     val promptTokens: Int? = null,
     val completionTokens: Int? = null,
     val actualModelId: String? = null,
+    @ColumnInfo(defaultValue = "'[]'") val toolTrace: String = "[]",
 )
 
 @Entity(tableName = "attachments")

@@ -41,6 +41,9 @@ data class ChatOptions(
     val topP: Float? = null,
     val maxTokens: Int? = null,
     val includeUsage: Boolean = false,
+    val calculator: Boolean = false,
+    val rounds: List<ToolRound> = emptyList(),
+    val onTool: ((ToolCall, String?) -> Unit)? = null,
 )
 data class ChatUsage(
     val promptTokens: Int? = null,
@@ -133,6 +136,7 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
             var completed = false
             var promptTokens: Int? = null
             var completionTokens: Int? = null
+            val tools = if (options.calculator) ToolStream(protocol, options.rounds.size) else null
             while (active() && !source.exhausted()) {
                 val line = source.readUtf8LineStrict(1024 * 1024)
                 if (line.isEmpty()) {
@@ -140,10 +144,12 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
                     val data = event.toString().trim()
                     event.setLength(0)
                     if (data == "[DONE]") { completed = true; break }
+                    val root = Json.parse(data, uniqueKeys = tools != null) as? Json.Obj ?: error("对话数据不是 JSON 对象")
+                    tools?.accept(root)
                     val delta = when (protocol) {
-                        PROVIDER_OPENAI -> parseDelta(data)
-                        PROVIDER_ANTHROPIC -> parseAnthropicDelta(data)
-                        PROVIDER_GEMINI -> parseGeminiDelta(data)
+                        PROVIDER_OPENAI -> parseDelta(root)
+                        PROVIDER_ANTHROPIC -> parseAnthropicDelta(root)
+                        PROVIDER_GEMINI -> parseGeminiDelta(root)
                         else -> error("不支持的协议类型：$protocol")
                     }
                     if (delta.promptTokens != null) promptTokens = delta.promptTokens
@@ -172,6 +178,11 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
                 }
             }
             if (!completed || event.isNotEmpty()) throw IOException("回复意外中断，已保留收到的片段")
+            tools?.complete()?.let { call ->
+                synchronized(delivery) {
+                    if (active()) checkNotNull(options.onTool)(call, tools.signature)
+                }
+            }
             if (promptTokens != null || completionTokens != null) {
                 synchronized(delivery) {
                     if (active()) onUsage(ChatUsage(promptTokens, completionTokens))
@@ -296,7 +307,9 @@ private class OpenAiChatRequestBody(
         options.temperature?.let { sink.writeUtf8(",\"temperature\":$it") }
         options.topP?.let { sink.writeUtf8(",\"top_p\":$it") }
         options.maxTokens?.let { sink.writeUtf8(",\"max_tokens\":$it") }
-        sink.writeUtf8(",\"stream\":true,\"messages\":[")
+        sink.writeByte(','.code)
+        if (options.calculator) sink.writeDefinition(PROVIDER_OPENAI)
+        sink.writeUtf8("\"stream\":true,\"messages\":[")
         messages.forEachIndexed { i, turn ->
             if (i > 0) sink.writeByte(','.code)
             sink.writeUtf8("{\"role\":")
@@ -319,6 +332,7 @@ private class OpenAiChatRequestBody(
             }
             sink.writeByte('}'.code)
         }
+        sink.writeRounds(PROVIDER_OPENAI, options.rounds)
         sink.writeUtf8("]}")
     }
 }
@@ -343,7 +357,9 @@ private class AnthropicChatRequestBody(
             sink.writeUtf8(",\"system\":")
             sink.writeJsonString(systemText)
         }
-        sink.writeUtf8(",\"stream\":true,\"messages\":[")
+        sink.writeByte(','.code)
+        if (options.calculator) sink.writeDefinition(PROVIDER_ANTHROPIC)
+        sink.writeUtf8("\"stream\":true,\"messages\":[")
         turns.forEachIndexed { i, turn ->
             if (i > 0) sink.writeByte(','.code)
             val role = if (turn.role == "assistant") "assistant" else "user"
@@ -374,6 +390,7 @@ private class AnthropicChatRequestBody(
             }
             sink.writeByte('}'.code)
         }
+        sink.writeRounds(PROVIDER_ANTHROPIC, options.rounds)
         sink.writeUtf8("]}")
     }
 }
@@ -417,6 +434,7 @@ private class GeminiChatRequestBody(
             needComma = true
         }
         if (needComma) sink.writeByte(','.code)
+        if (options.calculator) sink.writeDefinition(PROVIDER_GEMINI)
         sink.writeUtf8("\"contents\":[")
         turns.forEachIndexed { i, turn ->
             if (i > 0) sink.writeByte(','.code)
@@ -442,6 +460,7 @@ private class GeminiChatRequestBody(
             }
             sink.writeUtf8("]}")
         }
+        sink.writeRounds(PROVIDER_GEMINI, options.rounds)
         sink.writeUtf8("]}")
     }
 }
@@ -468,7 +487,7 @@ private fun streamBase64Image(file: File, sink: BufferedSink) {
     if (totalRead == 0L) throw IOException("图片文件为空")
 }
 
-private fun BufferedSink.writeJsonString(value: String) {
+internal fun BufferedSink.writeJsonString(value: String) {
     writeByte('"'.code)
     var chunkStart = 0
     for (i in value.indices) {
@@ -536,8 +555,9 @@ internal data class Delta(
 private fun Json.Obj.optionalNonNegInt(key: String): Int? =
     (map[key] as? Json.Num)?.value?.toInt()?.takeIf { it >= 0 }
 
-internal fun parseDelta(json: String): Delta {
-    val root = Json.parse(json) as? Json.Obj ?: error("对话数据不是 JSON 对象")
+internal fun parseDelta(json: String) = parseDelta(Json.parse(json) as? Json.Obj ?: error("对话数据不是 JSON 对象"))
+
+private fun parseDelta(root: Json.Obj): Delta {
     val errorNode = root.map["error"]
     if (errorNode != null && errorNode != Json.Null) {
         val detail = extractErrorNode(errorNode)
@@ -587,8 +607,9 @@ internal fun parseDelta(json: String): Delta {
     return Delta(text, reasoning, finished, promptTokens, completionTokens)
 }
 
-internal fun parseAnthropicDelta(json: String): Delta {
-    val root = Json.parse(json) as? Json.Obj ?: error("对话数据不是 JSON 对象")
+internal fun parseAnthropicDelta(json: String) = parseAnthropicDelta(Json.parse(json) as Json.Obj)
+
+private fun parseAnthropicDelta(root: Json.Obj): Delta {
     val type = (root.map["type"] as? Json.Str)?.value ?: ""
     if (type == "error" || (root.map["error"] != null && root.map["error"] != Json.Null)) {
         val detail = extractErrorNode(root.map["error"])
@@ -616,8 +637,9 @@ internal fun parseAnthropicDelta(json: String): Delta {
     }
 }
 
-internal fun parseGeminiDelta(json: String): Delta {
-    val root = Json.parse(json) as? Json.Obj ?: error("对话数据不是 JSON 对象")
+internal fun parseGeminiDelta(json: String) = parseGeminiDelta(Json.parse(json) as Json.Obj)
+
+private fun parseGeminiDelta(root: Json.Obj): Delta {
     val errorNode = root.map["error"]
     if (errorNode != null && errorNode != Json.Null) {
         val detail = extractErrorNode(errorNode)

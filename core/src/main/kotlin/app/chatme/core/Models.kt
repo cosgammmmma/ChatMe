@@ -76,8 +76,8 @@ sealed interface Json {
     data object Null : Json
 
     companion object {
-        fun parse(text: String): Json {
-            val p = Parser(text)
+        fun parse(text: String, uniqueKeys: Boolean = false): Json {
+            val p = Parser(text, uniqueKeys)
             val value = p.parseValue()
             p.skipWs()
             if (p.i != text.length) error("模型列表 JSON 后面还有多余内容")
@@ -86,7 +86,7 @@ sealed interface Json {
     }
 }
 
-private class Parser(private val s: String) {
+private class Parser(private val s: String, private val uniqueKeys: Boolean) {
     var i = 0
     private var depth = 0
 
@@ -123,6 +123,7 @@ private class Parser(private val s: String) {
             val key = parseString()
             skipWs()
             expect(':')
+            require(!uniqueKeys || key !in map) { "JSON 字段重复" }
             map[key] = parseValue()
             skipWs()
             when {

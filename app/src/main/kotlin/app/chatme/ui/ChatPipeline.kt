@@ -18,6 +18,13 @@ import app.chatme.data.syncActiveBranch
 import app.chatme.net.ChatOptions
 import app.chatme.net.ChatTurn
 import app.chatme.net.ChatUsage
+import app.chatme.net.ToolCall
+import app.chatme.net.ToolExecutor
+import app.chatme.net.ToolRegistry
+import app.chatme.net.ToolRound
+import app.chatme.net.traceJson
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +72,11 @@ internal class ChatPipeline(
 
     private var sendJob: Job? = null
     private var sendSession: String? = null
+    private var approval: CompletableDeferred<Boolean>? = null
+
+    fun decide(call: ToolCall, approved: Boolean) {
+        if (state.value.toolRequest === call) approval?.complete(approved)
+    }
 
     val isSending: Boolean
         get() = sendJob?.isCompleted == false
@@ -166,7 +178,7 @@ internal class ChatPipeline(
             val usage = AtomicReference<ChatUsage?>(null)
             try {
                 val (target, history) = pending.prepare()
-                streamReply(snapshot.sessionKey, target, history, checkNotNull(pending.assistant), full, reasoning, usage)
+                streamReply(snapshot, target, history, pending, full, reasoning, usage)
             } catch (e: CancellationException) {
                 status = "stopped"
                 throw e
@@ -501,14 +513,20 @@ internal class ChatPipeline(
     }
 
     private suspend fun streamReply(
-        sessionKey: String,
+        snapshot: ChatState,
         target: SendTarget,
         history: List<ChatTurn>,
-        reply: MessageEntity,
+        pending: PendingReply,
         full: StringBuffer,
         fullReasoning: StringBuffer,
         usageRef: AtomicReference<ChatUsage?>,
     ) {
+        val reply = checkNotNull(pending.assistant)
+        val sessionKey = snapshot.sessionKey
+        val rounds = mutableListOf<ToolRound>()
+        suspend fun saveCheckpoint() {
+            db.chat().checkpoint(reply.id, full.toString(), fullReasoning.toString(), checkNotNull(pending.assistant).toolTrace)
+        }
         val uiDirty = AtomicBoolean(false)
         val firstToken = AtomicBoolean(true)
         fun flushUi() {
@@ -532,25 +550,63 @@ internal class ChatPipeline(
             val checkpoint = launch {
                 while (true) {
                     delay(1000)
-                    db.chat().checkpoint(reply.id, full.toString(), fullReasoning.toString())
+                    saveCheckpoint()
                 }
             }
             try {
-                adapter.stream(
-                    target.provider, target.key, target.model, history, target.effort,
-                    onReasoningDelta = { piece ->
-                        fullReasoning.append(piece)
+                while (true) {
+                    var requested: ToolCall? = null
+                    var signature: String? = null
+                    val text = adapter.stream(
+                        target.provider, target.key, target.model, history, target.effort,
+                        onReasoningDelta = { piece ->
+                            fullReasoning.append(piece)
+                            if (firstToken.compareAndSet(true, false)) flushUi() else uiDirty.set(true)
+                        },
+                        options = ChatOptions(
+                            calculator = snapshot.calculator,
+                            rounds = rounds.toList(),
+                            onTool = { call, token -> requested = call; signature = token },
+                            temperature = target.params.temperature,
+                            topP = target.params.topP,
+                            maxTokens = target.params.maxTokens,
+                        ),
+                        onUsage = { usage ->
+                            val previous = usageRef.get()
+                            fun sum(a: Int?, b: Int?) = if (a == null && b == null) null else Math.addExact(a ?: 0, b ?: 0)
+                            usageRef.set(ChatUsage(
+                                sum(previous?.promptTokens, usage.promptTokens),
+                                sum(previous?.completionTokens, usage.completionTokens),
+                            ))
+                        },
+                    ) { piece ->
+                        full.append(piece)
                         if (firstToken.compareAndSet(true, false)) flushUi() else uiDirty.set(true)
-                    },
-                    options = ChatOptions(
-                        temperature = target.params.temperature,
-                        topP = target.params.topP,
-                        maxTokens = target.params.maxTokens,
-                    ),
-                    onUsage = { usage -> usageRef.set(usage) },
-                ) { piece ->
-                    full.append(piece)
-                    if (firstToken.compareAndSet(true, false)) flushUi() else uiDirty.set(true)
+                    }
+                    val call = requested ?: break
+                    check(rounds.size < ToolRegistry.MAX_ROUNDS) { "已达到每条回复 3 次计算上限" }
+                    check(rounds.none { it.result.call.id == call.id }) { "工具调用 ID 重复" }
+                    ensureActive()
+                    val decision = CompletableDeferred<Boolean>()
+                    approval = decision
+                    updateSession(sessionKey) { it.copy(toolRequest = call) }
+                    val approved = try {
+                        decision.await()
+                    } finally {
+                        approval = null
+                        updateSession(sessionKey) { it.copy(toolRequest = null) }
+                    }
+                    ensureActive()
+                    if (!approved) throw CancellationException("已拒绝计算")
+                    val result = ToolExecutor.execute(call, approved)
+                    rounds += ToolRound(result, text, signature)
+                    val trace = rounds.map { it.result }.traceJson()
+                    pending.assistant = reply.copy(toolTrace = trace)
+                    if (text.isNotBlank()) full.append("\n\n")
+                    updateSession(sessionKey) { current -> current.copy(messages = current.messages.map {
+                        if (it.id == reply.id) it.copy(toolTrace = trace) else it
+                    }) }
+                    saveCheckpoint()
                 }
             } finally {
                 uiFlusher.cancelAndJoin()
@@ -606,6 +662,7 @@ internal class ChatPipeline(
                     messages = it.messages.map { message ->
                         if (message.id == assistant?.id) {
                             message.copy(
+                                toolTrace = assistant.toolTrace,
                                 text = full.toString(),
                                 reasoning = fullReasoning.toString(),
                                 status = status,

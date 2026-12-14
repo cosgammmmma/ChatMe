@@ -2,7 +2,13 @@
 
 给自己和朋友用的安卓聊天应用。手机直接连你自己的 DeepSeek、Anthropic、Gemini、OpenAI 兼容接口或本机/局域网本地推理服务（如 Ollama / LM Studio）。没有账号，也没有额外服务器。
 
-当前源码版本 **2.1.0**（versionCode 15），Android 8.0 及以上。保留应用 ID、Room v10 和无密钥备份 v1。[验收记录](docs/version-checks.md) · [GitHub v2.1.0](https://github.com/cosgammmmma/ChatMe/releases/tag/v2.1.0)。
+当前源码版本 **2.2.0**（versionCode 16），Android 8.0 及以上。保留应用 ID 和无密钥备份 v1。[验收记录](docs/version-checks.md) · [GitHub v2.2.0](https://github.com/cosgammmmma/ChatMe/releases/tag/v2.2.0)。
+
+## 让模型使用计算器
+
+在聊天顶部点「计算器：关」开启，再问「请用计算器算 6 × 7」。需模型和接口支持工具调用（OpenAI 兼容、Anthropic 或 Gemini）。模型请求计算时，先核对算式，再点「允许一次」。本机执行加减乘除，结果随对话发回模型继续生成，可能产生额外费用。拒绝或停止会结束这次回复。
+
+每轮限一个算式，每条回复最多计算三次。操作数最多 16 位整数、12 位小数；除法保留最多 34 位有效数字。计算记录随对应回复保存、导出和备份，恢复后只展示。新建或重新打开对话时计算器默认关闭。
 
 ## 莱茵生命
 
@@ -63,7 +69,7 @@
   - 支持全局配置 `Temperature`、`Top-P`、`最大输出 Token` 与`上下文消息上限`，自动解析并持久化三协议 Token 用量。
   - 支持当前活跃分支导出为 **Markdown (`.md`)** 或 **JSON (`.json`)**，以及**无密钥全量备份与事务性恢复**（含服务、模型、路由模式、Prompt 提示词库、参数与全部分支对话，严格不含 API 密钥与本地附件原文件）。
 - **编辑与分支、Markdown / 公式 / 附件（v1.3–v1.5）**：
-  - 支持用户消息编辑分叉、助手回复重新生成/重试、全分支防抖搜索与分支切换；Room 无损升级至 **v10**（保留 `v2 → v10` 完整迁移链）。
+  - 支持用户消息编辑分叉、助手回复重新生成/重试、全分支防抖搜索与分支切换；Room 无损升级至 **v11**（保留 `v2 → v11` 完整迁移链）。
   - 支持 Markdown、18 种语言代码高亮、原生 Canvas LaTeX 数学公式渲染（RaTeX，无 WebView）、推理过程折叠展示，以及图片、UTF-8 文本/代码、文本/扫描 PDF（含离线中英文 OCR）与 DOCX 附件。
 
 发给模型的内容会送到你填写的接口。

@@ -1,5 +1,8 @@
 package app.chatme.ui
 
+import app.chatme.net.ToolCall
+import app.chatme.net.toolLabels
+
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -119,6 +122,8 @@ internal fun ChatScreen(
     onSend: () -> Unit,
     onDraft: (String) -> Unit,
     onStop: () -> Unit,
+    onToggleCalculator: () -> Unit,
+    onToolDecision: (ToolCall, Boolean) -> Unit,
     onPickModel: () -> Unit,
     onAttach: (String, Context, List<Uri>, Boolean) -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -251,6 +256,20 @@ internal fun ChatScreen(
     val routeMode = state.routeMode
     val routeCase = state.routeCase
 
+    state.toolRequest?.let { call ->
+        AlertDialog(
+            onDismissRequest = onStop,
+            title = { Text("允许本次计算？") },
+            text = { Column {
+                Text(call.expression, style = MaterialTheme.typography.titleMedium)
+                Text("在本机计算，结果会发回当前模型继续回答，可能产生额外费用。每条回复最多计算 3 次。")
+                TextButton(onClick = onStop) { Text("停止回复") }
+            } },
+            confirmButton = { TextButton(onClick = { onToolDecision(call, true) }) { Text("允许一次") } },
+            dismissButton = { TextButton(onClick = { onToolDecision(call, false) }) { Text("拒绝") } },
+        )
+    }
+
     Column(modifier.fillMaxSize().imePadding()) {
         if (travels) TravelsRule() else if (rhine) RhineRule()
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -294,6 +313,10 @@ internal fun ChatScreen(
                         if (state.systemPrompt.isNotBlank()) "本对话提示词*" else "本对话提示词",
                         style = MaterialTheme.typography.labelMedium,
                     )
+                }
+                TextButton(onClick = onToggleCalculator, enabled = !state.sending && !state.loading,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                    Text(if (state.calculator) "计算器：开" else "计算器：关", style = MaterialTheme.typography.labelMedium)
                 }
                 if (state.conversationId != null && state.messages.isNotEmpty()) {
                     TextButton(
@@ -360,6 +383,10 @@ internal fun ChatScreen(
                 ) {
                     items(state.messages, key = { it.id }) { message ->
                         val branch = state.branches[message.id]
+                        if (message.toolTrace != "[]") {
+                            Text(remember(message.toolTrace) { message.toolTrace.toolLabels() },
+                                color = colors.primary, style = MaterialTheme.typography.bodyMedium)
+                        }
                         MessageBubble(
                             message = message,
                             attachments = attachmentsByMessage[message.id].orEmpty(),

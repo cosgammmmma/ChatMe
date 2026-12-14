@@ -16,6 +16,53 @@ import java.io.IOException
 import okhttp3.mockwebserver.SocketPolicy
 
 class ApiTest {
+    @Test fun calculatorProtocolsCollectFragmentsAndReturnPairedResults() = runBlocking {
+        val args = """{"a":"0.1","op":"+","b":"0.2"}"""
+        val events = mapOf(
+            PROVIDER_OPENAI to listOf(
+                """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"calculator","arguments":"{\"a\":\"0.1\","}}]}}]}""",
+                """{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"op\":\"+\",\"b\":\"0.2\"}"}}]},"finish_reason":"tool_calls"}]}"""),
+            PROVIDER_ANTHROPIC to listOf(
+                """{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"calculator","id":"c1","input":{}}}""",
+                """{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"${args.replace("\"", "\\\"")}"}}""",
+                """{"type":"message_delta","delta":{"stop_reason":"tool_use"}}""", """{"type":"message_stop"}"""),
+            PROVIDER_GEMINI to listOf("""{"candidates":[{"content":{"parts":[{"functionCall":{"name":"calculator","id":"c1","args":$args},"thoughtSignature":"sig"}]},"finishReason":"STOP"}]}"""),
+        )
+        for ((kind, chunks) in events) MockWebServer().use { server ->
+            val api = Api()
+            val turns = listOf(ChatTurn("user", "test"))
+            var round: ToolRound? = null
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(chunks.joinToString("") { "data: $it\n\n" }))
+            api.streamChat(server.loopback("/v1"), "test", "model", turns, kind = kind,
+                options = ChatOptions(calculator = true, onTool = { call, signature ->
+                    round = ToolRound(ToolExecutor.execute(call, true), "quote: \"", signature)
+                })) {}
+            val result = checkNotNull(round)
+            assertEquals("0.3", result.result.value)
+            assertThrows(IllegalStateException::class.java) { ToolExecutor.execute(result.result.call, false) }
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+            api.streamChat(server.loopback("/v1"), "test", "model", turns, kind = kind,
+                options = ChatOptions(calculator = true, rounds = listOf(result))) {}
+            server.takeRequest()
+            val body = server.takeRequest().body.readUtf8()
+            val json = app.chatme.core.Json.parse(body, uniqueKeys = true) as app.chatme.core.Json.Obj
+            assertTrue("tools" in json.map)
+            assertTrue(body.contains("0.3"))
+            assertEquals(2, Regex("c1").findAll(body).count())
+            if (kind == PROVIDER_GEMINI) assertTrue(body.contains("\"thoughtSignature\":\"sig\""))
+        }
+    }
+
+    @Test fun invalidCalculatorArgumentsAreRejectedBeforeApproval() {
+        val valid = """{"a":"1","op":"/","b":"2"}"""
+        for (args in listOf(valid.replace("2", "0"), valid.replace("1", "1e9"), valid.replace("\"2\"", "2"),
+            valid.replace("/", "eval"), valid.replace("{", "{\"a\":\"4\","), valid.replace("{", "{\"x\":0,"))) {
+            assertTrue(runCatching {
+                ToolRegistry.parse("c", "calculator", app.chatme.core.Json.parse(args, uniqueKeys = true) as app.chatme.core.Json.Obj)
+            }.isFailure)
+        }
+    }
+
     @Test
     fun chunksAllowWhitespaceAndReadOnlyDeltaContent() {
         assertEquals("你好\n", deltaText("""{ "choices" : [{ "delta" : { "content" : "你好\n" }}] }"""))

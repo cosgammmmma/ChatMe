@@ -7,6 +7,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ExportBackupTest {
+    private val trace = """[{"id":"calc1","name":"calculator","arguments":{"a":"6","op":"*","b":"7"},"result":"42"}]"""
     @Test
     fun parsesAndValidatesChatParameters() {
         val empty = ChatParameters.parse("", "", "", "")
@@ -54,7 +55,7 @@ class ExportBackupTest {
     fun exportsConversationMarkdownAndJsonWithoutLeakingLocalPaths() {
         val messages = listOf(
             MessageEntity("u1", "c1", null, "user", "分析附件", 10, true),
-            MessageEntity("a1", "c1", "u1", "assistant", "结论如下", 20, true, "complete", "思考步骤", 120, 45),
+            MessageEntity("a1", "c1", "u1", "assistant", "结论如下", 20, true, "complete", "思考步骤", 120, 45, toolTrace = trace),
         )
         val attachments = listOf(
             AttachmentEntity("att1", "u1", "c1", "report.pdf", "application/pdf", "/data/user/0/app.chatme/files/picked/secret.pdf", 10),
@@ -63,6 +64,7 @@ class ExportBackupTest {
 
         val md = exportConversationMarkdown("季度复盘", "保持简明", branch)
         assertTrue(md.contains("# 季度复盘"))
+        assertTrue(md.contains("6 * 7 = 42"))
         assertTrue(md.contains("> 系统提示词：保持简明"))
         assertTrue(md.contains("<summary>思考过程</summary>"))
         assertTrue(md.contains("report.pdf (application/pdf)"))
@@ -76,6 +78,7 @@ class ExportBackupTest {
         val arr = parsed.map["messages"] as Json.Arr
         assertEquals(2, arr.items.size)
         val second = arr.items[1] as Json.Obj
+        assertEquals(Json.parse(trace), second.map["toolTrace"])
         assertEquals(120.0, (second.map["promptTokens"] as Json.Num).value, 0.0)
         assertEquals(45.0, (second.map["completionTokens"] as Json.Num).value, 0.0)
     }
@@ -97,7 +100,7 @@ class ExportBackupTest {
             ),
             messages = listOf(
                 MessageEntity("u1", "c1", null, "user", "hi", 10, true, "complete"),
-                MessageEntity("a1", "c1", "u1", "assistant", "hello", 20, true, "streaming", "think", 10, 5, "Llama 3"),
+                MessageEntity("a1", "c1", "u1", "assistant", "hello", 20, true, "streaming", "think", 10, 5, "Llama 3", trace),
             ),
             settings = listOf(AppSettingEntity(KEY_TEMPERATURE, "0.5")),
             routeModes = listOf(RouteModeEntity("rm1", "默认模式", 1, 2)),
@@ -110,6 +113,8 @@ class ExportBackupTest {
         val json = serializeKeylessBackup(backup)
         assertTrue(json.contains("\"includesKeys\":false"))
         val restored = parseKeylessBackup(json)
+        assertEquals(trace, restored.messages.last().toolTrace)
+        assertThrows(IllegalArgumentException::class.java) { parseKeylessBackup(json.replace("calculator", "unknown")) }
         assertEquals(backup.providers, restored.providers)
         assertEquals(backup.models, restored.models)
         assertEquals(backup.conversations, restored.conversations)
