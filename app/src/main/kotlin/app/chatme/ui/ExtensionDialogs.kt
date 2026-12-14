@@ -51,7 +51,7 @@ internal fun MessageActionPicker(
 
 @Composable
 internal fun ActionDialog(
-    request: ActionRequest, service: HostModelService, active: StateFlow<ExtensionRegistry>,
+    request: ActionRequest, service: HostModelService, active: StateFlow<app.chatme.plugins.PluginState>,
     confirm: (ActionPreview) -> Unit, dismiss: () -> Unit,
 ) {
     var preview by remember(request) { mutableStateOf<ActionPreview?>(null) }
@@ -104,7 +104,7 @@ internal fun ActionDialog(
 
 @Composable
 private fun ModelDialog(
-    preview: ActionPreview, service: HostModelService, active: StateFlow<ExtensionRegistry>,
+    preview: ActionPreview, service: HostModelService, active: StateFlow<app.chatme.plugins.PluginState>,
     confirm: (ActionPreview) -> Unit, dismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()

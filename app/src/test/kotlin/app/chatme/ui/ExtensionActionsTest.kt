@@ -46,18 +46,23 @@ class ExtensionActionsTest {
         assertNull(preview.appendTo(state, registry))
     }
 
-    @Test fun removedOrReplacedEntriesInvalidateOutstandingActions() {
+    @get:org.junit.Rule val folder = org.junit.rules.TemporaryFolder()
+    @Test fun removedOrReplacedEntriesInvalidateOutstandingActions() = kotlinx.coroutines.runBlocking {
         val host = app.chatme.ExtensionHost()
-        val old = host.active.value
+        check(!host.active.value.ready && host.active.value.registry.entries.isEmpty())
+        val manager = app.chatme.plugins.PluginManager(folder.newFolder(), host)
+        manager.start()
+        check(host.active.value.ready)
+        val old = host.active.value.registry
         val entry = old.entries.single { it.id == "chatme.quote" }
         val preview = ActionRequest(old, entry, state, "r").render()
-        host.replace(emptyList())
-        assertTrue(host.active.value.entries.isEmpty())
-        assertNull(preview.appendTo(state, host.active.value))
-        host.replace(listOf(entry))
-        assertNull(preview.appendTo(state, host.active.value))
-        assertThrows(IllegalArgumentException::class.java) { host.replace(listOf(entry, entry)) }
-        assertEquals(listOf(entry), host.active.value.entries)
+        manager.disableAll()
+        assertTrue(host.active.value.registry.entries.isEmpty())
+        assertNull(preview.appendTo(state, host.active.value.registry))
+        manager.setEnabled(entry.id, true)
+        assertNull(preview.appendTo(state, host.active.value.registry))
+        assertThrows(IllegalArgumentException::class.java) { app.chatme.plugins.PluginState(List(2) { app.chatme.plugins.InstalledPlugin(entry, true, true) }, ready = true) }
+        assertEquals(listOf(entry), host.active.value.registry.entries)
     }
 
     @Test fun textExportSeesOnlyVisibleMessageBody() {

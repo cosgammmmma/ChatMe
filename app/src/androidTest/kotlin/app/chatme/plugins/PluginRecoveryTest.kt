@@ -23,12 +23,12 @@ class PluginRecoveryTest {
             blocked.start()
             assertFalse(blocked.state.value.ready)
             assertTrue(blocked.state.value.safeMode)
-            assertFalse(host.active.value.entries.any { it.id == "org.sample.quote" })
+            assertFalse(host.active.value.registry.entries.any { it.id == "org.sample.quote" })
             val restarted = PluginManager(dir, host)
             restarted.start()
             assertTrue(restarted.state.value.ready && restarted.state.value.safeMode)
             restarted.setSafeMode(false)
-            assertTrue(host.active.value.entries.any { it.id == "org.sample.quote" })
+            assertTrue(host.active.value.registry.entries.any { it.id == "org.sample.quote" })
         } finally {
             dir.deleteRecursively()
         }

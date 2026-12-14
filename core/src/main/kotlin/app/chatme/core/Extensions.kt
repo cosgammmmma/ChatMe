@@ -98,12 +98,15 @@ class CommandRegistry internal constructor(private val lookup: (String) -> Exten
 }
 
 class ExtensionRegistry {
+    private var frozen = false
+    @Synchronized fun freeze(): ExtensionRegistry = apply { frozen = true }
     private val registered = linkedMapOf<String, ExtensionManifest>()
     val entries: List<ExtensionManifest> get() = synchronized(this) { registered.values.toList() }
     val commands = CommandRegistry { id -> synchronized(this) { registered[id] } }
 
     @Synchronized
     fun register(manifest: ExtensionManifest, builtIn: Boolean = false) {
+        check(!frozen)
         ExtensionValidator.validate(manifest, builtIn)
         require(manifest.id !in registered) { "插件 ID 已注册" }
         registered[manifest.id] = manifest
@@ -111,6 +114,7 @@ class ExtensionRegistry {
 
     @Synchronized
     fun remove(id: String) {
+        check(!frozen)
         registered.remove(id)
     }
 }

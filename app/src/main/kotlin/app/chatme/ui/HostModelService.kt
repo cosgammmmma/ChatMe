@@ -51,6 +51,9 @@ internal class HostModelService(
     private val keyFor: (String) -> String?,
     private val state: StateFlow<ChatState>,
 ) {
+    fun valid(request: ActionRequest, active: app.chatme.plugins.PluginState) =
+        request.source.restoreEpoch == db.admission.ticket() && request.valid(state.value, active.registry)
+
     suspend fun lastUsage() = db.settings().get("last_plugin_usage")
 
     suspend fun choices(): List<ModelChoice> {
@@ -61,24 +64,24 @@ internal class HostModelService(
     }
 
     suspend fun invoke(
-        preview: ActionPreview, choice: ModelChoice, active: StateFlow<ExtensionRegistry>,
+        preview: ActionPreview, choice: ModelChoice, active: StateFlow<app.chatme.plugins.PluginState>,
     ): ModelResult = coroutineScope {
         val request = preview.request
         val epoch = request.source.restoreEpoch
         check(epoch == db.admission.ticket()) { "数据已恢复，请重新预览" }
-        require(request.entry.point == ExtensionPoint.MESSAGE && request.valid(state.value, active.value))
+        require(request.entry.point == ExtensionPoint.MESSAGE && request.valid(state.value, active.value.registry))
         val turns = ContextBuilder.plugin(preview.content)
         val owner = this
         val invocation = coroutineContext.job
         preview.invocation.getAndSet(invocation)?.cancel()
         fun checkSource() {
             owner.ensureActive()
-            if (preview.invocation.get() !== invocation || !request.valid(state.value, active.value)) {
+            if (preview.invocation.get() !== invocation || !request.valid(state.value, active.value.registry)) {
                 throw CancellationException("操作已失效")
             }
         }
         val guard = launch(start = CoroutineStart.UNDISPATCHED) {
-            combine(state, active) { chat, registry -> request.valid(chat, registry) }.first { !it }
+            combine(state, active) { chat, registry -> request.valid(chat, registry.registry) }.first { !it }
             owner.cancel()
         }
         try {

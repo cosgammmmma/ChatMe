@@ -1,18 +1,23 @@
 package app.chatme.plugins
 
 import app.chatme.core.BuiltInExtensions
-import app.chatme.core.ExtensionManifest
 import app.chatme.core.PluginApiV1
 import app.chatme.core.PluginManifest
 
 data class InstalledPlugin(val manifest: PluginManifest, val builtIn: Boolean, val enabled: Boolean)
 
-data class PluginState(
+class PluginState internal constructor(
     val plugins: List<InstalledPlugin>,
     val safeMode: Boolean = false,
     val warning: String = "",
     val ready: Boolean = false,
-)
+) {
+    val registry = app.chatme.core.ExtensionRegistry().apply {
+        if (ready) plugins.filter { it.enabled && (!safeMode || it.builtIn) }.forEach {
+            register(it.manifest, it.builtIn)
+        }
+    }.freeze()
+}
 
 internal data class Record(val plugin: InstalledPlugin, val raw: String? = null)
 
@@ -21,10 +26,6 @@ internal data class PluginRegistry(
     val records: List<Record> = BuiltInExtensions.entries.map { Record(InstalledPlugin(it, true, true)) },
     val safe: Boolean = false,
 ) {
-    val active: List<ExtensionManifest> get() = records.mapNotNull {
-        it.plugin.manifest.takeIf { _ -> it.plugin.enabled && (!safe || it.plugin.builtIn) }
-    }
-
     fun install(raw: String, expectedId: String?): PluginRegistry {
         val next = PluginApiV1.parse(raw)
         require(expectedId == null || expectedId == next.id) { "更新文件与所选插件 ID 不符" }

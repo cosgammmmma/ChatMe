@@ -229,7 +229,11 @@ class Phase4IntegrationTest {
 
     @Test fun pluginRetryDiscardsLateReplyAndConfigurationChanges() = runBlocking {
         val host = app.chatme.ExtensionHost()
-        val registry = host.active.value
+        check(!host.active.value.ready && host.active.value.registry.entries.isEmpty())
+        val manager = app.chatme.plugins.PluginManager(File(context.cacheDir, "plugins-${UUID.randomUUID()}"), host)
+        manager.start()
+        check(host.active.value.ready)
+        val registry = host.active.value.registry
         val entry = registry.entries.single { it.point == app.chatme.core.ExtensionPoint.MESSAGE }
         val chat = ChatState(conversationId = "c1", sessionKey = "c1", recovering = false,
             messages = listOf(MessageEntity("q", "c1", null, "user", "hello", 1, true)))
@@ -270,7 +274,11 @@ class Phase4IntegrationTest {
 
     @Test fun pluginUsesOnlyConfirmedTextAndCancelsWhenBindingChanges() = runBlocking {
         val host = app.chatme.ExtensionHost()
-        val registry = host.active.value
+        check(!host.active.value.ready && host.active.value.registry.entries.isEmpty())
+        val manager = app.chatme.plugins.PluginManager(File(context.cacheDir, "plugins-${UUID.randomUUID()}"), host)
+        manager.start()
+        check(host.active.value.ready)
+        val registry = host.active.value.registry
         val entry = registry.entries.single { it.point == app.chatme.core.ExtensionPoint.MESSAGE }
         val message = MessageEntity("q", "c1", null, "user", "hello", 1, true)
         val chat = ChatState(conversationId = "c1", sessionKey = "c1", recovering = false,
@@ -303,10 +311,10 @@ class Phase4IntegrationTest {
         assertNull(result.preview.appendTo(chat.copy(currentLeafId = "other"), registry))
         assertEquals(chat, current.value)
         assertTrue(db.chat().messages("c1").isEmpty())
-        for (change in listOf<() -> Unit>(
+        for (change in listOf<suspend () -> Unit>(
             { current.value = chat.copy(sessionKey = "other") },
             { current.value = chat.copy(currentLeafId = "other") },
-            { host.replace(emptyList()) },
+            { manager.disableAll() },
         )) {
             current.value = chat
             server.enqueue(reply().setBodyDelay(3, TimeUnit.SECONDS))
@@ -316,7 +324,7 @@ class Phase4IntegrationTest {
             withTimeout(2000) { task.join() }
             assertTrue(task.isCancelled)
         }
-        assertNull(result.preview.appendTo(chat, host.active.value))
+        assertNull(result.preview.appendTo(chat, host.active.value.registry))
     }
 
     @Test

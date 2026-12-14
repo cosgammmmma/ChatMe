@@ -18,7 +18,8 @@ internal data class ExportDocument(val fileName: String, val content: String, va
 // Retain only while the picker is open. Never put chat content into saved instance state.
 internal class PendingExport {
     private var document by androidx.compose.runtime.mutableStateOf<ExportDocument?>(null)
-    private var owner: ActionRequest? = null
+    var owner: ActionRequest? = null
+        private set
     val busy get() = document != null
 
     fun begin(value: ExportDocument, request: ActionRequest?) {

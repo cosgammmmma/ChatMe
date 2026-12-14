@@ -192,7 +192,11 @@ class ChatViewModelTest {
     @Test fun pluginPreviewAndLateUsageCannotCrossRestore(): Unit = runBlocking {
         open("a")
         val host = app.chatme.ExtensionHost()
-        val registry = host.active.value
+        check(!host.active.value.ready && host.active.value.registry.entries.isEmpty())
+        val manager = app.chatme.plugins.PluginManager(pickedDir, host)
+        manager.start()
+        check(host.active.value.ready)
+        val registry = host.active.value.registry
         val entry = registry.entries.single { it.point == app.chatme.core.ExtensionPoint.MESSAGE }
         val message = app.chatme.data.MessageEntity("q", "a", null, "user", "hello", 1, true)
         val chat = kotlinx.coroutines.flow.MutableStateFlow(vm.state.value.copy(currentLeafId = "q", messages = listOf(message)))

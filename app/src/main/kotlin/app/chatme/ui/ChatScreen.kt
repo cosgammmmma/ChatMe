@@ -129,7 +129,7 @@ private fun isImageUri(context: Context, uri: Uri): Boolean {
 @Composable
 internal fun ChatScreen(
     hostModels: HostModelService,
-    activeRegistry: kotlinx.coroutines.flow.StateFlow<ExtensionRegistry>,
+    activeRegistry: kotlinx.coroutines.flow.StateFlow<app.chatme.plugins.PluginState>,
     pendingExport: PendingExport,
     extensions: ExtensionRegistry,
     onInsert: (ActionPreview) -> Unit,
@@ -205,14 +205,17 @@ internal fun ChatScreen(
     }
     var formatting by remember { mutableStateOf(false) }
     val saveDocument = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val document = pendingExport.take(state, extensions)
+        val owner = pendingExport.owner
+        val document = pendingExport.take(state, activeRegistry.value.registry)
         if (result.resultCode != android.app.Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val uri = result.data?.data ?: return@rememberLauncherForActivityResult
         if (document == null) {
             Toast.makeText(context, "导出已中断，请重新选择格式", Toast.LENGTH_SHORT).show()
         } else {
             scope.launch {
-                val message = writeUtf8ToUri(context, uri, document.content)
+                val message = writeUtf8ToUri(context, uri, document.content) {
+                    owner == null || hostModels.valid(owner, activeRegistry.value)
+                }
                 Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             }
         }
