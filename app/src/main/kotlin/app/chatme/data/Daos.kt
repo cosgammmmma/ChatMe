@@ -71,6 +71,9 @@ interface ChatDao {
     @Query("SELECT * FROM conversations WHERE draftText != '' OR id IN (SELECT conversationId FROM attachments WHERE messageId IS NULL) ORDER BY updatedAt DESC LIMIT 1")
     suspend fun latestDraft(): ConversationEntity?
 
+    @Query("SELECT id FROM conversations ORDER BY (id = :lastId) DESC, updatedAt DESC, id DESC LIMIT 1")
+    suspend fun lastConversationId(lastId: String?): String?
+
     @Query("DELETE FROM attachments WHERE conversationId NOT IN (SELECT id FROM conversations)")
     suspend fun deleteOrphanAttachments()
 
@@ -196,6 +199,9 @@ interface ChatDao {
 
 @Dao
 interface SettingsDao {
+    @Query("SELECT * FROM app_settings WHERE `key` IN ('$KEY_DEFAULT_MODEL', '$KEY_DEFAULT_EFFORT', '$KEY_DEFAULT_CASE')")
+    fun observeDefaults(): Flow<List<AppSettingEntity>>
+
     @Query("SELECT value FROM app_settings WHERE `key` = :key")
     fun observe(key: String): Flow<String?>
 

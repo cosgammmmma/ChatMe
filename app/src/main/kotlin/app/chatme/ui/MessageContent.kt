@@ -7,6 +7,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.conflate
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.Arrangement
@@ -129,6 +134,7 @@ internal suspend fun renderLatexCached(
 internal fun ReasoningCard(
     reasoning: String,
     streaming: Boolean,
+    onExpand: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -143,13 +149,20 @@ internal fun ReasoningCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded }
+                    .clickable {
+                        expanded = !expanded
+                        if (expanded) onExpand()
+                    }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = if (streaming) "思考过程（思考中…）" else "思考过程（${reasoning.length} 字符）",
+                    text = when {
+                        expanded -> "思考过程 · 双击正文收起"
+                        streaming -> "思考过程（思考中…）"
+                        else -> "思考过程（${reasoning.length} 字符）"
+                    },
                     color = mutedColor,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -163,7 +176,9 @@ internal fun ReasoningCard(
             }
             if (expanded) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                SelectionContainer {
+                SelectionContainer(Modifier.pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = { expanded = false })
+                }) {
                     Text(
                         text = reasoning,
                         color = mutedColor,
@@ -187,18 +202,10 @@ internal fun MessageMarkdown(
     if (text.isEmpty()) return
     val cacheable = !streaming
     var blocks by remember { mutableStateOf(markdownCache.get(text)) }
-    var parsedSource by remember { mutableStateOf(if (blocks != null) text else "") }
-    LaunchedEffect(text, cacheable) {
-        val cached = markdownCache.get(text)
-        if (cached != null) {
-            blocks = cached
-            parsedSource = text
-        } else if (cacheable && blocks != null && parsedSource == text) {
-            markdownCache.put(text, blocks!!)
-        } else {
-            val parsed = withContext(Dispatchers.Default) { parseMarkdownCached(text, cacheable) }
-            blocks = parsed
-            parsedSource = text
+    val latest by rememberUpdatedState(text)
+    LaunchedEffect(cacheable) {
+        snapshotFlow { latest }.conflate().collect { source ->
+            blocks = withContext(Dispatchers.Default) { parseMarkdownCached(source, cacheable) }
         }
     }
     val current = blocks
@@ -445,14 +452,13 @@ private fun InlineFlowText(inlines: List<MdInline>, style: TextStyle, cacheable:
     val fontSizePx = with(density) { fontSize.toPx() }
 
     val inlineFormulas = remember(inlines) { collectInlineMathFormulas(inlines) }
-    var parsedMath by remember(inlineFormulas, colorArgb) {
+    var parsedMath by remember(colorArgb) {
         mutableStateOf<Map<String, MathRenderResult>>(emptyMap())
     }
     LaunchedEffect(inlineFormulas, colorArgb, cacheable) {
-        if (inlineFormulas.isEmpty()) return@LaunchedEffect
         val loaded = LinkedHashMap<String, MathRenderResult>(inlineFormulas.size)
         for (latex in inlineFormulas) {
-            loaded[latex] = renderLatexCached(context, latex, displayMode = false, colorArgb = colorArgb, cacheable = cacheable)
+            loaded[latex] = parsedMath[latex] ?: renderLatexCached(context, latex, displayMode = false, colorArgb = colorArgb, cacheable = cacheable)
         }
         parsedMath = loaded
     }

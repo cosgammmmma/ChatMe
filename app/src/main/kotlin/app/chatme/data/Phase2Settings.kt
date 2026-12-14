@@ -11,6 +11,25 @@ const val KEY_TEMPERATURE = "chat_temperature"
 const val KEY_TOP_P = "chat_top_p"
 const val KEY_MAX_TOKENS = "chat_max_tokens"
 const val KEY_CONTEXT_MESSAGES = "chat_context_messages"
+internal const val KEY_LAST_CHAT = "last_open_chat"
+internal const val KEY_DEFAULT_MODEL = "new_chat_model"
+internal const val KEY_DEFAULT_EFFORT = "new_chat_effort"
+internal const val KEY_DEFAULT_CASE = "new_chat_route_case"
+
+internal data class ChatDefaults(val modelId: String = "", val effort: String = "", val caseId: String = "") {
+    val inherit get() = modelId.isEmpty() && caseId.isEmpty()
+}
+
+internal fun List<AppSettingEntity>.chatDefaults(): ChatDefaults {
+    fun value(key: String) = firstOrNull { it.key == key }?.value.orEmpty()
+    return ChatDefaults(value(KEY_DEFAULT_MODEL), value(KEY_DEFAULT_EFFORT), value(KEY_DEFAULT_CASE))
+}
+
+internal suspend fun saveChatDefaults(db: AppDb, defaults: ChatDefaults) = db.withTransaction {
+    db.settings().upsert(AppSettingEntity(KEY_DEFAULT_MODEL, defaults.modelId))
+    db.settings().upsert(AppSettingEntity(KEY_DEFAULT_EFFORT, defaults.effort))
+    db.settings().upsert(AppSettingEntity(KEY_DEFAULT_CASE, defaults.caseId))
+}
 const val MAX_SYSTEM_PROMPT_CHARS = 16_000
 const val MAX_OUTPUT_TOKENS_LIMIT = 1_000_000
 const val MAX_CONTEXT_MESSAGES_LIMIT = 200

@@ -538,9 +538,11 @@ internal class ChatPipeline(
         }
         val uiDirty = AtomicBoolean(false)
         val firstToken = AtomicBoolean(true)
+        var shownReasoning = ""
         fun flushUi() {
             val text = full.toString()
-            val reasoning = fullReasoning.toString()
+            if (shownReasoning.length != fullReasoning.length) shownReasoning = fullReasoning.toString()
+            val reasoning = shownReasoning
             updateSession(sessionKey) { current ->
                 current.copy(
                     messages = current.messages.map {
@@ -552,7 +554,7 @@ internal class ChatPipeline(
         coroutineScope {
             val uiFlusher = launch {
                 while (true) {
-                    delay(STREAM_UI_THROTTLE_MS)
+                    delay(if (full.isEmpty()) 240L else STREAM_UI_THROTTLE_MS)
                     if (uiDirty.compareAndSet(true, false)) flushUi()
                 }
             }

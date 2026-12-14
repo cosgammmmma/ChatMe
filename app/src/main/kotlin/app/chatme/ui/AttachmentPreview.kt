@@ -270,11 +270,11 @@ internal fun exportAttachmentToUri(context: Context, sourcePath: String, destUri
     }
 }
 
-private fun decodeSampled(path: String): ImageBitmap {
+internal fun decodeSampled(path: String, maxSide: Int = 1024): ImageBitmap {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(path, bounds)
     var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1024) sample *= 2
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
     val bitmap = checkNotNull(BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })) { "无法解码图片" }
     return bitmap.asImageBitmap()
 }

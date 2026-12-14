@@ -25,6 +25,7 @@ private val ALLOWED_SETTING_KEYS = setOf(
     KEY_TOP_P,
     KEY_MAX_TOKENS,
     KEY_CONTEXT_MESSAGES,
+    KEY_DEFAULT_MODEL, KEY_DEFAULT_EFFORT, KEY_DEFAULT_CASE,
 )
 
 data class KeylessBackup(

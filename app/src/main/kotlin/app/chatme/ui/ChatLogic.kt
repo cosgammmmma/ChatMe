@@ -3,6 +3,7 @@ package app.chatme.ui
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.BranchInfo
 import app.chatme.data.ConversationEntity
+import app.chatme.data.ChatDefaults
 import app.chatme.data.MODEL_NAME_TOKEN
 import app.chatme.data.MessageEntity
 import app.chatme.data.ModelEntity
@@ -65,7 +66,25 @@ internal data class CatalogSnapshot(
     val models: List<ModelEntity>,
     val modes: List<RouteModeEntity>,
     val cases: List<RouteCaseEntity>,
+    val defaults: ChatDefaults = ChatDefaults(),
 )
+
+internal fun ChatState.withDefaults(catalog: CatalogSnapshot): ChatState {
+    val defaults = catalog.defaults
+    if (defaults.inherit) return this
+    val route = catalog.cases.firstOrNull { it.id == defaults.caseId }
+    val model = catalog.models.firstOrNull { it.id == (route?.modelId ?: defaults.modelId) && !it.removed && !it.hidden }
+    val provider = catalog.providers.firstOrNull { it.id == model?.providerId }
+    val effort = route?.effort ?: defaults.effort
+    if (model == null || provider == null || effort !in dataGearsOf(model) ||
+        (route != null && (route.providerId != provider.id || catalog.modes.none { it.id == route.modeId }))) {
+        return copy(providerId = null, providerName = "", model = null, models = emptyList(), effort = "default",
+            routeModeId = null, routeCaseId = null, notice = "默认模型或档位已不可用，请重新选择")
+    }
+    return copy(providerId = provider.id, providerName = provider.name, model = model, effort = effort,
+        models = catalog.models.filter { it.providerId == provider.id }, routeModeId = route?.modeId,
+        routeCaseId = route?.id, routeModes = catalog.modes, allRouteCases = catalog.cases, notice = "")
+}
 
 internal fun applyCatalogSnapshot(state: ChatState, catalog: CatalogSnapshot): ChatState = when {
     state.loading -> state.copy(

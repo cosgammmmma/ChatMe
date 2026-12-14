@@ -20,6 +20,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.runtime.key
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -210,45 +226,29 @@ internal fun ChatScreen(
     val canMutateHistory = !state.sending && !state.loading && !state.recovering && !state.importing
     val listState = rememberLazyListState()
     var followBottom by remember(state.sessionKey) { mutableStateOf(true) }
-    var programmaticScrolling by remember(state.sessionKey) { mutableStateOf(false) }
-    val isAtBottom by remember(listState) {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
-            last.index >= info.totalItemsCount - 1 &&
-                last.offset + last.size <= info.viewportEndOffset + 48
-        }
-    }
-    LaunchedEffect(listState, state.sessionKey) {
-        snapshotFlow { listState.isScrollInProgress to isAtBottom }.collect { (scrolling, atBottom) ->
-            if (!programmaticScrolling) {
-                if (scrolling && !atBottom) {
-                    followBottom = false
-                } else if (atBottom) {
-                    followBottom = true
-                }
-            }
-        }
+    val isAtBottom by remember(listState) { derivedStateOf { !listState.canScrollForward } }
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragging, isAtBottom) {
+        if (dragging) followBottom = false else if (isAtBottom) followBottom = true
     }
     LaunchedEffect(state.sending) {
         if (state.sending) followBottom = true
     }
-    val lastMessage = state.messages.lastOrNull()
-    LaunchedEffect(
-        state.sessionKey,
-        state.messages.size,
-        lastMessage?.id,
-        lastMessage?.text?.length,
-        lastMessage?.reasoning?.length,
-        followBottom,
-    ) {
-        if (followBottom && state.messages.isNotEmpty()) {
-            programmaticScrolling = true
-            try {
-                listState.scrollToItem(state.messages.size)
-            } finally {
-                programmaticScrolling = false
-            }
+    val anchorPixels = with(LocalDensity.current) { 1.dp.roundToPx() }
+    LaunchedEffect(state.sessionKey, state.messages.lastOrNull()?.id, followBottom) {
+        if (!followBottom || state.messages.isEmpty()) return@LaunchedEffect
+        val last = state.messages.lastIndex
+        listState.scrollToItem(last + 1)
+        // Only follow layout changes. Scrolling itself changes offsets, not these dimensions.
+        snapshotFlow {
+            val info = listState.layoutInfo
+            info.visibleItemsInfo.lastOrNull { it.index == last }?.size to info.viewportEndOffset
+        }.collectLatest {
+            val info = listState.layoutInfo
+            val item = info.visibleItemsInfo.lastOrNull { it.index == last } ?: return@collectLatest
+            val end = item.offset + item.size + info.mainAxisItemSpacing + info.afterContentPadding
+            val distance = end + anchorPixels - info.viewportEndOffset
+            if (distance > 0) listState.animateScrollBy(distance.toFloat(), tween(110))
         }
     }
 
@@ -270,9 +270,11 @@ internal fun ChatScreen(
         )
     }
 
+    val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val compact = imeOpen && LocalConfiguration.current.screenHeightDp < 500
     Column(modifier.fillMaxSize().imePadding()) {
         if (travels) TravelsRule() else if (rhine) RhineRule()
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!compact) Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -336,6 +338,8 @@ internal fun ChatScreen(
             Text(
                 state.notice,
                 Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                maxLines = if (imeOpen) 1 else Int.MAX_VALUE,
+                overflow = TextOverflow.Ellipsis,
                 color = colors.error,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -389,6 +393,7 @@ internal fun ChatScreen(
                         }
                         MessageBubble(
                             message = message,
+                            onExpandReasoning = { followBottom = false },
                             attachments = attachmentsByMessage[message.id].orEmpty(),
                             onPreview = { file ->
                                 previewHistory = PendingFile(file.name, file.mime, file.localPath)
@@ -499,37 +504,11 @@ internal fun ChatScreen(
                 }
             }
         }
-        if (state.pending.isNotEmpty()) {
-            Text(
-                "图片/PDF/DOCX ≤5 MiB，UTF-8 文本 ≤128 KiB；最多 4 个/12 MiB（请求含历史图片）。",
-                Modifier.padding(horizontal = 16.dp),
-                fontSize = 12.sp,
-                color = colors.onSurfaceVariant,
-            )
-            state.pending.forEach { file ->
-                TextButton(onClick = { previewPendingPath = file.path }) {
-                    Text(pendingLabel(file))
-                }
-                val doc = file.doc
-                if (doc != null) {
-                    val detail = if (!doc.ready) doc.blockingReason else doc.notes.joinToString("；")
-                    if (detail.isNotEmpty()) {
-                        Text(
-                            detail,
-                            Modifier.padding(horizontal = 16.dp),
-                            fontSize = 12.sp,
-                            color = if (!doc.ready) colors.error else colors.onSurfaceVariant,
-                        )
-                    }
-                }
-                TextButton(enabled = !state.sending, onClick = { onRemoveAttachment(file.path) }) {
-                    Text("移除：${file.name}")
-                }
-            }
-        }
+        if (state.pending.isNotEmpty()) PendingStrip(state.pending, compact, canMutateHistory,
+            onPreview = { previewPendingPath = it }, onRemove = onRemoveAttachment)
         if (travels) TravelsRule()
         val gutter = if (travels || rhine) 16.dp else 10.dp
-        val inline = (travels || rhine) && LocalConfiguration.current.run { screenWidthDp >= 560 && screenHeightDp < 500 }
+        val inline = LocalConfiguration.current.run { screenWidthDp >= 560 && screenHeightDp < 500 }
         val composerPadding = Modifier.padding(start = gutter, end = gutter, bottom = if (travels || rhine) 14.dp else 8.dp)
         val tools = @Composable { bar: Modifier ->
             Row(
@@ -633,7 +612,7 @@ internal fun ChatScreen(
                         onValueChange = onDraft,
                         modifier = Modifier.weight(1f),
                         placeholder = { Text(if (rhine) "输入消息…" else if (travels) "写下消息…" else "给 meme 发消息") },
-                        maxLines = if (inline) 2 else 6,
+                        maxLines = when { compact -> 1; inline -> 2; imeOpen -> 3; else -> 6 },
                         enabled = !state.loading && !state.recovering,
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
@@ -922,6 +901,46 @@ internal fun ChatScreen(
             },
             confirmButton = { TextButton(onClick = { exportingDialog = false }) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+internal fun PendingStrip(files: List<PendingFile>, compact: Boolean, removable: Boolean,
+                         onPreview: (String) -> Unit, onRemove: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        files.forEachIndexed { index, file -> key(file.path) {
+            val image = file.mime.startsWith("image/")
+            val label = if (image) "图片 ${index + 1}" else file.name
+            Box {
+                val preview = Modifier.padding(top = 6.dp, end = 6.dp).clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant).clickable { onPreview(file.path) }
+                if (image) {
+                    var thumbnail by remember { mutableStateOf<ImageBitmap?>(null) }
+                    LaunchedEffect(file.path) {
+                        thumbnail = withContext(Dispatchers.IO) {
+                            try { decodeSampled(file.path, 320) } catch (_: IllegalStateException) { null }
+                        }
+                    }
+                    val size = preview.size(if (compact) 44.dp else 68.dp)
+                    val bitmap = thumbnail
+                    if (bitmap != null) Image(bitmap, label, size, contentScale = ContentScale.Crop)
+                    else Icon(Icons.Default.Image, label, size.padding(10.dp))
+                } else {
+                    val doc = file.doc
+                    val detail = doc?.let { if (it.ready) it.notes.joinToString("；") else it.blockingReason }.orEmpty()
+                    Text(listOf(pendingLabel(file), detail).filter { it.isNotEmpty() }.joinToString("\n"),
+                        preview.widthIn(max = 230.dp).padding(start = 10.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
+                        color = if (doc?.ready == false) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp, maxLines = if (compact) 1 else 3, overflow = TextOverflow.Ellipsis)
+                }
+                IconButton(onClick = { onRemove(file.path) }, enabled = removable,
+                    modifier = Modifier.align(Alignment.TopEnd).size(28.dp)) {
+                    Icon(Icons.Default.Close, "移除$label", Modifier.size(20.dp)
+                        .background(Color.Black.copy(alpha = .76f), CircleShape).padding(3.dp), tint = Color.White)
+                }
+            }
+        } }
     }
 }
 

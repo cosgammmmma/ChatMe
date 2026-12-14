@@ -9,6 +9,11 @@ import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import app.chatme.ChatMeApp
 import app.chatme.data.AppDb
+import app.chatme.data.AppSettingEntity
+import app.chatme.data.KEY_LAST_CHAT
+import app.chatme.data.chatDefaults
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.BackupSummary
 import app.chatme.data.importKeylessBackup
@@ -69,6 +74,7 @@ class ChatViewModel internal constructor(
     }, File(app.filesDir, "picked"), { app.storageReady.await() })
 
     private val _state = MutableStateFlow(ChatState())
+    private val catalogState = MutableStateFlow<CatalogSnapshot?>(null)
     val state: StateFlow<ChatState> = _state
     internal val pendingExport = PendingExport()
     private var loadJob: Job? = null
@@ -130,9 +136,11 @@ class ChatViewModel internal constructor(
                 db.models().observeAll(),
                 db.routes().observeModes(),
                 db.routes().observeAllCases(),
-            ) { providers, models, modes, cases ->
-                CatalogSnapshot(providers, models, modes, cases)
+                db.settings().observeDefaults(),
+            ) { providers, models, modes, cases, defaults ->
+                CatalogSnapshot(providers, models, modes, cases, defaults.chatDefaults())
             }.collect { catalog ->
+                catalogState.value = catalog
                 _state.update { applyCatalogSnapshot(it, catalog) }
             }
         }
@@ -142,16 +150,27 @@ class ChatViewModel internal constructor(
             _state.update { it.copy(recovering = recoveryError.isNotEmpty(), notice = recoveryError) }
             if (recoveryError.isEmpty()) {
                 try {
-                    val draft = db.chat().latestDraft()
-                    if (draft != null && _state.value.sessionKey == initialSession && !_state.value.loading && _state.value.draft.isEmpty()) open(draft.id)
+                    val last = db.chat().lastConversationId(db.settings().get(KEY_LAST_CHAT))
+                    val catalog = catalogState.filterNotNull().first()
+                    val current = _state.value
+                    if (current.sessionKey == initialSession && current.draft.isEmpty() && current.pending.isEmpty() &&
+                        current.model == null && !current.loading && !current.importing && !current.sending) {
+                        if (last != null) open(last) else _state.update { it.withDefaults(catalog) }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    _state.update { it.copy(notice = "恢复草稿失败：${e.message}") }
+                    _state.update { it.copy(notice = "恢复对话失败：${e.message}") }
                 }
                 val notice = refresh()
                 if (notice.isNotEmpty()) _state.update { it.copy(notice = notice) }
             }
+        }
+    }
+
+    private suspend fun rememberLastChat(id: String) {
+        if (_state.value.sessionKey == id && db.settings().get(KEY_LAST_CHAT) != id) {
+            db.settings().upsert(AppSettingEntity(KEY_LAST_CHAT, id))
         }
     }
 
@@ -184,6 +203,7 @@ class ChatViewModel internal constructor(
                 )
             }
             db.chat().updateDraft(session, input.text, System.currentTimeMillis())
+            if (current.conversationId == null && (input.text.isNotEmpty() || input.files.isNotEmpty())) rememberLastChat(session)
             db.chat().clearDraftAttachments(session)
             input.files.forEach { file ->
                 db.chat().upsertAttachment(
@@ -231,7 +251,7 @@ class ChatViewModel internal constructor(
                 routeCaseId = it.routeCaseId,
                 contextMessages = it.contextMessages,
                 notice = inheritedIssue,
-            )
+            ).let { fresh -> catalogState.value?.let(fresh::withDefaults) ?: fresh }
         }
         if (name.isEmpty()) return
         val snapshot = _state.value
@@ -247,6 +267,7 @@ class ChatViewModel internal constructor(
                             routeCaseId = snapshot.routeCaseId,
                         ),
                     )
+                    rememberLastChat(snapshot.sessionKey)
                     updateSession(snapshot.sessionKey) { it.copy(conversationId = snapshot.sessionKey, loading = false) }
                 }
             } catch (e: CancellationException) {
@@ -359,6 +380,7 @@ class ChatViewModel internal constructor(
                         }
                     }
                     val restored = inputs[id] ?: SessionInput(conversation.draftText, files)
+                    rememberLastChat(id)
                     updateSession(id) {
                         it.copy(
                             conversationTitle = conversation.title, messages = path,

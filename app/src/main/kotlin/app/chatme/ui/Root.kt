@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -190,7 +191,7 @@ fun Root(app: ChatMeApp) {
                     extensions = extensions,
                     onInsert = { vm.insertPreview(it, app.extensions.active.value) },
                     state = state,
-                    modifier = Modifier.padding(padding),
+                    modifier = Modifier.padding(padding).consumeWindowInsets(padding),
                     onSend = { vm.send() },
                     onDraft = vm::editDraft,
                     onStop = vm::stop,

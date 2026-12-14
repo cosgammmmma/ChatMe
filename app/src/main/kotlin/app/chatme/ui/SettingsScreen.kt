@@ -96,6 +96,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.chatme.ChatMeApp
 import app.chatme.data.ChatParameters
+import app.chatme.data.ChatDefaults
+import app.chatme.data.chatDefaults
+import app.chatme.data.saveChatDefaults
 import app.chatme.data.KEY_CONTEXT_MESSAGES
 import app.chatme.data.KEY_GLOBAL_SYSTEM_PROMPT
 import app.chatme.data.KEY_MAX_TOKENS
@@ -211,7 +214,9 @@ fun SettingsScreen(
             1 -> ProvidersAndModelsTab(app, providers, allModels)
             2 -> RouteModesTab(app, providers, allModels, routeModes, allRouteCases)
             4 -> PluginScreen(app.plugins)
-            else -> ParamsAndDataTab(app, savedGlobalPrompt.orEmpty(), restore)
+            else -> ParamsAndDataTab(app, savedGlobalPrompt.orEmpty(), restore) {
+                NewChatDefaults(app, providers, allModels, routeModes, allRouteCases)
+            }
         }
     }
 }
@@ -1104,7 +1109,80 @@ internal class BackupPicker : ViewModel() {
 }
 
 @Composable
-private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspend (String) -> BackupSummary) {
+private fun NewChatDefaults(app: ChatMeApp, providers: List<ProviderEntity>, models: List<ModelEntity>,
+                            modes: List<RouteModeEntity>, cases: List<RouteCaseEntity>) {
+    val rows by remember(app) { app.db.settings().observeDefaults() }.collectAsState(null)
+    val saved = rows?.chatDefaults() ?: return
+    var draft by remember(saved) { mutableStateOf(saved) }
+    var picker by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val route = cases.firstOrNull { it.id == draft.caseId }
+    val mode = modes.firstOrNull { it.id == route?.modeId }
+    val model = models.firstOrNull { it.id == (route?.modelId ?: draft.modelId) && !it.hidden && !it.removed }
+    val provider = providers.firstOrNull { it.id == model?.providerId }
+    val valid = draft.inherit || (model != null && provider != null && (route?.effort ?: draft.effort) in gearsOf(model) &&
+        (draft.caseId.isEmpty() || mode != null))
+    fun select(next: ChatDefaults) {
+        draft = next
+        note = ""
+        menu = false
+    }
+    Text("新对话默认模型", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+    Text("选「无」时继承上次对话的模型、档位或路由。生成参数使用本页的全局设置。",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = { picker = true }, modifier = Modifier.weight(1f)) {
+            Text(when {
+                draft.inherit -> "无 · 继承上次对话"
+                mode != null -> "路由 · ${mode.name}"
+                model != null -> "${provider?.name.orEmpty()} · ${model.displayName}"
+                else -> "默认模型不可用，请重选"
+            }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        TextButton(onClick = { select(ChatDefaults()) }, enabled = !draft.inherit) { Text("无") }
+    }
+    if (picker) ModelPicker(app, activeRouteModeId = mode?.id, activeProviderId = provider?.id,
+        activeModelId = model?.id, onClose = { picker = false },
+        onPick = { _, id -> select(ChatDefaults(id, gearsOf(models.firstOrNull { it.id == id }).first())) },
+        onPickRouteMode = { id ->
+            val first = cases.firstOrNull { it.modeId == id }
+            if (first == null) note = "该路由还没有配置情况" else select(ChatDefaults(caseId = first.id))
+        })
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!draft.inherit) Box(Modifier.weight(1f)) {
+            OutlinedButton(onClick = { menu = true }) {
+                Text(if (route != null) "情况：${route.caseName}" else "档位：${draft.effort}", maxLines = 1)
+            }
+            DropdownMenu(menu, { menu = false }) {
+                if (mode != null) cases.filter { it.modeId == mode.id }.forEach { item ->
+                    DropdownMenuItem(text = { Text("${item.caseName} · ${item.effort}") },
+                        onClick = { select(ChatDefaults(caseId = item.id)) })
+                } else gearsOf(model).forEach { effort ->
+                    DropdownMenuItem(text = { Text(effort) }, onClick = { select(draft.copy(effort = effort)) })
+                }
+            }
+        }
+        Button(enabled = valid && draft != saved, onClick = {
+            scope.launch {
+                try {
+                    saveChatDefaults(app.db, draft)
+                    note = "已保存，下次新建对话时生效"
+                } catch (e: android.database.SQLException) {
+                    note = "保存失败：${e.message}"
+                }
+            }
+        }) { Text("保存默认配置") }
+    }
+    if (!valid) Text("模型或档位不可用，请重选", color = MaterialTheme.colorScheme.error)
+    else if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodySmall)
+    HorizontalDivider(Modifier.padding(vertical = 16.dp))
+}
+
+@Composable
+private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspend (String) -> BackupSummary,
+                             defaults: @Composable () -> Unit) {
     val context = LocalContext.current
     val savedTemp by app.db.settings().observe(KEY_TEMPERATURE).collectAsState(null)
     val savedTopP by app.db.settings().observe(KEY_TOP_P).collectAsState(null)
@@ -1240,6 +1318,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
     ) {
+        defaults()
         Text(
             "全局背景提示词（System Prompt）",
             fontWeight = FontWeight.SemiBold,

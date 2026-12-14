@@ -58,6 +58,7 @@ internal fun bubbleInk(fill: Color): Color = if (fill.luminance() > 0.179f) Colo
 @Composable
 internal fun MessageBubble(
     message: MessageEntity,
+    onExpandReasoning: () -> Unit,
     attachments: List<AttachmentEntity>,
     onPreview: (AttachmentEntity) -> Unit,
     onCopyCode: (String) -> Unit,
@@ -115,7 +116,7 @@ internal fun MessageBubble(
             ReplyHeading(message.createdAt, rhine)
         }
         if (!fromUser && message.reasoning.isNotBlank()) {
-            ReasoningCard(reasoning = message.reasoning, streaming = message.status == "streaming")
+            ReasoningCard(message.reasoning, message.status == "streaming", onExpandReasoning)
         }
         if (body.isNotEmpty() || attachments.isNotEmpty()) {
             if (fromUser) {

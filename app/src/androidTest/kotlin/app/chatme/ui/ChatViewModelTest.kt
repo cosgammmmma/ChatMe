@@ -1,5 +1,8 @@
 package app.chatme.ui
 
+import app.chatme.data.ChatDefaults
+import app.chatme.data.saveChatDefaults
+
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -93,6 +96,24 @@ class ChatViewModelTest {
     private suspend fun open(id: String) {
         withContext(Dispatchers.Main) { vm.open(id) }
         waitFor { it.conversationId == id && !it.loading }
+    }
+
+    @Test fun startupRestoresLastOpenedBeforeDraftAndNewChatUsesDefaults() = runBlocking {
+        waitFor { it.conversationId == "b" && !it.loading }
+        open("a")
+        db.chat().updateDraft("b", "另一段草稿", 999)
+        store.clearAndJoin()
+        saveChatDefaults(db, ChatDefaults("m2", "low"))
+        store = ViewModelStore()
+        createVm()
+        val restored = waitFor { it.conversationId == "a" && !it.loading }
+        assertEquals("m1", restored.model?.id)
+        assertEquals("high", restored.effort)
+        withContext(Dispatchers.Main) { vm.newChat("默认配置") }
+        val fresh = waitFor { it.conversationTitle == "默认配置" && !it.loading }
+        assertEquals("m2", fresh.model?.id)
+        assertEquals("low", db.chat().conversation(fresh.sessionKey)?.effort)
+        assertEquals("另一段草稿", db.chat().conversation("b")?.draftText)
     }
 
     @Test
