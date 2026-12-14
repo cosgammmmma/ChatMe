@@ -1,0 +1,37 @@
+package app.chatme.ui
+
+import app.chatme.core.Json
+import app.chatme.net.LocalTool
+import app.chatme.net.PreparedTool
+import app.chatme.net.ToolDefinition
+import app.chatme.net.ToolRegistry
+import app.chatme.net.calculator
+import app.chatme.net.string
+import kotlinx.coroutines.CompletableDeferred
+import java.util.concurrent.atomic.AtomicInteger
+
+internal class TextToolFixture {
+    val input = "Hello \"雪\"\n🌙"
+    val output = "转换：\nHELLO \"雪\"\n🌙\nHELLO \"雪\"\n🌙"
+    val calls = AtomicInteger()
+    val started = CompletableDeferred<Unit>()
+    val definition = ToolDefinition("test.upper", "repeat_upper", "重复大写", "Repeat \"text\"\n大写",
+        """{"type":"object","properties":{"text":{"type":"string"},"copies":{"type":"integer"}},"required":["text","copies"]}""")
+    val tool = LocalTool(definition) { args ->
+        require(args.map.keys == setOf("text", "copies"))
+        val text = args.string("text")
+        val n = (args.map["copies"] as Json.Num).value
+        require(text.isNotBlank() && n in 1.0..3.0 && n == n.toInt().toDouble())
+        PreparedTool("大写 × ${n.toInt()}：$text") {
+            calls.incrementAndGet()
+            started.complete(Unit)
+            when (text) {
+                "pause" -> kotlinx.coroutines.awaitCancellation()
+                "fail" -> error("测试执行失败")
+                "large" -> "x".repeat(8193)
+                else -> "转换：\n" + List(n.toInt()) { text.uppercase() }.joinToString("\n")
+            }
+        }
+    }
+    val registry = ToolRegistry(listOf(calculator, tool))
+}

@@ -1,6 +1,10 @@
 package app.chatme.ui
 import app.chatme.net.ProviderAdapter
 import app.chatme.net.ModelTransport
+import app.chatme.net.ToolRegistry
+import app.chatme.data.history
+import app.chatme.data.toolLabels
+import org.json.JSONObject
 
 import android.content.ClipboardManager
 import android.content.Context
@@ -83,8 +87,8 @@ class Phase4IntegrationTest {
         createVm()
     }
 
-    private suspend fun createVm() = withContext(Dispatchers.Main) {
-        vm = ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" })
+    private suspend fun createVm(tools: ToolRegistry = app.chatme.net.builtInTools) = withContext(Dispatchers.Main) {
+        vm = ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }, tools = tools)
         store.put("chat", vm)
     }
 
@@ -99,6 +103,161 @@ class Phase4IntegrationTest {
 
     private suspend fun waitFor(predicate: (ChatState) -> Boolean): ChatState =
         withTimeout(5000) { vm.state.first(predicate) }
+
+    private val fixture = TextToolFixture()
+
+    private fun events(vararg chunks: String) = server.enqueue(MockResponse()
+        .setHeader("Content-Type", "text/event-stream").setBody(chunks.joinToString("") { "data: $it\n\n" }))
+
+    private suspend fun startText(kind: String = "openai", text: String = fixture.input,
+        name: String = "repeat_upper", enabled: Boolean = true, copies: Int = 2) {
+        store.clearAndJoin()
+        db.providers().upsert(checkNotNull(db.providers().get("p")).copy(kind = kind))
+        createVm(fixture.registry)
+        withContext(Dispatchers.Main) { vm.open("c1") }
+        assertTrue(waitFor { it.conversationId == "c1" && !it.loading }.enabledTools.isEmpty())
+        val args = JSONObject().put("text", text).put("copies", copies).toString()
+        when (kind) {
+            "openai" -> events("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t1","function":{"name":"$name","arguments":${JSONObject.quote(args)}}}]},"finish_reason":"tool_calls"}]}""", "[DONE]")
+            "anthropic" -> events("""{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"$name","id":"t1","input":$args}}""",
+                """{"type":"message_delta","delta":{"stop_reason":"tool_use"}}""", """{"type":"message_stop"}""")
+            "gemini" -> events("""{"candidates":[{"content":{"parts":[{"functionCall":{"name":"$name","args":$args},"thoughtSignature":"s"}]},"finishReason":"STOP"}]}""")
+            else -> error(kind)
+        }
+        withContext(Dispatchers.Main) {
+            vm.toggleTool("test.upper")
+            if (enabled) vm.toggleTool("calculator") else vm.toggleTool("test.upper")
+            vm.editDraft("转换")
+            vm.send()
+        }
+    }
+
+    private fun body() = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
+
+    @Test fun textOpenAi() = textReplay("openai")
+    @Test fun textAnthropic() = textReplay("anthropic")
+    @Test fun textGemini() = textReplay("gemini")
+
+    private fun textReplay(kind: String): Unit = runBlocking {
+        startText(kind)
+        val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
+        assertEquals("大写 × 2：${fixture.input}", call.preview)
+        assertEquals(0, fixture.calls.get())
+        val tools = body().getJSONArray("tools")
+        val items = if (kind == "gemini") tools.getJSONObject(0).getJSONArray("functionDeclarations") else tools
+        assertEquals(2, items.length())
+        fun definition(index: Int) = items.getJSONObject(index).let { if (kind == "openai") it.getJSONObject("function") else it }
+        fun fields(index: Int) = definition(index).getJSONObject(if (kind == "anthropic") "input_schema" else "parameters").getJSONObject("properties")
+        assertEquals("calculator", definition(0).getString("name"))
+        assertEquals("string", fields(0).getJSONObject("a").getString("type"))
+        assertEquals("repeat_upper", definition(1).getString("name"))
+        assertEquals(fixture.definition.description, definition(1).getString("description"))
+        assertEquals("integer", fields(1).getJSONObject("copies").getString("type"))
+        when (kind) {
+            "openai" -> events("""{"choices":[{"delta":{"content":"continued"}}]}""", "[DONE]")
+            "anthropic" -> events("""{"type":"content_block_delta","delta":{"type":"text_delta","text":"continued"}}""", """{"type":"message_stop"}""")
+            "gemini" -> events("""{"candidates":[{"content":{"parts":[{"text":"continued"}]},"finishReason":"STOP"}]}""")
+        }
+        withContext(Dispatchers.Main) { vm.decideTool(call, true); vm.decideTool(call, true) }
+        val end = waitFor { !it.sending }
+        val row = end.messages.last()
+        assertEquals("continued", row.text)
+        assertEquals("complete", row.status)
+        val turns = body().getJSONArray(if (kind == "gemini") "contents" else "messages")
+        val request = turns.getJSONObject(turns.length() - 2)
+        val result = turns.getJSONObject(turns.length() - 1)
+        val args = when (kind) {
+            "openai" -> {
+                assertEquals(fixture.output, result.getString("content"))
+                assertEquals("t1", result.getString("tool_call_id"))
+                val fn = request.getJSONArray("tool_calls").getJSONObject(0).getJSONObject("function")
+                assertEquals("repeat_upper", fn.getString("name"))
+                JSONObject(fn.getString("arguments"))
+            }
+            "anthropic" -> {
+                val response = result.getJSONArray("content").getJSONObject(0)
+                assertEquals("t1", response.getString("tool_use_id"))
+                assertEquals(fixture.output, response.getString("content"))
+                val fn = request.getJSONArray("content").getJSONObject(0)
+                assertEquals("repeat_upper", fn.getString("name"))
+                fn.getJSONObject("input")
+            }
+            else -> {
+                val response = result.getJSONArray("parts").getJSONObject(0).getJSONObject("functionResponse")
+                assertEquals("repeat_upper", response.getString("name"))
+                assertFalse(response.has("id"))
+                assertEquals(fixture.output, response.getJSONObject("response").getString("result"))
+                val part = request.getJSONArray("parts").getJSONObject(0)
+                assertEquals("s", part.getString("thoughtSignature"))
+                part.getJSONObject("functionCall").getJSONObject("args")
+            }
+        }
+        assertEquals(fixture.input, args.getString("text"))
+        assertEquals(2.0, (args.get("copies") as Number).toDouble(), 0.0)
+        assertEquals(row, db.chat().messages("c1").single { it.id == row.id })
+        val record = row.history().single()
+        assertEquals("test.upper", record.tool)
+        assertEquals(fixture.output, record.result)
+        assertEquals("重复大写 · ${call.preview}", record.summary)
+        val backup = serializeKeylessBackup(exportKeylessBackup(db))
+        store.clearAndJoin()
+        fixture.tool.revoke()
+        db.close()
+        db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).build()
+        importKeylessBackup(db, backup)
+        createVm(ToolRegistry.empty)
+        withContext(Dispatchers.Main) { vm.open("c1") }
+        val restored = waitFor { !it.loading && it.messages.lastOrNull()?.id == row.id }
+        assertEquals(record, restored.messages.last().history().single())
+        assertTrue(restored.exportSnapshot().format(BuiltInFormat.MARKDOWN).content.contains(row.toolLabels().prependIndent()))
+        val json = JSONObject(restored.exportSnapshot().format(BuiltInFormat.JSON).content)
+        val trace = json.getJSONArray("messages").getJSONObject(1).getJSONArray("toolTrace").getJSONObject(0)
+        assertEquals(record.summary, trace.getString("summary"))
+        assertEquals(record.result, trace.getString("result"))
+        assertEquals(1, fixture.calls.get())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun textConflicts() {
+        for (other in listOf(fixture.definition.copy(name = "other"), fixture.definition.copy(id = "other"))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                ToolRegistry(listOf(fixture.tool, app.chatme.net.LocalTool(other, fixture.tool.prepare)))
+            }
+        }
+    }
+
+    @Test fun textDisabled() = textBlocked("disabled")
+    @Test fun textUnknown() = textBlocked("unknown")
+    @Test fun textInvalid() = textBlocked("invalid")
+    @Test fun textRefused() = textBlocked("refuse")
+    @Test fun textRevoked() = textBlocked("revoke")
+    @Test fun textCancelledDuringExecution() = textBlocked("pause")
+    @Test fun textExecutionFailure() = textBlocked("fail")
+    @Test fun textResultTooLong() = textBlocked("large")
+
+    private fun textBlocked(mode: String): Unit = runBlocking {
+        startText(text = mode, name = if (mode == "unknown") "missing" else "repeat_upper",
+            enabled = mode != "disabled", copies = if (mode == "invalid") 0 else 2)
+        val execute = mode in setOf("pause", "fail", "large")
+        if (execute || mode == "refuse" || mode == "revoke") {
+            val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
+            withContext(Dispatchers.Main) {
+                if (mode == "revoke") fixture.tool.revoke()
+                vm.decideTool(call, mode != "refuse")
+            }
+            if (mode == "pause") {
+                withTimeout(3000) { fixture.started.await() }
+                withContext(Dispatchers.Main) { vm.stop() }
+            }
+        }
+        val end = waitFor { !it.sending }
+        assertNull(end.toolRequest)
+        assertEquals(if (mode in setOf("refuse", "pause", "revoke")) "stopped" else "failed", end.messages.last().status)
+        assertEquals("[]", end.messages.last().toolTrace)
+        assertEquals(if (execute) 1 else 0, fixture.calls.get())
+        assertEquals(1, server.requestCount)
+        assertEquals(mode != "disabled", body().has("tools"))
+    }
 
     private fun requestCalculation(id: Int, usage: String = "") {
         val event = """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"calc$id","function":{"name":"calculator","arguments":"{\"a\":\"6\",\"op\":\"*\",\"b\":\"7\"}"}}]},"finish_reason":"tool_calls"}]}"""
