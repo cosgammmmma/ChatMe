@@ -1,5 +1,6 @@
 package app.chatme.net
 
+import app.chatme.core.Json
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -30,11 +31,12 @@ class ApiTest {
         )
         for ((kind, chunks) in events) MockWebServer().use { server ->
             val api = Api()
-            val turns = listOf(ChatTurn("user", "test"))
+            val turns = listOf(ChatTurn("system", "rules"), ChatTurn("user", "test"))
             var round: ToolRound? = null
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(chunks.joinToString("") { "data: $it\n\n" }))
             api.streamChat(server.loopback("/v1"), "test", "model", turns, kind = kind,
                 options = ChatOptions(calculator = true, onTool = { call, signature ->
+                    assertNull("$kind 重复请求批准", round)
                     round = ToolRound(ToolExecutor.execute(call, true), "quote: \"", signature)
                 })) {}
             val result = checkNotNull(round)
@@ -43,13 +45,37 @@ class ApiTest {
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
             api.streamChat(server.loopback("/v1"), "test", "model", turns, kind = kind,
                 options = ChatOptions(calculator = true, rounds = listOf(result))) {}
-            server.takeRequest()
-            val body = server.takeRequest().body.readUtf8()
-            val json = app.chatme.core.Json.parse(body, uniqueKeys = true) as app.chatme.core.Json.Obj
-            assertTrue("tools" in json.map)
-            assertTrue(body.contains("0.3"))
-            assertEquals(2, Regex("c1").findAll(body).count())
-            if (kind == PROVIDER_GEMINI) assertTrue(body.contains("\"thoughtSignature\":\"sig\""))
+            assertEquals(2, server.requestCount)
+            val initial = when (kind) {
+                PROVIDER_OPENAI -> """{"role":"system","content":"rules"},{"role":"user","content":"test"}"""
+                PROVIDER_ANTHROPIC -> """{"role":"user","content":"test"}"""
+                else -> """{"role":"user","parts":[{"text":"test"}]}"""
+            }
+            val paired = when (kind) {
+                PROVIDER_OPENAI -> """
+                    {"role":"assistant","content":"quote: \"","tool_calls":[{"id":"c1","type":"function",
+                     "function":{"name":"calculator","arguments":"{\"a\":\"0.1\",\"op\":\"+\",\"b\":\"0.2\"}"}}]},
+                    {"role":"tool","tool_call_id":"c1","content":"0.3"}"""
+                PROVIDER_ANTHROPIC -> """
+                    {"role":"assistant","content":[{"type":"text","text":"quote: \""},
+                     {"type":"tool_use","id":"c1","name":"calculator","input":$args}]},
+                    {"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"0.3"}]}"""
+                else -> """
+                    {"role":"model","parts":[{"text":"quote: \""},
+                     {"functionCall":{"id":"c1","name":"calculator","args":$args},"thoughtSignature":"sig"}]},
+                    {"role":"user","parts":[{"functionResponse":{"id":"c1","name":"calculator","response":{"result":"0.3"}}}]}"""
+            }
+            for (expected in listOf("[$initial]", "[$initial,$paired]")) {
+                val body = server.takeRequest().body.readUtf8()
+                val request = (Json.parse(body, uniqueKeys = true) as Json.Obj).map
+                assertEquals(1, (request.getValue("tools") as Json.Arr).items.size)
+                if (kind == PROVIDER_ANTHROPIC) assertEquals(Json.Str("rules"), request["system"])
+                if (kind == PROVIDER_GEMINI) {
+                    assertEquals(Json.parse("""{"parts":[{"text":"rules"}]}"""), request["systemInstruction"])
+                }
+                val key = if (kind == PROVIDER_GEMINI) "contents" else "messages"
+                assertEquals(kind, Json.parse(expected), request[key])
+            }
         }
     }
 
