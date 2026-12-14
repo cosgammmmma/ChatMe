@@ -173,6 +173,27 @@ flowchart TB
 3. 删除先封该会话，保留原任务必要终写资格，门外取消并等待；事务成功才移除输入、作废旧代次。删除失败解除封锁，保留未保存输入并重读；库已删而清文件失败只重试清理。登记与最后一次引用检查不能交错导致删掉新引用；慢文件处理移出门，待删文件禁止重新登记。
 4. 冷启动恢复完成前禁止普通写入和附件复制。用户导入备份沿用忙时拒绝，不隐式停止聊天。解析期间可取消；取得排他资格后复查忙态和未决终写，覆盖 Prompt、模型/路由、服务与密钥变更、默认值、参数、附件和刷新。已开始的短提交先完成；旧页面操作、异步刷新及缓存以发起时代次判定，恢复成功后即使实体值相同也拒绝旧提交。恢复失败解除封锁，所有出口刷新真实状态。
 
+### Session 9 · 2E 实施及验证（`089540a` → `6f20ec2`）
+
+- **2E-1 `7b5c10e`**：`PluginManager.state` 与 `ExtensionHost.active` 是同一条 `StateFlow<PluginState>`，含就绪、安装列表、安全模式、告警及冻结命令表。启动前、加载失败和持久化期间无可调用模板。串行编辑先构建候选，保存前关闭准入，成功换表，保存抛错恢复原快照；已取消工作不重启。更新、卸载、开关和安全模式沿用整表失效。模板 AI 在提交请求、写用量时复核，追加按当前表及会话来源，插件导出在 IO 打开 URI 前再验恢复票、来源和表身份。先获准的网络及文件写入无法保证撤回。安全模式只暂停外部模板，批量禁用只涉及模板。
+- **2E-2 `a15ed01`**：`net/Tools.kt` 定义 `ToolDefinition`（稳定 ID、唯一协议名、标签、说明和参数 schema）、`LocalTool`（纯校验及准备）、`PreparedTool`（预览、可挂起执行）。`BuiltInTools.kt` 注册计算器并保留十进制字符串限制和 DECIMAL128 除法。新增同类工具只需编写定义与实现、加入组装列表、补测试；UI 枚举定义，新建和重开默认空集。工具与模板分表。`ChatPlan` 固定允许集合，`ReplyRun` 保留原会话、分支与逐次批准；撤销实现取消声明它的运行。执行在数据库事务外，按调用对象单次消费。每轮一个、每回复最多三次；参数分片及重编码对象 ≤1024 字符单位、摘要 ≤512、结果 ≤8192，整条历史仍限 64 KiB。
+- `ToolProtocol` 按允许集合编码 OpenAI functions、Anthropic input_schema、Gemini functionDeclarations。按实际协议声明及回填估算预算，保留调用关联和 Gemini 临时签名。通用 JSON 数值沿用 Double，精确十进制用字符串。`ChatPipeline` 将稳定 ID、调用 ID、摘要与结果写入原回复 `ToolHistory`；显示、导出和恢复只读静态值。无存储格式变更。
+- **2E-3 `6f20ec2`**：`git diff --exit-code a15ed01 6f20ec2 -- app/src/main core/src/main` 退出 0、无输出；`git diff --name-only a15ed01 6f20ec2` 仅 `app/src/androidTest/kotlin/app/chatme/ui/{TextToolFixture,Phase4IntegrationTest}.kt`。测试注入计算器和 `test.upper`（协议名 `repeat_upper`），传 text、copies，返回含引号、换行、Unicode 的重复大写文本。三个协议均走本机 HTTPS SSE、真实 VM 授权、回填、继续生成、Room 落库；撤销实现后在新库恢复、空注册表重开并导出 MD/JSON，执行计数仍为 1。另测重名、重复 ID、禁用、未知、无效参数、拒绝、撤销、执行中停止、异常和超长结果。扫描 APK 的 classes*.dex，协议名仅见于 AndroidTest APK。
+
+复验（PowerShell，SDK 在 `$env:LOCALAPPDATA\Android\Sdk`，`adb` 用该 SDK 的 platform-tools，设备为 M531DA / API 36）：
+
+```powershell
+$env:ANDROID_HOME="$env:LOCALAPPDATA\Android\Sdk"
+.\gradlew --offline :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest --quiet
+.\gradlew --offline :app:assembleRelease :app:lintRelease --quiet
+adb -s L78DUKWS9X6X4HBQ install -r -t app/build/outputs/apk/debug/app-debug.apk
+adb -s L78DUKWS9X6X4HBQ install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s L78DUKWS9X6X4HBQ shell am instrument -w -e class app.chatme.ui.Phase4IntegrationTest app.chatme.coredev.test/androidx.test.runner.AndroidJUnitRunner
+adb -s L78DUKWS9X6X4HBQ shell am instrument -w app.chatme.coredev.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+2E-1：Core 18、App 89、真机定向 4（`PluginRecoveryTest`、`Phase4IntegrationTest` 两个 plugin 用例、`ChatViewModelTest#pluginPreviewAndLateUsageCannotCrossRestore`）。2E-2：18、91、真机 Phase4 16。2E-3：定向 28，最终 Core 18/18、App 91/91、真机全套 137/137，共 246/246，定向不重复计入。Debug、AndroidTest、Release R8（未签名）成功，Release Lint 0 错误 9 警告（Exif、依赖、ABI、第三方 TLS、网络配置和资源）。仅验证受信进程内、可协作取消的本地纯工具；不保证任意代码隔离。未接线上模型、未做人工点按全流程或签名包验证。具备提交 2F 独立验收的条件。
+
 ### Session 8 · 2D 实施及验收（`9ffa518` → `939ed98`）
 
 - `258200a`：三入口各自选取权威分支、构造或复用用户节点和附件；`ChatLogic.planChat` 从模型、档位、系统词、参数及选中路径生成 `ChatPlan`。按实际 turns 核对视觉并估算输出。文件重开与建行仍在 `ChatPipeline`，绑定与计划分开。`ReplyRun` 继续拥有执行、授权、检查点和终写。
