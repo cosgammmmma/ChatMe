@@ -86,7 +86,6 @@ class ChatViewModel internal constructor(
     internal val activeRun = db.admission.active
     internal val unsaved = db.admission.unsaved
     private val inputs = mutableMapOf<String, SessionInput>()
-    private val inputVersions = mutableMapOf<String, Long>()
     private val deletedSessions = db.admission.deleted
 
     private val attachments = ChatAttachmentManager(
@@ -98,7 +97,7 @@ class ChatViewModel internal constructor(
         state = _state,
         inputs = inputs,
         deletedSessions = deletedSessions,
-        updateSession = ::updateSession,
+        updateSession = ::project,
         notice = ::notice,
         saveInput = ::saveInput,
     )
@@ -114,14 +113,14 @@ class ChatViewModel internal constructor(
         scope = viewModelScope,
         writes = writes,
         state = _state,
-        inputs = inputs,
         deletedSessions = deletedSessions,
-        updateSession = ::updateSession,
+        updateSession = ::project,
         notice = ::notice,
         saveInput = ::saveInput,
     )
 
     init {
+        windows.add(this)
         var epoch = db.admission.restored.value
         viewModelScope.launch {
             db.admission.restored.collect { current ->
@@ -211,7 +210,6 @@ class ChatViewModel internal constructor(
         val state = _state.value
         if (state.loading) return
         inputs[state.sessionKey] = SessionInput(state.draft, state.pending)
-        inputVersions[state.sessionKey] = db.admission.revision(state.sessionKey)
     }
 
     private suspend fun saveInput(session: String, selection: ChatState, replacement: SessionInput? = null) {
@@ -344,13 +342,12 @@ class ChatViewModel internal constructor(
             }
             return
         }
-        rememberInput()
+        if (!reload) rememberInput()
         val previous = _state.value
         if (previous.conversationId == null && !previous.loading && !streamer.isSendingSession(previous.sessionKey)) {
             discardSession(previous.sessionKey)
         }
         loadJob?.cancel()
-        if (inputVersions[id] != db.admission.revision(id)) inputs.remove(id)
         val input = inputs[id] ?: SessionInput("", emptyList())
         _state.update {
             ChatState(
@@ -468,7 +465,7 @@ class ChatViewModel internal constructor(
                             conversationId ?: session, provider.id, model.id, effort, null, null, System.currentTimeMillis(),
                         )
                     }
-                    updateSession(session) {
+                    project(session) {
                         it.copy(
                             providerId = provider.id, providerName = provider.name, model = model,
                             models = models, effort = effort,
@@ -518,7 +515,7 @@ class ChatViewModel internal constructor(
                     val issue = resolveSelectionIssue(
                         mode.id, targetCase.id, mode, targetCase, provider, model, targetCase.effort,
                     )
-                    updateSession(session) {
+                    project(session) {
                         it.copy(
                             providerId = targetCase.providerId,
                             providerName = provider?.name.orEmpty(),
@@ -574,7 +571,7 @@ class ChatViewModel internal constructor(
                         val issue = resolveSelectionIssue(
                             mode.id, nextCase.id, mode, nextCase, provider, model, nextCase.effort,
                         )
-                        updateSession(session) {
+                        project(session) {
                             it.copy(
                                 providerId = nextCase.providerId,
                                 providerName = provider?.name.orEmpty(),
@@ -595,7 +592,7 @@ class ChatViewModel internal constructor(
                     id?.let {
                         db.chat().updateSelectionWithRoute(it, model.providerId, model.id, next, null, null, System.currentTimeMillis())
                     }
-                    updateSession(session) { it.copy(effort = next, notice = selectionIssue(model, next)) }
+                    project(session) { it.copy(effort = next, notice = selectionIssue(model, next)) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -617,12 +614,7 @@ class ChatViewModel internal constructor(
                     if (targetId != null && db.chat().conversation(targetId) != null) {
                         db.chat().updateTitle(targetId, trimmed, System.currentTimeMillis())
                     }
-                    if (targetId == null || _state.value.conversationId == targetId || _state.value.sessionKey == targetId) {
-                        _state.update { state ->
-                            if (targetId == null && state.sessionKey != session) state
-                            else state.copy(conversationTitle = trimmed, notice = "")
-                        }
-                    }
+                    project(targetId ?: session) { it.copy(conversationTitle = trimmed, notice = "") }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -645,7 +637,7 @@ class ChatViewModel internal constructor(
                     if (convId != null && db.chat().conversation(convId) != null) {
                         db.chat().updateSystemPrompt(convId, normalized, System.currentTimeMillis())
                     }
-                    updateSession(session) { it.copy(systemPrompt = normalized, notice = "") }
+                    project(session) { it.copy(systemPrompt = normalized, notice = "") }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -666,9 +658,9 @@ class ChatViewModel internal constructor(
     }
 
     fun editDraft(text: String) {
-        if (!db.admission.ready || db.admission.restoring || _state.value.recovering || _state.value.loading) return
+        if (!db.admission.ready || db.admission.restoring || _state.value.recovering || _state.value.loading || _state.value.sessionKey in deletedSessions) return
         db.admission.edited(_state.value.sessionKey)
-        _state.update { it.copy(draft = text) }
+        project(_state.value.sessionKey) { it.copy(draft = text) }
         persistInput()
     }
 
@@ -736,8 +728,10 @@ class ChatViewModel internal constructor(
                             }
                             committed = true
                             if (unsaved.value?.conversationId == id) unsaved.value = null
-                            if (_state.value.sessionKey == id) newChat()
-                            inputs.remove(id)
+                            for (vm in peers()) {
+                                if (vm._state.value.sessionKey == id) vm.newChat()
+                                vm.inputs.remove(id)
+                            }
                             cleanupUnusedFiles(db, pickedDir, files.map { it.localPath } + inputFiles.flatMap { it.allLocalPaths() })
                         }
                     }
@@ -784,7 +778,7 @@ class ChatViewModel internal constructor(
                     db.withTransaction {
                         syncActiveBranch(db.chat(), id, path.map { it.id }, leafId, now)
                     }
-                    updateSession(snapshot.sessionKey) {
+                    project(snapshot.sessionKey) {
                         it.copy(
                             messages = path,
                             currentLeafId = leafId,
@@ -839,7 +833,7 @@ class ChatViewModel internal constructor(
                     } catch (e: Exception) {
                         "消息已删除，附件清理失败：${e.message}"
                     }
-                    updateSession(snapshot.sessionKey) {
+                    project(snapshot.sessionKey) {
                         it.copy(
                             messages = newPath,
                             currentLeafId = actualLeafId,
@@ -869,7 +863,23 @@ class ChatViewModel internal constructor(
         _state.update { if (it.sessionKey == session) change(it) else it }
     }
 
+    override fun onCleared() { windows.remove(this) }
+
+    private fun peers() = windows.filter { it.db === db }.let { if (this in it) it else it + this }
+
+    // Session commands run on Main. Apply the same delta, never another window's whole state.
+    private fun project(session: String, change: (ChatState) -> ChatState) {
+        for (vm in peers()) {
+            vm.updateSession(session, change)
+            vm.inputs[session]?.let { cached ->
+                val next = change(ChatState(sessionKey = session, draft = cached.text, pending = cached.files))
+                vm.inputs[session] = SessionInput(next.draft, next.pending)
+            }
+        }
+    }
+
     companion object {
+        private val windows = java.util.Collections.newSetFromMap(java.util.WeakHashMap<ChatViewModel, Boolean>())
         fun gearsOf(model: ModelEntity?): List<String> = dataGearsOf(model)
 
         internal fun selectionIssue(model: ModelEntity?, effort: String): String =

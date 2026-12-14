@@ -58,7 +58,6 @@ internal class ChatPipeline(
     private val scope: CoroutineScope,
     private val writes: app.chatme.data.SessionWrites,
     private val state: MutableStateFlow<ChatState>,
-    private val inputs: MutableMap<String, SessionInput>,
     private val deletedSessions: Set<String>,
     private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
     private val notice: (String, String) -> Unit,
@@ -534,13 +533,6 @@ internal class ChatPipeline(
                             attachments = currentAttachments + savedAttachments,
                         )
                     }
-                    if (state.value.sessionKey != snapshot.sessionKey) {
-                        val input = inputs[snapshot.sessionKey] ?: SessionInput("", emptyList())
-                        inputs[snapshot.sessionKey] = SessionInput(
-                            if (revision == db.admission.revision(id)) "" else input.text,
-                            input.files.filterNot { it in snapshot.pending },
-                        )
-                    }
                 }
                 prepared
         }
@@ -599,7 +591,7 @@ internal class ChatPipeline(
                         target.binding.provider, target.binding.key, target.model, history, target.effort,
                         onReasoningDelta = { piece ->
                             fullReasoning.append(piece)
-                            if (firstToken.compareAndSet(true, false)) flushUi() else uiDirty.set(true)
+                            if (firstToken.compareAndSet(true, false)) launch { flushUi() } else uiDirty.set(true)
                         },
                         options = ChatOptions(
                             calculator = snapshot.calculator,
@@ -619,7 +611,7 @@ internal class ChatPipeline(
                         },
                     ) { piece ->
                         full.append(piece)
-                        if (firstToken.compareAndSet(true, false)) flushUi() else uiDirty.set(true)
+                        if (firstToken.compareAndSet(true, false)) launch { flushUi() } else uiDirty.set(true)
                     }
                     val call = requested ?: break
                     check(rounds.size < ToolRegistry.MAX_ROUNDS) { "已达到每条回复 3 次计算上限" }
@@ -727,19 +719,11 @@ internal class ChatPipeline(
     }
 
     private fun restoreInput(snapshot: ChatState) {
-        if (state.value.sessionKey == snapshot.sessionKey) {
-            state.update {
+        updateSession(snapshot.sessionKey) {
                 it.copy(
                     draft = it.draft.ifBlank { snapshot.draft },
                     pending = (it.pending + snapshot.pending).distinctBy { file -> file.path },
                 )
-            }
-        } else {
-            val input = inputs[snapshot.sessionKey] ?: SessionInput("", emptyList())
-            inputs[snapshot.sessionKey] = SessionInput(
-                input.text.ifBlank { snapshot.draft },
-                (input.files + snapshot.pending).distinctBy { it.path },
-            )
         }
     }
 }

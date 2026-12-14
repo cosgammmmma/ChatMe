@@ -259,6 +259,29 @@ class ChatViewModelTest {
         assertEquals("after", db.chat().conversation("a")!!.draftText)
     }
 
+    @Test fun peerCannotRelabelOldInputOrEraseAttachments() = runBlocking {
+        open("a")
+        val peer = withContext(Dispatchers.Main) {
+            ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("a") }
+        }
+        withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading && !it.recovering } }
+        withContext(Dispatchers.Main) { peer.editDraft("latest") }
+        db.admission.writes.withLock { assertEquals("latest", db.chat().conversation("a")!!.draftText) }
+        open("b")
+        open("a")
+        assertEquals("latest", vm.state.value.draft)
+        attach("a", "peer.txt")
+        withContext(Dispatchers.Main) { peer.editDraft("after attach") }
+        db.admission.writes.withLock { assertEquals(1, db.chat().attachments("a").size) }
+        assertEquals("after attach", vm.state.value.draft)
+        withContext(Dispatchers.Main) { peer.removeAttachment(peer.state.value.pending.single().path) }
+        db.admission.writes.withLock { assertTrue(db.chat().attachments("a").isEmpty()) }
+        assertTrue(vm.state.value.pending.isEmpty())
+        withContext(Dispatchers.Main) { vm.deleteChat("a") }
+        withTimeout(5000) { peer.state.first { it.sessionKey != "a" } }
+        db.admission.writes.withLock { assertEquals(null, db.chat().conversation("a")) }
+    }
+
     @Test fun twoViewModelsShareAdmissionAndStartupFence() = runBlocking {
         open("a")
         val other = withContext(Dispatchers.Main) {
@@ -630,11 +653,16 @@ class ChatViewModelTest {
 
     @Test fun checkpointPersistsBeforeStreamCompletes() = runBlocking {
         open("a")
+        val peer = withContext(Dispatchers.Main) {
+            ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("a") }
+        }
+        withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading } }
         val chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"检查点\"}}]}\n\n"
         val first = chunk + ":".padEnd(1024, ' ') + "\n\n"
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(first + chunk).throttleBody(first.toByteArray().size.toLong(), 3, TimeUnit.SECONDS))
         withContext(Dispatchers.Main) { vm.editDraft("慢回复"); vm.send() }
         waitFor { it.messages.lastOrNull()?.text == "检查点" }
+        withTimeout(5000) { peer.state.first { it.messages.lastOrNull()?.text == "检查点" && it.draft.isEmpty() } }
         withTimeout(5000) {
             while (db.chat().messages("a").last().text != "检查点") delay(20)
         }

@@ -101,16 +101,11 @@ internal class ChatAttachmentManager(
                         else inputs[session] ?: SessionInput("", emptyList())
                     saveInput(session, state.value, currentInput.copy(files = currentInput.files + inspected))
                     db.admission.edited(session)
-                    if (state.value.sessionKey == session) {
-                        updateSession(session) {
+                    updateSession(session) {
                             it.copy(
                                 pending = it.pending + inspected,
                                 notice = if (inspected.doc?.ready == false) inspected.doc.blockingReason else it.notice,
                             )
-                        }
-                    } else {
-                        val input = inputs[session] ?: SessionInput("", emptyList())
-                        inputs[session] = input.copy(files = input.files + inspected)
                     }
                     kept = true
                 }
@@ -168,16 +163,11 @@ internal class ChatAttachmentManager(
                         val text = if (state.value.sessionKey == session) state.value.draft else inputs.getValue(session).text
                         saveInput(session, snapshot, SessionInput(text, replaced))
                         db.admission.edited(session)
-                        if (state.value.sessionKey == session) {
-                            updateSession(session) {
+                        updateSession(session) {
                                 it.copy(
                                     pending = replaced,
                                     notice = if (!parsed.meta.ready) parsed.meta.blockingReason else "",
                                 )
-                            }
-                        } else {
-                            val input = inputs[session] ?: SessionInput("", emptyList())
-                            inputs[session] = input.copy(files = replaced)
                         }
                         applied = true
                         cleanupUnusedFiles(db, pickedDir, oldImages, extraRetained = createdImages.toSet())
@@ -216,7 +206,6 @@ internal class ChatAttachmentManager(
                         saveInput(session, snapshot, input.copy(files = remaining))
                         db.admission.edited(session)
                         updateSession(session) { it.copy(pending = remaining) }
-                        inputs[session]?.let { inputs[session] = it.copy(files = remaining) }
                         cleanupUnusedFiles(db, pickedDir, target.allLocalPaths())
                     }
                 }
