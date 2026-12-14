@@ -88,8 +88,8 @@ internal class ChatPipeline(
 
     fun isSendingSession(session: String): Boolean = active?.session == session
 
-    fun stop() {
-        active?.job?.cancel()
+    fun stop(expected: ReplyRun?) {
+        if (active === expected) expected?.job?.cancel()
     }
 
     fun cancelForSession(id: String): Job? = active?.takeIf { it.session == id }?.job?.also { it.cancel() }
@@ -561,6 +561,7 @@ internal class ChatPipeline(
             val text = full.toString()
             if (shownReasoning.length != fullReasoning.length) shownReasoning = fullReasoning.toString()
             val reasoning = shownReasoning
+            pending.run.visible = checkNotNull(pending.assistant).copy(text = text, reasoning = reasoning)
             updateSession(sessionKey) { current ->
                 current.copy(
                     messages = current.messages.map {
@@ -634,6 +635,7 @@ internal class ChatPipeline(
                             "计算器 · ${completed.call.expression}", completed.value)
                     }.traceJson()
                     pending.assistant = reply.copy(toolTrace = trace)
+                    pending.run.visible = pending.run.visible?.copy(toolTrace = trace)
                     if (text.isNotBlank()) full.append("\n\n")
                     updateSession(sessionKey) { current -> current.copy(messages = current.messages.map {
                         if (it.id == reply.id) it.copy(toolTrace = trace) else it
@@ -647,7 +649,7 @@ internal class ChatPipeline(
         }
     }
 
-    private suspend fun finish(row: MessageEntity) = writes.withLock {
+    private suspend fun finish(row: MessageEntity) {
         check(db.chat().finish(row.conversationId, row.id, row.text, row.reasoning, row.toolTrace,
             row.status, row.promptTokens, row.completionTokens, row.failureSummary) == 1) { "回复已失效" }
     }
@@ -657,10 +659,13 @@ internal class ChatPipeline(
         scope.launch {
             try {
                 withContext(NonCancellable) {
-                    finish(row)
-                    db.admission.unsaved.compareAndSet(row, null)
-                    updateSession(row.conversationId) { current ->
-                        current.copy(notice = "回复已保存", messages = current.messages.map { if (it.id == row.id) row else it })
+                    writes.withLock {
+                        if (db.admission.unsaved.value !== row) return@withLock
+                        finish(row)
+                        db.admission.unsaved.compareAndSet(row, null)
+                        updateSession(row.conversationId) { current ->
+                            current.copy(notice = "回复已保存", messages = current.messages.map { if (it.id == row.id) row else it })
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -686,7 +691,7 @@ internal class ChatPipeline(
             val terminal = assistant?.copy(text = full.toString(), reasoning = fullReasoning.toString(), status = status,
                 promptTokens = usage?.promptTokens, completionTokens = usage?.completionTokens)
             try {
-                terminal?.let { finish(it) }
+                terminal?.let { writes.withLock { finish(it) } }
             } catch (e: Exception) {
                 db.admission.unsaved.value = terminal
                 failure = "回复未保存，请重试本地保存：${e.message}"

@@ -427,7 +427,9 @@ class ChatViewModel internal constructor(
                     rememberLastChat(id)
                     updateSession(id) {
                         it.copy(
-                            conversationTitle = conversation.title, messages = path,
+                            conversationTitle = conversation.title, messages = path.map { row ->
+                                activeRun.value?.visible?.takeIf { row.status == "streaming" && it.id == row.id } ?: row
+                            },
                             providerId = effectiveProviderId, providerName = provider?.name.orEmpty(),
                             model = model, models = models, effort = effectiveEffort,
                             systemPrompt = conversation.systemPrompt,
@@ -753,7 +755,8 @@ class ChatViewModel internal constructor(
         }
     }
 
-    fun stop() = streamer.stop()
+    fun stop() = streamer.stop(activeRun.value)
+    internal fun stop(expected: app.chatme.data.ReplyRun?) = streamer.stop(expected)
     internal fun retrySave(row: MessageEntity) = streamer.retrySave(row)
 
     fun toggleCalculator() = _state.update { if (it.sending) it else it.copy(calculator = !it.calculator) }

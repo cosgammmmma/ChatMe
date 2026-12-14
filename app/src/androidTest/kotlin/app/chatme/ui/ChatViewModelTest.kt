@@ -181,6 +181,24 @@ class ChatViewModelTest {
         assertFalse(vm.state.value.sending)
     }
 
+    @Test fun stopBeforeCommitAndClearOwnerAfterCommit() = runBlocking {
+        open("a")
+        withContext(Dispatchers.Main) { vm.editDraft("hold") }
+        db.admission.writes.withLock {
+            withContext(Dispatchers.Main) { vm.send(); vm.stop() }
+        }
+        waitFor { !it.sending }
+        assertTrue(db.chat().messages("a").isEmpty())
+        assertEquals(0, server.requestCount)
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        withContext(Dispatchers.Main) { vm.send() }
+        checkNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+        store.clearAndJoin()
+        assertEquals(null, db.admission.active.value)
+        assertEquals(listOf("complete", "stopped"), db.chat().messages("a").map { it.status })
+        assertEquals(1, server.requestCount)
+    }
+
     @Test fun stopAtCommitBoundaryFinalizesOnceWithoutStartingNetwork() = runBlocking {
         store.clearAndJoin()
         val committed = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -632,7 +650,15 @@ class ChatViewModelTest {
         open("a")
         assertEquals(result, vm.state.value.messages.last())
         db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_final")
-        withContext(Dispatchers.Main) { vm.retrySave(checkNotNull(vm.unsaved.value)) }
+        db.admission.writes.withLock {
+            withContext(Dispatchers.Main) {
+                val row = checkNotNull(vm.unsaved.value)
+                vm.retrySave(row)
+                vm.retrySave(row)
+            }
+        }
+        db.admission.writes.withLock { Unit }
+        withContext(Dispatchers.Main) { assertEquals("回复已保存", vm.state.value.notice) }
         waitFor { it.notice == "回复已保存" }
         assertEquals(result.copy(status = "complete"), db.chat().messages("a").last())
         assertEquals(1, server.requestCount)
@@ -664,6 +690,9 @@ class ChatViewModelTest {
         withContext(Dispatchers.Main) { vm.editDraft("慢回复"); vm.send() }
         waitFor { it.messages.lastOrNull()?.text == "检查点" }
         withTimeout(5000) { peer.state.first { it.messages.lastOrNull()?.text == "检查点" && it.draft.isEmpty() } }
+        open("b")
+        open("a")
+        assertEquals("检查点", vm.state.value.messages.last().text)
         withTimeout(5000) {
             while (db.chat().messages("a").last().text != "检查点") delay(20)
         }

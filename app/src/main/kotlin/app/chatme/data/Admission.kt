@@ -12,6 +12,7 @@ import java.util.UUID
 
 internal class ReplyRun(val session: String, val leaf: String?, val job: Job) {
     val replyId = UUID.randomUUID().toString()
+    var visible: MessageEntity? = null
 }
 
 internal class Approval(val run: ReplyRun, val call: ToolCall) {

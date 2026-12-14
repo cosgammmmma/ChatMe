@@ -136,7 +136,7 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                             TextButton(onClick = { vm.open(owner) }) {
                                 Text(if (approval != null) "等待工具授权 · 返回原会话" else "其他会话正在生成 · 返回原会话")
                             }
-                            TextButton(onClick = vm::stop) { Text("停止") }
+                            TextButton(onClick = { vm.stop(run) }) { Text("停止") }
                         }
                     }
                 },
@@ -223,7 +223,7 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                     modifier = Modifier.padding(padding).consumeWindowInsets(padding),
                     onSend = { vm.send() },
                     onDraft = vm::editDraft,
-                    onStop = vm::stop,
+                    onStop = { vm.stop(run) },
                     onToggleCalculator = vm::toggleCalculator,
                     onToolDecision = vm::decideTool,
                     onPickModel = { picking = true },
