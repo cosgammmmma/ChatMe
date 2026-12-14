@@ -1,6 +1,8 @@
 package app.chatme.data
 
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CompletableDeferred
+import app.chatme.net.ToolCall
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -10,6 +12,10 @@ import java.util.UUID
 
 internal class ReplyRun(val session: String, val leaf: String?, val job: Job) {
     val replyId = UUID.randomUUID().toString()
+}
+
+internal class Approval(val run: ReplyRun, val call: ToolCall) {
+    val decision = CompletableDeferred<Boolean>()
 }
 
 internal class Admission {
@@ -59,6 +65,7 @@ internal class Admission {
     fun revision(id: String) = revisions[id] ?: 0L
     fun edited(id: String) { revisions[id] = revision(id) + 1 }
     val active = MutableStateFlow<ReplyRun?>(null)
+    val approval = MutableStateFlow<Approval?>(null)
     val unsaved = MutableStateFlow<MessageEntity?>(null)
     @Volatile var ready = true
     val bindings = mutableMapOf<String, Long>() // guarded by providerWrites

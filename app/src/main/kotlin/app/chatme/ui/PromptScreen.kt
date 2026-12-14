@@ -49,7 +49,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.chatme.data.DEFAULT_SYSTEM_TEXT
 import app.chatme.data.MODEL_NAME_TOKEN
-import app.chatme.data.PromptDao
 import app.chatme.data.PromptEntity
 import app.chatme.data.SYSTEM_PROMPT_ID
 import app.chatme.data.compilePrompts

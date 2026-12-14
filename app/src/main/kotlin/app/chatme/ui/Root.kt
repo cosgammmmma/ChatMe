@@ -56,6 +56,7 @@ fun Root(app: ChatMeApp) {
     val vm: ChatViewModel = viewModel(factory = ChatViewModel.factory(app))
     val state by vm.state.collectAsState()
     val run by vm.activeRun.collectAsState()
+    val approval by app.db.admission.approval.collectAsState()
     val unsaved by vm.unsaved.collectAsState()
     if (!app.db.admission.ready) {
         Text(state.notice.ifBlank { "正在恢复本地数据…" })
@@ -126,7 +127,9 @@ fun Root(app: ChatMeApp) {
                     }
                     run?.session?.takeIf { it != state.sessionKey }?.let { owner ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { vm.open(owner) }) { Text("其他会话正在生成 · 返回原会话") }
+                            TextButton(onClick = { vm.open(owner) }) {
+                                Text(if (approval != null) "等待工具授权 · 返回原会话" else "其他会话正在生成 · 返回原会话")
+                            }
                             TextButton(onClick = vm::stop) { Text("停止") }
                         }
                     }

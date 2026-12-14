@@ -59,8 +59,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -88,6 +86,7 @@ class ChatViewModel internal constructor(
     internal val activeRun = db.admission.active
     internal val unsaved = db.admission.unsaved
     private val inputs = mutableMapOf<String, SessionInput>()
+    private val inputVersions = mutableMapOf<String, Long>()
     private val deletedSessions = db.admission.deleted
 
     private val attachments = ChatAttachmentManager(
@@ -142,6 +141,11 @@ class ChatViewModel internal constructor(
         }
         viewModelScope.launch {
             activeRun.collect { run -> _state.update { it.copy(sending = run != null) } }
+        }
+        viewModelScope.launch {
+            db.admission.approval.collect { prompt ->
+                _state.update { state -> state.copy(toolRequest = prompt?.takeIf { it.run.session == state.sessionKey }?.call) }
+            }
         }
         viewModelScope.launch {
             db.chat().observeConversations().collect { rows ->
@@ -207,6 +211,7 @@ class ChatViewModel internal constructor(
         val state = _state.value
         if (state.loading) return
         inputs[state.sessionKey] = SessionInput(state.draft, state.pending)
+        inputVersions[state.sessionKey] = db.admission.revision(state.sessionKey)
     }
 
     private suspend fun saveInput(session: String, selection: ChatState, replacement: SessionInput? = null) {
@@ -345,13 +350,14 @@ class ChatViewModel internal constructor(
             discardSession(previous.sessionKey)
         }
         loadJob?.cancel()
+        if (inputVersions[id] != db.admission.revision(id)) inputs.remove(id)
         val input = inputs[id] ?: SessionInput("", emptyList())
         _state.update {
             ChatState(
                 conversations = it.conversations, providers = it.providers,
                 conversationId = id, sessionKey = id, loading = true,
                 sending = streamer.isSending,
-                toolRequest = streamer.request.takeIf { streamer.isSendingSession(id) },
+                toolRequest = db.admission.approval.value?.takeIf { it.run.session == id }?.call,
                 draft = input.text, pending = input.files,
                 recovering = it.recovering,
                 importing = it.importing,
@@ -660,7 +666,7 @@ class ChatViewModel internal constructor(
     }
 
     fun editDraft(text: String) {
-        if (!db.admission.ready || _state.value.recovering || _state.value.loading) return
+        if (!db.admission.ready || db.admission.restoring || _state.value.recovering || _state.value.loading) return
         db.admission.edited(_state.value.sessionKey)
         _state.update { it.copy(draft = text) }
         persistInput()

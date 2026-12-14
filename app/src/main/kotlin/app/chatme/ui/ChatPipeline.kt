@@ -27,7 +27,7 @@ import app.chatme.net.ToolRound
 import app.chatme.data.ToolRecord
 import app.chatme.data.MAX_FILE_BYTES
 import app.chatme.data.traceJson
-import kotlinx.coroutines.CompletableDeferred
+import app.chatme.data.Approval
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -75,12 +75,13 @@ internal class ChatPipeline(
     )
 
     private val active get() = db.admission.active.value
-    var request: ToolCall? = null
-        private set
-    private var approval: CompletableDeferred<Boolean>? = null
+    private val approval = db.admission.approval
 
     fun decide(call: ToolCall, approved: Boolean) {
-        if (state.value.toolRequest === call) approval?.complete(approved)
+        val pending = approval.value ?: return
+        val current = state.value
+        if (pending.run === active && pending.run.session == current.sessionKey &&
+            pending.call === call && current.toolRequest === call) pending.decision.complete(approved)
     }
 
     val isSending: Boolean
@@ -624,16 +625,12 @@ internal class ChatPipeline(
                     check(rounds.size < ToolRegistry.MAX_ROUNDS) { "已达到每条回复 3 次计算上限" }
                     check(rounds.none { it.result.call.id == call.id }) { "工具调用 ID 重复" }
                     ensureActive()
-                    val decision = CompletableDeferred<Boolean>()
-                    approval = decision
-                    request = call
-                    updateSession(sessionKey) { it.copy(toolRequest = call) }
+                    val prompt = Approval(pending.run, call)
+                    approval.value = prompt
                     val approved = try {
-                        decision.await()
+                        prompt.decision.await()
                     } finally {
-                        approval = null
-                        request = null
-                        updateSession(sessionKey) { it.copy(toolRequest = null) }
+                        approval.compareAndSet(prompt, null)
                     }
                     ensureActive()
                     if (!approved) throw CancellationException("已拒绝计算")
