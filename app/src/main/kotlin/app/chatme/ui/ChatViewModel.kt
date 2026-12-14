@@ -280,11 +280,12 @@ class ChatViewModel internal constructor(
             val id = previous.sessionKey
             val revision = db.admission.revision(id)
             val save = draftSave
+            val epoch = db.admission.restored.value
             viewModelScope.launch {
                 save?.join()
                 if (state.value.sessionKey != id || revision != db.admission.revision(id)) return@launch
                 if (db.admission.draftPending(id)) notice(id, "草稿保存失败，请重新编辑后再切换")
-                else resume()
+                else db.admission.dispatch(epoch, resume)
             }
             return false
         }

@@ -31,11 +31,24 @@ internal class Admission {
         return restored.value
     }
 
-    suspend fun <T> write(epoch: Long = ticket(), action: suspend () -> T): T {
-        synchronized(this) {
-            check(ticket() == epoch) { "数据已恢复，请重新操作" }
-            writers++
+    @Synchronized private fun enter(epoch: Long): Boolean {
+        if (!ready || restoring || restored.value != epoch) return false
+        writers++
+        return true
+    }
+
+    // A retained UI callback can outlive its composition. Cover the handoff to the VM's write/job.
+    fun dispatch(epoch: Long, action: () -> Unit) {
+        if (!enter(epoch)) return
+        try {
+            action()
+        } finally {
+            synchronized(this) { writers-- }
         }
+    }
+
+    suspend fun <T> write(epoch: Long = ticket(), action: suspend () -> T): T {
+        check(enter(epoch)) { "数据已恢复或正在恢复，请重新操作" }
         try {
             return action()
         } finally {

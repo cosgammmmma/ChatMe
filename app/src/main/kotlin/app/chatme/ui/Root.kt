@@ -60,6 +60,7 @@ fun Root(app: ChatMeApp) {
 @Composable
 private fun SessionRoot(app: ChatMeApp, epoch: Long) {
     val vm: ChatViewModel = viewModel(factory = ChatViewModel.factory(app))
+    fun dispatch(action: () -> Unit) = app.db.admission.dispatch(epoch, action)
     val state by vm.state.collectAsState()
     val run = vm.activeRun.collectAsState().value
     val approval by app.db.admission.approval.collectAsState()
@@ -127,13 +128,13 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                 bottomBar = {
                     unsaved?.let { row ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { vm.open(row.conversationId, row.id) }) { Text("回复未保存 · 查看") }
-                            TextButton(onClick = { vm.retrySave(row) }, enabled = run == null) { Text("重试本地保存") }
+                            TextButton(onClick = { dispatch { vm.open(row.conversationId, row.id) } }) { Text("回复未保存 · 查看") }
+                            TextButton(onClick = { dispatch { vm.retrySave(row) } }, enabled = run == null) { Text("重试本地保存") }
                         }
                     }
                     run?.session?.takeIf { it != state.sessionKey }?.let { owner ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { vm.open(owner) }) {
+                            TextButton(onClick = { dispatch { vm.open(owner) } }) {
                                 Text(if (approval != null) "等待工具授权 · 返回原会话" else "其他会话正在生成 · 返回原会话")
                             }
                             TextButton(onClick = { vm.stop(run) }) { Text("停止") }
@@ -199,7 +200,7 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                                 settings = SettingsPage.HOME
                             }) { Icon(Icons.Outlined.Settings, "设置") }
                             FilledTonalIconButton(
-                                onClick = { vm.newChat() },
+                                onClick = { dispatch { vm.newChat() } },
                                 enabled = !state.loading,
                                 shape = if (travels || rhine) MaterialTheme.shapes.extraSmall else IconButtonDefaults.filledShape,
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -218,27 +219,27 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                     activeRegistry = app.extensions.active,
                     pendingExport = vm.pendingExport,
                     extensions = extensions,
-                    onInsert = { vm.insertPreview(it, app.extensions.active.value) },
+                    onInsert = { dispatch { vm.insertPreview(it, app.extensions.active.value) } },
                     state = state,
                     modifier = Modifier.padding(padding).consumeWindowInsets(padding),
-                    onSend = { vm.send() },
-                    onDraft = vm::editDraft,
+                    onSend = { dispatch { vm.send() } },
+                    onDraft = { dispatch { vm.editDraft(it) } },
                     onStop = { vm.stop(run) },
-                    onToggleCalculator = vm::toggleCalculator,
-                    onToolDecision = vm::decideTool,
+                    onToggleCalculator = { dispatch { vm.toggleCalculator() } },
+                    onToolDecision = { call, approved -> dispatch { vm.decideTool(call, approved) } },
                     onPickModel = { picking = true },
                     onAttach = { session, context, uris, image ->
-                        if (epoch == app.db.admission.restored.value) vm.importFiles(session, context, uris, image)
+                        dispatch { vm.importFiles(session, context, uris, image) }
                     },
-                    onRemoveAttachment = vm::removeAttachment,
-                    onConfigureDocument = vm::configureDocument,
-                    onConfirmedSend = { vm.send(confirmed = true) },
-                    onEditMessage = vm::editMessage,
-                    onRegenerate = vm::regenerate,
-                    onSwitchBranch = vm::switchBranch,
-                    onDeleteMessage = vm::deleteMessage,
-                    onUpdateSystemPrompt = vm::updateSystemPrompt,
-                    onCycleEffort = vm::cycleEffort,
+                    onRemoveAttachment = { dispatch { vm.removeAttachment(it) } },
+                    onConfigureDocument = { path, mode, range -> dispatch { vm.configureDocument(path, mode, range) } },
+                    onConfirmedSend = { dispatch { vm.send(confirmed = true) } },
+                    onEditMessage = { id, text, confirmed -> dispatch { vm.editMessage(id, text, confirmed) } },
+                    onRegenerate = { id, confirmed -> dispatch { vm.regenerate(id, confirmed) } },
+                    onSwitchBranch = { dispatch { vm.switchBranch(it) } },
+                    onDeleteMessage = { dispatch { vm.deleteMessage(it) } },
+                    onUpdateSystemPrompt = { dispatch { vm.updateSystemPrompt(it) } },
+                    onCycleEffort = { dispatch { vm.cycleEffort() } },
                 )
             }
         }
@@ -266,14 +267,14 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
             onDismiss = { history = false },
             onOpen = { id, targetMessageId ->
                 history = false
-                vm.open(id, targetMessageId)
+                dispatch { vm.open(id, targetMessageId) }
             },
             onNew = { name ->
                 history = false
-                vm.newChat(name)
+                dispatch { vm.newChat(name) }
             },
-            onRename = { id, newName -> vm.renameConversation(id, newName) },
-            onDelete = vm::deleteChat,
+            onRename = { id, newName -> dispatch { vm.renameConversation(id, newName) } },
+            onDelete = { dispatch { vm.deleteChat(it) } },
         )
     }
 
@@ -284,8 +285,8 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
             activeProviderId = state.providerId,
             activeModelId = state.model?.id,
             onClose = { picking = false },
-            onPick = vm::pickModel,
-            onPickRouteMode = vm::pickRouteMode,
+            onPick = { provider, model -> dispatch { vm.pickModel(provider, model) } },
+            onPickRouteMode = { dispatch { vm.pickRouteMode(it) } },
             onManageModels = {
                 picking = false
                 settingsInitialTab = 1
@@ -311,7 +312,7 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                 TextButton(
                     enabled = titleDraft.isNotBlank(),
                     onClick = {
-                        vm.renameConversation(state.conversationId, titleDraft)
+                        dispatch { vm.renameConversation(state.conversationId, titleDraft) }
                         renamingTitle = false
                     },
                 ) { Text("保存") }
