@@ -77,14 +77,19 @@ class BackupRecoveryTest {
         }
     }
 
-    @Test fun restoreLegacyV1WithoutOptionalFieldsIntoRoom() = runBlocking {
+    @Test fun restoreStaticHistoryWithoutOptionalFieldsIntoRoom() = runBlocking {
         val db = newDb()
         try {
-            val old = """{"format":"chatme_backup_v1","version":1,"providers":[],"models":[],
+            val raw = """{"format":"chatme_backup_v2","version":2,"providers":[],"models":[],
                 "conversations":[{"id":"c","title":"旧对话"}],
                 "messages":[{"id":"q","conversationId":"c","role":"user","text":"旧问题","createdAt":1},
-                {"id":"r","conversationId":"c","parentId":"q","role":"assistant","status":"streaming","createdAt":2}]}"""
-            importKeylessBackup(db, old)
+                {"id":"r","conversationId":"c","parentId":"q","role":"assistant","status":"streaming","createdAt":2,
+                "toolTrace":[{"version":1,"source":"gone","tool":"text","id":"a","summary":"文本","result":"雪\n\"🌍\""}]}]}"""
+            importKeylessBackup(db, raw)
+            assertEquals("文本 = 雪\n\"🌍\"", db.chat().messages("c").last().toolLabels())
+            val before = snapshot(db)
+            assertTrue(runCatching { importKeylessBackup(db, raw.replace("\"version\":1", "\"version\":3")) }.isFailure)
+            assertEquals(before, snapshot(db))
             assertEquals("r", db.chat().conversation("c")!!.currentLeafId)
             assertEquals("旧问题", db.chat().messages("c").first().text)
             assertEquals("interrupted", db.chat().messages("c").last().status)

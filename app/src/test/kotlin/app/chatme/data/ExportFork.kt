@@ -7,12 +7,12 @@ internal object ExportFork {
     val question = MessageEntity("q", "chat", null, "user", "给出一个算例", 1, true)
     val first = MessageEntity(
         "a", "chat", "q", "assistant", "乘法回答", 2, true, reasoning = "乘法思路", completionTokens = 5,
-        toolTrace = """[{"id":"calcA","name":"calculator","arguments":{"a":"6","op":"*","b":"7"},"result":"42"}]""",
+        toolTrace = """[{"version":1,"source":"chatme","tool":"calculator","id":"calcA","summary":"计算器 · 6 * 7","result":"42"}]""",
         failureSummary = "mock-key-A",
     )
     val second = MessageEntity(
         "b", "chat", "q", "assistant", "加法回答", 3, false, reasoning = "加法思路", completionTokens = 8,
-        toolTrace = """[{"id":"calcB","name":"calculator","arguments":{"a":"13","op":"+","b":"18"},"result":"31"}]""",
+        toolTrace = """[{"version":1,"source":"chatme","tool":"calculator","id":"calcB","summary":"计算器 · 13 + 18","result":"31"}]""",
         failureSummary = "mock-key-B",
     )
     val state = ChatState(

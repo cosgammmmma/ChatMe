@@ -23,7 +23,8 @@ import app.chatme.net.ToolCall
 import app.chatme.net.ToolExecutor
 import app.chatme.net.ToolRegistry
 import app.chatme.net.ToolRound
-import app.chatme.net.traceJson
+import app.chatme.data.ToolRecord
+import app.chatme.data.traceJson
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
@@ -611,7 +612,11 @@ internal class ChatPipeline(
                     if (!approved) throw CancellationException("已拒绝计算")
                     val result = ToolExecutor.execute(call, approved)
                     rounds += ToolRound(result, text, signature)
-                    val trace = rounds.map { it.result }.traceJson()
+                    val trace = rounds.map { round ->
+                        val completed = round.result
+                        ToolRecord("chatme", ToolRegistry.calculator.name, completed.call.id,
+                            "计算器 · ${completed.call.expression}", completed.value)
+                    }.traceJson()
                     pending.assistant = reply.copy(toolTrace = trace)
                     if (text.isNotBlank()) full.append("\n\n")
                     updateSession(sessionKey) { current -> current.copy(messages = current.messages.map {

@@ -1,9 +1,5 @@
 package app.chatme.data
 
-import app.chatme.net.readTrace
-import app.chatme.net.toolLabels
-import app.chatme.net.traceJson
-
 import androidx.room.withTransaction
 import app.chatme.core.Json
 import app.chatme.net.modelsUrl
@@ -12,8 +8,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
-const val BACKUP_FORMAT_V1 = "chatme_backup_v1"
-const val CONVERSATION_EXPORT_FORMAT_V1 = "chatme_conversation_v1"
+const val BACKUP_FORMAT_V2 = "chatme_backup_v2"
+const val CONVERSATION_EXPORT_FORMAT_V2 = "chatme_conversation_v2"
+
+// Never serialize arbitrary exception details, server text or credentials.
+private val safeFailure = Regex("HTTP [1-5][0-9]{2}|网络读写超时|无法解析服务地址|网络连接中断|服务返回流式错误|请求失败")
+private fun MessageEntity.exportFailure(): String? = if (role == "assistant" && status == "failed") {
+    failureSummary?.takeIf(safeFailure::matches) ?: "请求失败"
+} else null
 const val MAX_BACKUP_CHARS = 20 * 1024 * 1024
 
 private val VALID_ROLES = setOf("user", "assistant")
@@ -75,7 +77,8 @@ fun exportConversationMarkdown(
             append("<details>\n<summary>思考过程</summary>\n\n")
             append(msg.reasoning.trim()).append("\n\n</details>\n\n")
         }
-        if (msg.toolTrace != "[]") append(msg.toolTrace.toolLabels()).append("\n\n")
+        if (msg.toolTrace != "[]") append(msg.toolLabels().prependIndent()).append("\n\n")
+        msg.exportFailure()?.let { append(it).append("\n\n") }
         if (msg.text.isNotEmpty()) {
             append(msg.text).append("\n")
         }
@@ -104,8 +107,8 @@ fun exportConversationJson(
     exportedAt: Long = System.currentTimeMillis(),
 ): String = buildString {
     val attachmentsByMessage = export.attachments.groupBy { it.messageId }
-    append("{\"format\":").appendJson(CONVERSATION_EXPORT_FORMAT_V1)
-    append(",\"version\":1")
+    append("{\"format\":").appendJson(CONVERSATION_EXPORT_FORMAT_V2)
+    append(",\"version\":2")
     append(",\"exportedAt\":").append(exportedAt)
     append(",\"conversationId\":").appendNullableJson(conversationId)
     append(",\"title\":").appendJson(title.trim().ifEmpty { "ChatMe 对话" })
@@ -118,7 +121,8 @@ fun exportConversationJson(
         append(",\"role\":").appendJson(msg.role)
         append(",\"text\":").appendJson(msg.text)
         append(",\"reasoning\":").appendJson(msg.reasoning)
-        if (msg.toolTrace != "[]") append(",\"toolTrace\":").append(msg.toolTrace)
+        if (msg.toolTrace != "[]") append(",\"toolTrace\":").append(msg.history().traceJson())
+        msg.exportFailure()?.let { append(",\"failureSummary\":").appendJson(it) }
         append(",\"status\":").appendJson(msg.status)
         append(",\"createdAt\":").append(msg.createdAt)
         append(",\"promptTokens\":").append(msg.promptTokens?.toString() ?: "null")
@@ -168,8 +172,8 @@ suspend fun exportKeylessBackup(
     }
 
 fun serializeKeylessBackup(backup: KeylessBackup): String = buildString {
-    append("{\"format\":").appendJson(BACKUP_FORMAT_V1)
-    append(",\"version\":1")
+    append("{\"format\":").appendJson(BACKUP_FORMAT_V2)
+    append(",\"version\":2")
     append(",\"includesKeys\":false")
     append(",\"exportedAt\":").append(backup.exportedAt)
 
@@ -237,7 +241,8 @@ fun serializeKeylessBackup(backup: KeylessBackup): String = buildString {
         append(",\"active\":").append(m.active)
         append(",\"status\":").appendJson(m.status)
         append(",\"reasoning\":").appendJson(m.reasoning)
-        if (m.toolTrace != "[]") append(",\"toolTrace\":").append(m.toolTrace)
+        if (m.toolTrace != "[]") append(",\"toolTrace\":").append(m.history().traceJson())
+        m.exportFailure()?.let { append(",\"failureSummary\":").appendJson(it) }
         append(",\"promptTokens\":").append(m.promptTokens?.toString() ?: "null")
         append(",\"completionTokens\":").append(m.completionTokens?.toString() ?: "null")
         append(",\"actualModelId\":").appendNullableJson(m.actualModelId)
@@ -328,11 +333,10 @@ private fun validateBackupBranches(conversations: List<ConversationEntity>, mess
 
 fun parseKeylessBackup(rawJson: String): KeylessBackup {
     checkBackupSize(rawJson)
-    val root = Json.parse(rawJson) as? Json.Obj ?: error("备份文件不是有效的 JSON 对象")
+    val root = Json.parse(rawJson, uniqueKeys = true) as? Json.Obj ?: error("备份文件不是有效的 JSON 对象")
     val format = root.reqString("format")
-    require(format == BACKUP_FORMAT_V1) { "不支持的备份格式：$format" }
-    val version = root.reqLong("version")
-    require(version == 1L) { "不支持的备份版本：$version" }
+    require(format == BACKUP_FORMAT_V2) { "不支持的备份格式：$format" }
+    require(root.map["version"] == Json.Num(2.0)) { "不支持的备份版本" }
     require(root.optBool("includesKeys") != true) { "仅支持无密钥备份" }
     val exportedAt = root.optLong("exportedAt") ?: 0L
 
@@ -410,6 +414,9 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
             active = o.optBool("active") ?: true,
             status = status,
             reasoning = o.optString("reasoning") ?: "",
+            failureSummary = o.optString("failureSummary")?.also {
+                require(role == "assistant" && status == "failed" && safeFailure.matches(it)) { "失败摘要无效" }
+            },
             toolTrace = if ("toolTrace" in o.map) {
                 require(role == "assistant") { "只有助手回复可含工具记录" }
                 readTrace(o.reqArray("toolTrace")).traceJson()
@@ -533,7 +540,7 @@ suspend fun importKeylessBackup(db: AppDb, rawJson: String): BackupSummary =
 private fun StringBuilder.appendNullableJson(value: String?): StringBuilder =
     if (value == null) append("null") else appendJson(value)
 
-private fun StringBuilder.appendJson(value: String): StringBuilder {
+internal fun StringBuilder.appendJson(value: String): StringBuilder {
     append('"')
     for (ch in value) {
         when (ch) {

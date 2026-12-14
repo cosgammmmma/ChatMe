@@ -36,10 +36,7 @@ data class ToolCall internal constructor(
     internal val arguments get() = """{"a":"${a.toPlainString()}","op":"$op","b":"${b.toPlainString()}"}"""
 }
 
-data class ToolResult internal constructor(val call: ToolCall, val value: String) {
-    val label get() = "计算器 · ${call.expression} = $value"
-    internal fun json() = """{"id":"${call.id}","name":"calculator","arguments":${call.arguments},"result":"$value"}"""
-}
+data class ToolResult internal constructor(val call: ToolCall, val value: String)
 
 internal object ToolExecutor {
     fun execute(call: ToolCall, approved: Boolean): ToolResult {
@@ -54,20 +51,3 @@ internal object ToolExecutor {
         return ToolResult(call, result.stripTrailingZeros().toPlainString())
     }
 }
-
-internal fun List<ToolResult>.traceJson() = joinToString(",", "[", "]") { it.json() }
-
-// Backup records are inert: never dispatch restored arguments to the executor.
-internal fun readTrace(items: List<Json>): List<ToolResult> {
-    require(items.size <= ToolRegistry.MAX_ROUNDS) { "计算记录过多" }
-    val ids = mutableSetOf<String>()
-    return items.map {
-        val row = it as? Json.Obj ?: error("计算记录无效")
-        val call = ToolRegistry.parse(row.string("id"), row.string("name"), row.map["arguments"] as? Json.Obj ?: error("缺少参数"))
-        val value = row.string("result")
-        require(ids.add(call.id) && value.length <= 96 && value.matches(Regex("-?[0-9]+(\\.[0-9]+)?"))) { "计算记录无效" }
-        ToolResult(call, value)
-    }
-}
-
-internal fun String.toolLabels() = readTrace((Json.parse(this) as Json.Arr).items).joinToString("\n") { it.label }

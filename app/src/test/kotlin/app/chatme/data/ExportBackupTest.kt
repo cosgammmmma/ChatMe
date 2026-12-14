@@ -7,7 +7,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ExportBackupTest {
-    private val trace = """[{"id":"calc1","name":"calculator","arguments":{"a":"6","op":"*","b":"7"},"result":"42"}]"""
+    private val trace = """[{"version":1,"source":"chatme","tool":"calculator","id":"calc1","summary":"计算器 · 6 * 7","result":"42"}]"""
     @Test
     fun parsesAndValidatesChatParameters() {
         val empty = ChatParameters.parse("", "", "", "")
@@ -74,7 +74,7 @@ class ExportBackupTest {
         val json = exportConversationJson("c1", "季度复盘", "保持简明", branch, exportedAt = 999L)
         assertFalse(json.contains("/data/user/0"))
         val parsed = Json.parse(json) as Json.Obj
-        assertEquals(CONVERSATION_EXPORT_FORMAT_V1, (parsed.map["format"] as Json.Str).value)
+        assertEquals("chatme_conversation_v2", (parsed.map["format"] as Json.Str).value)
         val arr = parsed.map["messages"] as Json.Arr
         assertEquals(2, arr.items.size)
         val second = arr.items[1] as Json.Obj
@@ -143,7 +143,8 @@ class ExportBackupTest {
         assertTrue(json.contains("\"includesKeys\":false"))
         val restored = parseKeylessBackup(json)
         assertEquals(trace, restored.messages.last().toolTrace)
-        assertThrows(IllegalArgumentException::class.java) { parseKeylessBackup(json.replace("calculator", "unknown")) }
+        assertEquals(trace.replace("calculator", "unknown"), parseKeylessBackup(json.replace("calculator", "unknown")).messages.last().toolTrace)
+        assertThrows(IllegalArgumentException::class.java) { parseKeylessBackup(json.replace("\"version\":1", "\"version\":99")) }
         assertEquals(backup.providers, restored.providers)
         assertEquals(backup.models, restored.models)
         assertEquals(backup.conversations, restored.conversations)
@@ -162,7 +163,7 @@ class ExportBackupTest {
         assertThrows(IllegalArgumentException::class.java) { parseKeylessBackup(unsafeJson) }
 
         // Reject unsupported version
-        val badVersion = json.replace("\"version\":1", "\"version\":99")
+        val badVersion = json.replace("\"version\":2", "\"version\":99")
         assertThrows(IllegalArgumentException::class.java) { parseKeylessBackup(badVersion) }
 
         // Unknown setting keys are ignored on restore

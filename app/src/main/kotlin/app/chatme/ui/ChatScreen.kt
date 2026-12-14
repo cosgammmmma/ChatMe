@@ -1,7 +1,7 @@
 package app.chatme.ui
 
 import app.chatme.net.ToolCall
-import app.chatme.net.toolLabels
+import app.chatme.data.toolLabels
 
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -388,7 +388,9 @@ internal fun ChatScreen(
                     items(state.messages, key = { it.id }) { message ->
                         val branch = state.branches[message.id]
                         if (message.toolTrace != "[]") {
-                            Text(remember(message.toolTrace) { message.toolTrace.toolLabels() },
+                            Text(remember(message.role, message.toolTrace) {
+                                try { message.toolLabels() } catch (_: Exception) { "工具记录损坏或版本不受支持" }
+                            },
                                 color = colors.primary, style = MaterialTheme.typography.bodyMedium)
                         }
                         MessageBubble(
