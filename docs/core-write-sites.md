@@ -1,5 +1,26 @@
 # Core 1.0 · 写入点清单
 
+## Session 7 · 从生产落点反查（Room 13）
+
+范围为 `app/src/main` 的 DAO/SQL、Room 事务、文件、偏好及密钥操作；按 `Daos`、`Prompts` 的修改方法反向查调用，同时查 `execSQL`、`withTransaction`、文件流、移动和删除。以下表格更新 Session 6 清单。`W` = `Admission.write` 登记至 finally，`S` = W 内 `SessionWrites` 串行，`R` = 独占恢复，`A` = 活跃任务阻止恢复。S 不替代 Room 事务。直接 DAO、其他进程和另一库实例不获自动保护。
+
+| 落点及实际所有者 | 准入、失效和失败策略 | 验证锚点 |
+|---|---|---|
+| `AppDb` SQL、默认 Prompt；`ChatMeApp → recoverStorage` interruptUnfinished/deleteOrphanAttachments | 建库迁移及启动专用，ready 前拒绝普通写；事务后扫描孤儿，失败保持关闭 | MigrationTest、Phase2DataTest |
+| `ChatViewModel` upsertConversation、updateDraft、clearDraftAttachments、upsertAttachment、KEY_LAST_CHAT | S，输入事务；同步同库同会话增量，删除封 ID；落盘异常提示并留输入。重开在 S 外读文件，S 内核对附件及代次 | peerCannotRelabelOldInputOrEraseAttachments、draftFailureDoesNotEraseInput |
+| `ChatViewModel` updateTitle/updateSystemPrompt/updateSelectionWithRoute；`BranchTree.syncActiveBranch` deactivateAllMessages/activateMessages/updateCurrentLeaf | S，按原目标更新，切叶与删子树在事务中；运行中限制切叶，读失败显示错误 | ChatViewModelTest、Phase5BranchIntegrationTest |
+| `ChatPipeline` 三入口 insertMessage、首发建会话/标题、consumeDraft、deleteDraftAttachment、upsertAttachment、切叶 | A + S，复查原叶、输入修订、模型与服务；短事务提交后立即接管，不补建终态，失败时只回填未改输入 | stopAtCommitBoundaryFinalizesOnceWithoutStartingNetwork、分支与附件测试 |
+| 同任务 checkpoint、finish；retrySave | 检查点 A + 任务内串行；终写 S + 原会话、回复、角色、streaming 条件。失败 unsaved 禁生成和恢复，重试在 S 内复核身份，删除成功作废 | checkpointFailureTerminatesAndLateWritesCannotResurrect、finalWriteFailureIsVisibleAndDoesNotPretendToComplete |
+| VM deleteAttachments/deleteMessages/deleteConversation、deleteAttachmentsForMessages/deleteMessagesByIds、放弃空会话 | 删除 W 内等终写再 S，子树 S；事务后清文件，失败解除封锁；空会话先查无持久行 | failedDeleteKeepsInputAndReopensWrites、Phase5BranchIntegrationTest |
+| `Picked` 复制、`DocumentParser` 派生图、`ChatAttachments` 登记、`AttachmentFiles` 删除 | 临时文件归创建者，解析在 S 外；S 下复核登记、最后引用；预览/缩略图、配置、发送等读者阻止删除。跳过孤儿留待启动；清理失败不回滚已提交行 | pausedOcrDoesNotBlockDraftOrResurrectRemovedSource、draftFileLivesUntilLastOwnerReleasesIt |
+| `SettingsScreen → Phase2Settings` 默认三项、参数四项、全局 Prompt、模型 upsert/setHidden/deleteModel、路由 upsertMode/deleteMode/deleteCasesForMode/upsertCases | 表单代次 W，数据层 setting 登记，批量事务失败回滚；`Root → PromptScreen` insert/edit/setEnabled/delete 同样按表单代次 W | Phase2DataTest、BackupRecoveryTest；未逐表单做 Compose 回放 |
+| `ProviderSettings` 服务 upsert/delete、模型 markAllMissing/deleteForProvider、Keys.put/delete/reset；`Refresh` 模型 upsert/markMissingByRemoteIds | W 后服务锁；变更使绑定失效，库失败补偿密钥，补偿失败显式提示。刷新网络在门外，W 复核原代次与绑定。`mergeModels` 直接入口供测试 | Phase2DataTest、Phase4IntegrationTest |
+| `HostModelService` last_plugin_usage | invoke 取票，网络后 W；恢复代次失效拒绝。插件来源修订不在本次完整证明范围 | pluginUsesOnlyConfirmedTextAndCancelsWhenBindingChanges |
+| `ExportBackup.applyRestore` 对服务、模型、会话、消息、设置、路由、Prompt 合并，唯一生产 upsertMessage | R 排除 W/A/unsaved，Room 事务重比预览九组行及 streaming，失败回滚、不增代；取消预览不写；附件原件及草稿不从备份替换 | BackupRecoveryTest、restoreReloadsVisibleBranchWithoutOverwritingDraft |
+| `PluginManager/PluginStore`、`Appearance/StyleImports`、`DocumentWriter/AttachmentPreview` | 独立目录、偏好与用户指定 URI；不在无密钥备份集合，非 R 保护。目录替换、设备偏好 apply 和外部文件写入不是同一事务 | PluginRecoveryTest、TravelsAppearanceTest、Phase4IntegrationTest |
+
+`Admission.editing` 在投影前登记未保存会话，网络失败回填同样登记。`saveInput` 事务或发送消费成功只清匹配修订；删除提交及放弃空会话清理标记。R 拒绝尚未保存的编辑。快速会话切换在锁外等待保存任务，原会话及修订仍匹配才继续；失败保留输入并提示。见 `draftFailureDoesNotEraseInput`、`failedFirstDraftCannotBeDiscardedByNavigation`。标记不提供进程死亡后的持久性。
+
 ## Session 6 · 2C 实际写者（`db6d511`）
 
 以下覆盖当前生产入口，后面的 2A 行号仅作历史对照。`AppDb.admission` 按打开的库实例共享；正式应用由 `ChatMeApp` 持有唯一实例。普通写登记计数，恢复忙时拒绝，成功递增恢复代次。`SessionWrites` 在登记期间串行会话命令；准入监视器只保护资格转换，不持有到 IO、网络、等待授权或 Job.join。Room 原始 DAO 是内部存储原语，直接调用并不会自动取得资格。
