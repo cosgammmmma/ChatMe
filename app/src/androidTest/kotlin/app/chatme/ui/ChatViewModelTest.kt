@@ -181,6 +181,52 @@ class ChatViewModelTest {
         assertFalse(vm.state.value.sending)
     }
 
+    @Test fun responseCompletesInOriginalBranchWhileBrowsingElsewhere() = runBlocking {
+        open("a")
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                check(release.await(5, TimeUnit.SECONDS))
+                return MockResponse().setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"only A\"}}]}\n\ndata: [DONE]\n\n")
+            }
+        }
+        withContext(Dispatchers.Main) { vm.editDraft("A"); vm.send() }
+        checkNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+        val replyId = checkNotNull(vm.activeRun.value).replyId
+        open("b")
+        withContext(Dispatchers.Main) { vm.editDraft("B"); vm.send() }
+        assertTrue(vm.state.value.sending)
+        release.countDown()
+        val other = waitFor { !it.sending }
+        assertEquals("B", other.draft)
+        assertTrue(other.messages.isEmpty())
+        assertTrue(db.chat().messages("b").isEmpty())
+        open("a")
+        assertEquals(replyId, vm.state.value.currentLeafId)
+        assertEquals("only A", vm.state.value.messages.last().text)
+        assertEquals("complete", db.chat().messages("a").last().status)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun failedDeleteKeepsInputAndReopensWrites() = runBlocking {
+        open("a")
+        withContext(Dispatchers.Main) { vm.editDraft("before") }
+        attach("a", "keep.txt")
+        val file = vm.state.value.pending.single()
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_delete BEFORE DELETE ON conversations BEGIN SELECT RAISE(ABORT,'delete'); END")
+        withContext(Dispatchers.Main) { vm.deleteChat("a") }
+        val current = waitFor { it.notice.contains("删除对话失败") }
+        assertEquals("a", current.conversationId)
+        assertEquals("before", current.draft)
+        assertEquals(file, current.pending.single())
+        assertTrue(File(file.path).exists())
+        assertEquals(file.path, db.chat().attachments("a").single().localPath)
+        withContext(Dispatchers.Main) { vm.editDraft("after") }
+        waitFor { it.conversations.any { chat -> chat.id == "a" && chat.draftText == "after" } }
+        assertEquals("after", db.chat().conversation("a")!!.draftText)
+    }
+
     @Test fun twoViewModelsShareAdmissionAndStartupFence() = runBlocking {
         open("a")
         val other = withContext(Dispatchers.Main) {
@@ -526,6 +572,13 @@ class ChatViewModelTest {
         assertEquals("unsaved", result.status)
         assertEquals("result", result.text)
         assertEquals("streaming", db.chat().messages("a").last().status)
+        open("b")
+        open("a")
+        assertEquals(result, vm.state.value.messages.last())
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_final")
+        withContext(Dispatchers.Main) { vm.retrySave(checkNotNull(vm.unsaved.value)) }
+        waitFor { it.notice == "回复已保存" }
+        assertEquals(result.copy(status = "complete"), db.chat().messages("a").last())
         assertEquals(1, server.requestCount)
     }
 

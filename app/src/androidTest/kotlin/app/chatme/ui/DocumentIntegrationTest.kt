@@ -237,11 +237,12 @@ class DocumentIntegrationTest {
             db.models().upsert(listOf(textOnly, unknownVision))
             db.chat().upsertConversation(ConversationEntity("c", "文档测试", "p", "m-no", 1, 1))
 
-            val vm = withContext(Dispatchers.Main) {
+            suspend fun freshVm() = withContext(Dispatchers.Main) {
                 ChatViewModel(db, api, { "key" }, { "" }, pickedDir, { "" }, ocr = { "模拟OCR正文" }).also {
                     store.put("chat", it)
                 }
             }
+            var vm = freshVm()
             withContext(Dispatchers.Main) { vm.open("c") }
             withTimeout(5000) { vm.state.first { it.conversationId == "c" && !it.loading && !it.recovering } }
 
@@ -254,6 +255,13 @@ class DocumentIntegrationTest {
                 val s = vm.state.first { it.pending.any { f -> f.path == docxFile.path } || it.notice.isNotEmpty() }
                 assertTrue("Expected DOCX attached, notice=${s.notice}", s.pending.any { f -> f.path == docxFile.path })
             }
+            withContext(Dispatchers.Main) { vm.configureDocument(docxFile.path, PdfMode.TEXT, "2") }
+            withTimeout(5000) { vm.state.first { !it.importing && it.pending.single().doc?.selectedUnits == listOf(2) } }
+            store.clearAndJoin()
+            vm = freshVm()
+            val restoredDoc = withTimeout(5000) { vm.state.first { !it.loading && it.conversationId == "c" } }.pending.single()
+            assertEquals(listOf(2), restoredDoc.doc!!.selectedUnits)
+            assertFalse(restoredDoc.text!!.contains("需求标题"))
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"content\":\"已读\"}}]}\n\ndata: [DONE]\n\n"))
             withContext(Dispatchers.Main) { vm.send() }
             withTimeout(5000) { vm.state.first { !it.sending && it.messages.size == 2 } }
@@ -274,6 +282,12 @@ class DocumentIntegrationTest {
                 vm.state.first { s -> !s.importing && s.pending.any { it.path == scanned.path && it.doc?.pdfMode == PdfMode.IMAGES && it.doc.ready } }
             }
             val renderedPath = withImg.pending.single { it.path == scanned.path }.doc!!.renderedImages.single()
+            assertTrue(File(renderedPath).exists())
+            store.clearAndJoin()
+            app.chatme.data.recoverStorage(db, pickedDir)
+            vm = freshVm()
+            val restoredPdf = withTimeout(5000) { vm.state.first { !it.loading && it.conversationId == "c" } }.pending.single()
+            assertEquals(withImg.pending.single().doc, restoredPdf.doc)
             assertTrue(File(renderedPath).exists())
 
             withContext(Dispatchers.Main) { vm.send() }

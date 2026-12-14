@@ -59,11 +59,13 @@ internal class Admission {
     fun revision(id: String) = revisions[id] ?: 0L
     fun edited(id: String) { revisions[id] = revision(id) + 1 }
     val active = MutableStateFlow<ReplyRun?>(null)
+    val unsaved = MutableStateFlow<MessageEntity?>(null)
     @Volatile var ready = true
     val bindings = mutableMapOf<String, Long>() // guarded by providerWrites
     @Volatile var keyEpoch = 0L
 
-    @Synchronized fun claim(run: ReplyRun): Boolean = ready && !restoring && run.session !in deleted && active.compareAndSet(null, run)
+    @Synchronized fun claim(run: ReplyRun): Boolean = ready && !restoring && unsaved.value == null &&
+        run.session !in deleted && active.compareAndSet(null, run)
     fun release(run: ReplyRun) = active.compareAndSet(run, null)
 }
 

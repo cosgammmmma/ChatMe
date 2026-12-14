@@ -656,6 +656,30 @@ internal class ChatPipeline(
         }
     }
 
+    private suspend fun finish(row: MessageEntity) = writes.withLock {
+        check(db.chat().finish(row.conversationId, row.id, row.text, row.reasoning, row.toolTrace,
+            row.status, row.promptTokens, row.completionTokens, row.failureSummary) == 1) { "回复已失效" }
+    }
+
+    fun retrySave(row: MessageEntity) {
+        if (isSending || db.admission.unsaved.value !== row) return
+        scope.launch {
+            try {
+                withContext(NonCancellable) {
+                    finish(row)
+                    db.admission.unsaved.compareAndSet(row, null)
+                    updateSession(row.conversationId) { current ->
+                        current.copy(notice = "回复已保存", messages = current.messages.map { if (it.id == row.id) row else it })
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notice(row.conversationId, "本地保存失败：${e.message}")
+            }
+        }
+    }
+
     private suspend fun finalizeReply(
         snapshot: ChatState,
         assistant: MessageEntity?,
@@ -669,17 +693,13 @@ internal class ChatPipeline(
     ) {
         withContext(NonCancellable) {
             var failure = initialFailure
-            var saved = false
+            val terminal = assistant?.copy(text = full.toString(), reasoning = fullReasoning.toString(), status = status,
+                promptTokens = usage?.promptTokens, completionTokens = usage?.completionTokens)
             try {
-                assistant?.let {
-                    writes.withLock {
-                        check(db.chat().finish(it.conversationId, it.id, full.toString(), fullReasoning.toString(),
-                            it.toolTrace, status, usage?.promptTokens, usage?.completionTokens, it.failureSummary) == 1) { "回复已失效" }
-                        saved = true
-                    }
-                }
+                terminal?.let { finish(it) }
             } catch (e: Exception) {
-                failure = "保存回复失败，内容未保存，请复制正文后重启以恢复检查点：${e.message}"
+                db.admission.unsaved.value = terminal
+                failure = "回复未保存，请重试本地保存：${e.message}"
             }
             if (initialFailure != null && restoreDraftOnFailure) restoreInput(snapshot)
             if (persistDraft) {
@@ -693,18 +713,10 @@ internal class ChatPipeline(
                 it.copy(
                     notice = failure ?: it.notice,
                     messages = it.messages.map { message ->
-                        if (message.id == assistant?.id) {
-                            message.copy(
-                                toolTrace = assistant.toolTrace,
-                                failureSummary = assistant.failureSummary,
-                                text = full.toString(),
-                                reasoning = fullReasoning.toString(),
-                                status = if (saved) status else "unsaved",
-                                promptTokens = usage?.promptTokens,
-                                completionTokens = usage?.completionTokens,
-                            )
-                        } else {
-                            message
+                        when {
+                            terminal == null || message.id != terminal.id -> message
+                            db.admission.unsaved.value === terminal -> terminal.copy(status = "unsaved")
+                            else -> terminal
                         }
                     },
                 )

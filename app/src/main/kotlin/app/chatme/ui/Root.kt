@@ -56,6 +56,7 @@ fun Root(app: ChatMeApp) {
     val vm: ChatViewModel = viewModel(factory = ChatViewModel.factory(app))
     val state by vm.state.collectAsState()
     val run by vm.activeRun.collectAsState()
+    val unsaved by vm.unsaved.collectAsState()
     if (!app.db.admission.ready) {
         Text(state.notice.ifBlank { "正在恢复本地数据…" })
         return
@@ -117,6 +118,12 @@ fun Root(app: ChatMeApp) {
                 containerColor = Color.Transparent,
                 contentColor = MaterialTheme.colorScheme.onBackground,
                 bottomBar = {
+                    unsaved?.let { row ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { vm.open(row.conversationId, row.id) }) { Text("回复未保存 · 查看") }
+                            TextButton(onClick = { vm.retrySave(row) }, enabled = run == null) { Text("重试本地保存") }
+                        }
+                    }
                     run?.session?.takeIf { it != state.sessionKey }?.let { owner ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { vm.open(owner) }) { Text("其他会话正在生成 · 返回原会话") }

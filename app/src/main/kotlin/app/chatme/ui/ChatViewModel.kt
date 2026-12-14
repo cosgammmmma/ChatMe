@@ -85,6 +85,7 @@ class ChatViewModel internal constructor(
     private var loadJob: Job? = null
     private val writes = db.admission.writes
     internal val activeRun = db.admission.active
+    internal val unsaved = db.admission.unsaved
     private val inputs = mutableMapOf<String, SessionInput>()
     private val deletedSessions = db.admission.deleted
 
@@ -368,7 +369,9 @@ class ChatViewModel internal constructor(
                     } else {
                         conversation.currentLeafId
                     }
-                    val path = resolveBranchPath(allMessages, preferredLeaf)
+                    val path = resolveBranchPath(allMessages, preferredLeaf).map { row ->
+                        unsaved.value?.takeIf { it.id == row.id }?.copy(status = "unsaved") ?: row
+                    }
                     val leafId = path.lastOrNull()?.id
                     if (targetMessageId != null && leafId != null && leafId != conversation.currentLeafId) {
                         db.withTransaction {
@@ -708,14 +711,15 @@ class ChatViewModel internal constructor(
     }
 
     fun deleteChat(id: String) {
-        if (!db.admission.ready) return
-        deletedSessions.add(id)
+        if (!db.admission.ready || db.admission.restoring || !deletedSessions.add(id)) return
         val activeSend = streamer.cancelForSession(id)
         val pendingSnapshot = if (_state.value.sessionKey == id) _state.value.pending else emptyList()
         viewModelScope.launch {
+            var committed = false
             try {
-                activeSend?.join()
-                writes.withLock {
+                db.admission.write {
+                    activeSend?.join()
+                    writes.withLock { withContext(kotlinx.coroutines.NonCancellable) {
                     val files = db.chat().attachments(id)
                     val inputFiles = inputs[id]?.files.orEmpty() + pendingSnapshot
                     db.withTransaction {
@@ -723,20 +727,26 @@ class ChatViewModel internal constructor(
                         db.chat().deleteMessages(id)
                         db.chat().deleteConversation(id)
                     }
+                    committed = true
+                    if (unsaved.value?.conversationId == id) unsaved.value = null
                     if (_state.value.sessionKey == id) newChat()
                     inputs.remove(id)
                     cleanupUnusedFiles(db, pickedDir, files.map { it.localPath } + inputFiles.flatMap { it.allLocalPaths() })
+                    } }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (db.chat().conversation(id) != null) deletedSessions.remove(id)
-                _state.update { it.copy(notice = "删除对话失败：${e.message}") }
+                val reason = if (committed) "对话已删除，文件清理失败" else "删除对话失败"
+                _state.update { it.copy(notice = "$reason：${e.message}") }
+            } finally {
+                if (!committed) deletedSessions.remove(id)
             }
         }
     }
 
     fun stop() = streamer.stop()
+    internal fun retrySave(row: MessageEntity) = streamer.retrySave(row)
 
     fun toggleCalculator() = _state.update { if (it.sending) it else it.copy(calculator = !it.calculator) }
 
@@ -787,11 +797,11 @@ class ChatViewModel internal constructor(
     fun deleteMessage(messageId: String) {
         val snapshot = _state.value
         val id = snapshot.conversationId ?: return
-        if (snapshot.recovering || snapshot.loading || snapshot.sending || streamer.isSending) return
+        if (snapshot.recovering || snapshot.loading || streamer.isSendingSession(id)) return
         viewModelScope.launch {
             try {
                 writes.withLock {
-                    if (id in deletedSessions) return@withLock
+                    if (id in deletedSessions || streamer.isSendingSession(id)) return@withLock
                     val allMessages = db.chat().messages(id)
                     val deletedIds = subtreeIds(allMessages, messageId)
                     if (deletedIds.isEmpty()) return@withLock
@@ -811,8 +821,8 @@ class ChatViewModel internal constructor(
                         }
                         syncActiveBranch(db.chat(), id, newPath.map { it.id }, actualLeafId, now)
                     }
-                    val remainingAttachments = db.chat().attachments(id)
-                    cleanupUnusedFiles(db, pickedDir, removedPaths)
+                    if (unsaved.value?.id in deletedIds) unsaved.value = null
+                    val remainingAttachments = allAttachments.filterNot { it.messageId in deletedIds }
                     updateSession(snapshot.sessionKey) {
                         it.copy(
                             messages = newPath,
@@ -822,6 +832,7 @@ class ChatViewModel internal constructor(
                             notice = "",
                         )
                     }
+                    cleanupUnusedFiles(db, pickedDir, removedPaths)
                 }
             } catch (e: CancellationException) {
                 throw e
