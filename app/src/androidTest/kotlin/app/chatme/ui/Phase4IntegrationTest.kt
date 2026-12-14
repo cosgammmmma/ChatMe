@@ -25,7 +25,6 @@ import app.chatme.data.recoverStorage
 import app.chatme.data.saveChatParameters
 import app.chatme.data.serializeKeylessBackup
 import app.chatme.net.Api
-import io.ratex.RaTeXRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -415,7 +414,7 @@ class Phase4IntegrationTest {
         val blockRes = renderLatexCached(context, """\int_0^1 \frac{x^2}{2}\,dx = \frac{1}{6}""", displayMode = true, colorArgb = Color.BLACK)
         assertTrue("expected block LaTeX Ready, got $blockRes", blockRes is MathRenderResult.Ready)
 
-        val renderer = RaTeXRenderer((blockRes as MathRenderResult.Ready).displayList, 36f)
+        val renderer = (inlineRes as MathRenderResult.Ready).renderer(36f)
         assertTrue(renderer.widthPx > 0f)
         assertTrue(renderer.totalHeightPx > 0f)
         val bitmap = Bitmap.createBitmap(
@@ -425,6 +424,9 @@ class Phase4IntegrationTest {
         )
         try {
             renderer.draw(Canvas(bitmap))
+            assertTrue("Glyph-only formula rendered blank", (0 until bitmap.height).any { y ->
+                (0 until bitmap.width).any { x -> bitmap.getPixel(x, y) != Color.TRANSPARENT }
+            })
         } finally {
             bitmap.recycle()
         }

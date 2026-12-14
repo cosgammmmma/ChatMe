@@ -75,7 +75,9 @@ import kotlinx.coroutines.withContext
 import kotlin.math.ceil
 
 internal sealed interface MathRenderResult {
-    data class Ready(val displayList: DisplayList) : MathRenderResult
+    data class Ready(val displayList: DisplayList) : MathRenderResult {
+        fun renderer(fontSizePx: Float) = io.ratex.RaTeXRenderer(displayList, fontSizePx, RaTeXFontLoader::getTypeface)
+    }
     data class Failed(val reason: String) : MathRenderResult
 }
 
@@ -376,7 +378,7 @@ private fun BlockMathView(latex: String, cacheable: Boolean) {
     when (val current = state) {
         is MathRenderResult.Ready -> {
             val renderer = remember(current.displayList, fontSizePx) {
-                io.ratex.RaTeXRenderer(current.displayList, fontSizePx)
+                current.renderer(fontSizePx)
             }
             val widthDp = with(density) { ceil(renderer.widthPx.toDouble()).toFloat().coerceAtLeast(1f).toDp() }
             val heightDp = with(density) { ceil(renderer.totalHeightPx.toDouble()).toFloat().coerceAtLeast(1f).toDp() }
@@ -459,7 +461,7 @@ private fun InlineFlowText(inlines: List<MdInline>, style: TextStyle, cacheable:
         val map = LinkedHashMap<String, InlineTextContent>()
         inlineFormulas.forEachIndexed { idx, latex ->
             val ready = parsedMath[latex] as? MathRenderResult.Ready ?: return@forEachIndexed
-            val renderer = io.ratex.RaTeXRenderer(ready.displayList, fontSizePx)
+            val renderer = ready.renderer(fontSizePx)
             val widthSp = with(density) { ceil(renderer.widthPx.toDouble()).toFloat().coerceAtLeast(1f).toSp() }
             val heightSp = with(density) { ceil(renderer.totalHeightPx.toDouble()).toFloat().coerceAtLeast(1f).toSp() }
             val id = "math_$idx"
