@@ -6,6 +6,10 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 @Database(
     entities = [
@@ -24,6 +28,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 )
 abstract class AppDb : RoomDatabase() {
     internal val admission = Admission()
+    internal val draftWrites = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    override fun close() {
+        draftWrites.cancel()
+        super.close()
+    }
     abstract fun providers(): ProviderDao
     abstract fun models(): ModelDao
     abstract fun chat(): ChatDao

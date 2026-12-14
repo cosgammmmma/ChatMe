@@ -29,7 +29,7 @@ internal class ChatAttachmentManager(
     private val deletedSessions: Set<String>,
     private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
     private val notice: (String, String) -> Unit,
-    private val saveInput: suspend (String, ChatState, SessionInput?) -> Unit,
+    private val saveInput: suspend (String, ChatState, SessionInput) -> Unit,
 ) {
     private var imports = 0
 

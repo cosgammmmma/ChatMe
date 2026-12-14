@@ -67,7 +67,7 @@ internal suspend fun cleanupUnusedFiles(
     val distinct = candidatePaths.distinct()
     if (distinct.isEmpty()) return
     withContext(Dispatchers.IO) {
-        val retained = (db.chat().attachmentPaths() + extraRetained).mapTo(hashSetOf()) { File(it).canonicalPath }
+        val retained = (db.chat().attachmentPaths() + db.admission.pendingPaths() + extraRetained).mapTo(hashSetOf()) { File(it).canonicalPath }
         for (path in distinct) {
             val key = File(path).canonicalPath
             synchronized(readers) {

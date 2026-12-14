@@ -2,6 +2,7 @@ package app.chatme.ui
 
 import androidx.room.withTransaction
 import app.chatme.data.AppDb
+import app.chatme.data.saveDraft
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.ChatParameters
 import app.chatme.data.ConversationEntity
@@ -62,7 +63,6 @@ internal class ChatPipeline(
     private val deletedSessions: Set<String>,
     private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
     private val notice: (String, String) -> Unit,
-    private val saveInput: suspend (String, ChatState, SessionInput?) -> Unit,
     private val afterCommit: suspend () -> Unit,
 ) {
     private data class SendTarget(
@@ -439,6 +439,10 @@ internal class ChatPipeline(
                 val autoTitle = firstSentenceTitle(snapshot.draft).ifBlank { currentFiles.firstOrNull()?.name?.take(48) ?: "新对话" }
                 writes.withLock {
                     require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
+                    // A failed edit can supersede different text on disk. commit checks the input
+                    // revision before entering Room; newer edits during commit stay queued.
+                    val unsavedInput = db.admission.pendingDraft(id)
+                    check(unsavedInput == null || unsavedInput.row.draftText == snapshot.draft) { "草稿已变化，请重新发送" }
                     val savedAttachments = mutableListOf<AttachmentEntity>()
                     val newPath = currentPath + user + reply
                     commit(reply, sendTarget) {
@@ -466,7 +470,8 @@ internal class ChatPipeline(
                         }
                         db.chat().insertMessage(user)
                         syncActiveBranch(db.chat(), id, newPath.map { it.id }, reply.id, now)
-                        db.chat().consumeDraft(id, snapshot.draft)
+                        val previous = if (unsavedInput != null) existingInTx?.draftText.orEmpty() else snapshot.draft
+                        db.chat().consumeDraft(id, previous)
                         currentFiles.forEach { file ->
                             // Retrying a failed draft gets its own record; the old failed turn stays visible.
                             val attachment = AttachmentEntity(UUID.randomUUID().toString(), user.id, id, file.name, file.mime, file.path, now)
@@ -488,7 +493,7 @@ internal class ChatPipeline(
                         }
                     }
                     val allAfter = allMessages + user + reply
-                    db.admission.draftSaved(id, checkNotNull(revision))
+                    db.admission.draftSaved(id, checkNotNull(revision), filesCommitted = true)
                     updateSession(snapshot.sessionKey) {
                         it.copy(
                             conversationId = id,
@@ -682,9 +687,10 @@ internal class ChatPipeline(
                 try {
                     writes.withLock {
                         if (restoreRevision == db.admission.revision(snapshot.sessionKey)) {
-                            if (!db.admission.editing(snapshot.sessionKey)) return@withLock
+                            val draft = snapshot.draftWrite(snapshot.sessionKey, snapshot.draft, snapshot.pending)
+                            if (!db.admission.editing(draft, snapshot.restoreEpoch)) return@withLock
                             restoreInput(snapshot)
-                            saveInput(snapshot.sessionKey, snapshot, null)
+                            db.saveDraft(draft)
                         }
                     }
                 } catch (e: Exception) {

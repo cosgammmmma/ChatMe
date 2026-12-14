@@ -19,6 +19,9 @@ internal class Approval(val run: ReplyRun, val call: ToolCall) {
     val decision = CompletableDeferred<Boolean>()
 }
 
+// Ordinary typing leaves Room's attachment rows alone. Failed sends must restore them too.
+internal data class PendingDraft(val row: ConversationEntity, val quick: Boolean, val files: List<AttachmentEntity>? = null)
+
 internal class Admission {
     val writes = SessionWrites(this)
     val restored = MutableStateFlow(0L)
@@ -77,20 +80,25 @@ internal class Admission {
         }
     }
     val deleted = mutableSetOf<String>()
-    private val dirtyDrafts = mutableSetOf<String>()
+    private val dirtyDrafts = mutableMapOf<String, PendingDraft>()
     @Synchronized fun draftPending(id: String) = id in dirtyDrafts
-    @Synchronized fun editing(id: String): Boolean {
-        if (!ready || restoring || id in deleted) return false
-        dirtyDrafts.add(id)
+    @Synchronized fun pendingDraft(id: String) = dirtyDrafts[id]
+    @Synchronized fun pendingQuick() = dirtyDrafts.values.firstOrNull { it.quick && it.row.id !in deleted }?.row?.id
+    @Synchronized fun pendingPaths() = dirtyDrafts.values.flatMap { draft -> draft.files.orEmpty().map { it.localPath } }
+    @Synchronized fun editing(draft: PendingDraft, epoch: Long): Boolean {
+        val id = draft.row.id
+        if (!ready || restoring || epoch != restored.value || id in deleted) return false
+        dirtyDrafts[id] = draft.copy(files = draft.files ?: dirtyDrafts[id]?.files)
         edited(id)
         return true
     }
-    @Synchronized fun draftSaved(id: String, expected: Long) {
+    @Synchronized fun draftSaved(id: String, expected: Long, filesCommitted: Boolean = false) {
         if (revision(id) == expected) dirtyDrafts.remove(id)
+        else if (filesCommitted) dirtyDrafts[id]?.let { dirtyDrafts[id] = it.copy(files = null) }
     }
     private val revisions = mutableMapOf<String, Long>()
-    fun revision(id: String) = revisions[id] ?: 0L
-    fun edited(id: String) { revisions[id] = revision(id) + 1 }
+    @Synchronized fun revision(id: String) = revisions[id] ?: 0L
+    @Synchronized fun edited(id: String) { revisions[id] = revision(id) + 1 }
     val active = MutableStateFlow<ReplyRun?>(null)
     val approval = MutableStateFlow<Approval?>(null)
     val unsaved = MutableStateFlow<MessageEntity?>(null)

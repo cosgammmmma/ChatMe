@@ -12,6 +12,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import app.chatme.ChatMeApp
 import app.chatme.data.AppDb
+import app.chatme.data.PendingDraft
+import app.chatme.data.saveDraft
 import app.chatme.data.AppSettingEntity
 import app.chatme.data.KEY_LAST_CHAT
 import app.chatme.data.chatDefaults
@@ -60,8 +62,22 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
+
+internal fun ChatState.draftWrite(id: String, text: String, files: List<PendingFile>? = null): PendingDraft {
+    val now = System.currentTimeMillis()
+    val row = ConversationEntity(id, conversationTitle, providerId, model?.id, now, now, effort, text,
+        systemPrompt = systemPrompt, routeModeId = routeModeId, routeCaseId = routeCaseId)
+    val rows = files?.flatMap { file ->
+        listOf(AttachmentEntity("draft:$id:${file.path}", null, id, file.name, file.mime, file.path, now, file.documentJson())) +
+            file.doc?.renderedImages.orEmpty().map { path ->
+                AttachmentEntity("page:$id:$path", null, id, file.name, "image/png", path, now)
+            }
+    }
+    return PendingDraft(row, conversationId == null && sessionKey == id, rows)
+}
 
 class ChatViewModel internal constructor(
     private val db: AppDb,
@@ -103,7 +119,7 @@ class ChatViewModel internal constructor(
         deletedSessions = deletedSessions,
         updateSession = ::project,
         notice = ::notice,
-        saveInput = ::saveInput,
+        saveInput = { id, selection, input -> db.saveDraft(selection.draftWrite(id, input.text, input.files)) },
     )
 
     private val adapter = ProviderAdapter(api)
@@ -121,7 +137,6 @@ class ChatViewModel internal constructor(
         deletedSessions = deletedSessions,
         updateSession = ::project,
         notice = ::notice,
-        saveInput = ::saveInput,
     )
 
     init {
@@ -193,7 +208,7 @@ class ChatViewModel internal constructor(
             _state.update { it.copy(recovering = recoveryError.isNotEmpty(), notice = recoveryError) }
             if (recoveryError.isEmpty()) {
                 try {
-                    val last = db.chat().lastConversationId(db.settings().get(KEY_LAST_CHAT))
+                    val last = db.admission.pendingQuick() ?: db.chat().lastConversationId(db.settings().get(KEY_LAST_CHAT))
                     val catalog = catalogState.filterNotNull().first()
                     val current = _state.value
                     if (current.sessionKey == initialSession && current.draft.isEmpty() && current.pending.isEmpty() &&
@@ -223,58 +238,7 @@ class ChatViewModel internal constructor(
         inputs[state.sessionKey] = SessionInput(state.draft, state.pending)
     }
 
-    private suspend fun saveInput(session: String, selection: ChatState, replacement: SessionInput? = null) {
-        if (session in deletedSessions) return
-        val current = _state.value
-        val input = replacement ?: if (current.sessionKey == session) SessionInput(current.draft, current.pending) else inputs[session] ?: return
-        val revision = db.admission.revision(session)
-        db.withTransaction {
-            if (db.chat().conversation(session) == null && (input.text.isNotEmpty() || input.files.isNotEmpty())) {
-                val now = System.currentTimeMillis()
-                db.chat().upsertConversation(
-                    ConversationEntity(
-                        session,
-                        selection.conversationTitle,
-                        selection.providerId,
-                        selection.model?.id,
-                        now,
-                        now,
-                        selection.effort,
-                        systemPrompt = selection.systemPrompt,
-                        routeModeId = selection.routeModeId,
-                        routeCaseId = selection.routeCaseId,
-                    ),
-                )
-            }
-            db.chat().updateDraft(session, input.text, System.currentTimeMillis())
-            if (current.conversationId == null && (input.text.isNotEmpty() || input.files.isNotEmpty())) rememberLastChat(session)
-            db.chat().clearDraftAttachments(session)
-            input.files.forEach { file ->
-                db.chat().upsertAttachment(
-                    AttachmentEntity("draft:$session:${file.path}", null, session, file.name, file.mime, file.path, System.currentTimeMillis(), file.documentJson()),
-                )
-                file.doc?.renderedImages?.forEach { path ->
-                    db.chat().upsertAttachment(AttachmentEntity("page:$session:$path", null, session, file.name, "image/png", path, System.currentTimeMillis()))
-                }
-            }
-        }
-        db.admission.draftSaved(session, revision)
-    }
-
     private var draftSave: Job? = null
-
-    private fun persistInput() {
-        val snapshot = _state.value
-        draftSave = viewModelScope.launch {
-            try {
-                writes.withLock { saveInput(snapshot.sessionKey, snapshot) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                notice(snapshot.sessionKey, "草稿保存失败：${e.message}")
-            }
-        }
-    }
 
     private fun leaveConversation(resume: () -> Unit): Boolean {
         val previous = _state.value
@@ -397,7 +361,7 @@ class ChatViewModel internal constructor(
             try {
                 val epoch = db.admission.ticket()
                 while (true) {
-                    val draftRows = db.chat().attachments(id).filter { it.messageId == null }
+                    val draftRows = db.admission.pendingDraft(id)?.files ?: db.chat().attachments(id).filter { it.messageId == null }
                     var attachmentError = ""
                     val files = withContext(Dispatchers.IO) {
                         app.chatme.data.readingFiles(draftRows.map { it.localPath }) {
@@ -432,8 +396,10 @@ class ChatViewModel internal constructor(
     ) = writes.withLock {
         check(db.admission.ticket() == epoch) { "数据已恢复，请重新打开" }
         val attachments = db.chat().attachments(id)
-        if (attachments.filter { it.messageId == null } != draftRows) return@withLock false
-        val conversation = db.chat().conversation(id) ?: error("对话已不存在")
+        val pending = db.admission.pendingDraft(id)
+        if ((pending?.files ?: attachments.filter { it.messageId == null }) != draftRows) return@withLock false
+        val saved = db.chat().conversation(id)
+        val conversation = saved ?: pending?.takeIf { it.quick }?.row ?: error("对话已不存在")
         val allMessages = db.chat().messages(id)
         val preferredLeaf = if (!streamer.isSendingSession(id) && targetMessageId != null && allMessages.any { it.id == targetMessageId }) {
             descendToLeaf(allMessages, targetMessageId)
@@ -462,8 +428,9 @@ class ChatViewModel internal constructor(
         val issue = if (conversation.routeModeId != null) {
             resolveSelectionIssue(conversation.routeModeId, conversation.routeCaseId, routeMode, routeCase, provider, model, effectiveEffort)
         } else selectionIssue(model, effectiveEffort)
-        rememberLastChat(id)
-        val restored = SessionInput(inputs[id]?.text ?: conversation.draftText, files)
+        if (saved != null) rememberLastChat(id)
+        val unsavedDraft = db.admission.pendingDraft(id)
+        val restored = SessionInput(unsavedDraft?.row?.draftText ?: conversation.draftText, files)
         inputs[id] = restored
         updateSession(id) {
             it.copy(
@@ -474,7 +441,8 @@ class ChatViewModel internal constructor(
                 model = model, models = models, effort = effectiveEffort,
                 systemPrompt = conversation.systemPrompt,
                 routeModeId = conversation.routeModeId, routeCaseId = conversation.routeCaseId,
-                loading = false, notice = attachmentError.ifEmpty { issue },
+                conversationId = saved?.id,
+                loading = false, notice = attachmentError.ifEmpty { if (unsavedDraft != null) "草稿尚未保存，请重新编辑保存" else issue },
                 draft = restored.text, pending = restored.files, attachments = historyFiles,
                 currentLeafId = leafId, branches = branches,
             )
@@ -698,9 +666,13 @@ class ChatViewModel internal constructor(
     }
 
     fun editDraft(text: String) {
-        if (_state.value.recovering || _state.value.loading || !db.admission.editing(_state.value.sessionKey)) return
-        project(_state.value.sessionKey) { it.copy(draft = text) }
-        persistInput()
+        val current = _state.value
+        if (!viewModelScope.isActive || current.recovering || current.loading) return
+        val id = current.sessionKey
+        val draft = current.draftWrite(id, text)
+        if (!db.admission.editing(draft, current.restoreEpoch)) return
+        project(id) { it.copy(draft = text) }
+        draftSave = persistInput(db, draft.row)
     }
 
     fun importFiles(session: String, context: Context, uris: List<Uri>, image: Boolean) =
@@ -717,9 +689,8 @@ class ChatViewModel internal constructor(
         viewModelScope.launch {
             try {
                 writes.withLock {
-                    if (db.chat().conversation(session) != null) return@withLock
+                    if (db.chat().conversation(session) != null || db.admission.draftPending(session)) return@withLock
                     deletedSessions.add(session)
-                    db.admission.draftSaved(session, db.admission.revision(session))
                     val inputFiles = inputs.remove(session)?.files.orEmpty()
                     val files = db.chat().attachments(session)
                     db.chat().deleteAttachments(session)
@@ -761,6 +732,7 @@ class ChatViewModel internal constructor(
                         writes.withLock {
                             val files = db.chat().attachments(id)
                             val inputFiles = inputs[id]?.files.orEmpty() + pendingSnapshot
+                            val pendingPaths = db.admission.pendingDraft(id)?.files.orEmpty().map { it.localPath }
                             db.withTransaction {
                                 db.chat().deleteAttachments(id)
                                 db.chat().deleteMessages(id)
@@ -773,7 +745,7 @@ class ChatViewModel internal constructor(
                                 if (vm._state.value.sessionKey == id) vm.newChat()
                                 vm.inputs.remove(id)
                             }
-                            cleanupUnusedFiles(db, pickedDir, files.map { it.localPath } + inputFiles.flatMap { it.allLocalPaths() })
+                            cleanupUnusedFiles(db, pickedDir, files.map { it.localPath } + pendingPaths + inputFiles.flatMap { it.allLocalPaths() })
                         }
                     }
                 }
@@ -930,6 +902,23 @@ class ChatViewModel internal constructor(
 
     companion object {
         private val windows = java.util.Collections.newSetFromMap(java.util.WeakHashMap<ChatViewModel, Boolean>())
+
+        // Queue only a database write, never the originating VM or its ChatState.
+        private fun persistInput(db: AppDb, row: ConversationEntity) = db.draftWrites.launch {
+            val id = row.id
+            try {
+                db.admission.writes.withLock {
+                    val latest = db.admission.pendingDraft(id) ?: return@withLock
+                    if (latest.row === row) db.saveDraft(latest)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (db.admission.pendingDraft(id)?.row === row) {
+                    windows.filter { it.db === db }.forEach { it.notice(id, "草稿保存失败：${e.message}") }
+                }
+            }
+        }
         fun gearsOf(model: ModelEntity?): List<String> = dataGearsOf(model)
 
         internal fun selectionIssue(model: ModelEntity?, effort: String): String =
