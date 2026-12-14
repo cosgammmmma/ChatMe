@@ -1,5 +1,17 @@
 # Core 1.0 · 写入点清单
 
+## Session 7.1 · 从回调到写入（起点 `b7e607a`）
+
+以下补充 Session 7 表。`Root` 用 `key(epoch)` 重建页面不能撤销已交给外部的闭包。`SessionRoot.dispatch` 以该次组合的不可变 `epoch` 登记同步写者，覆盖 Main 上到 VM 的交接；异步任务继续用各自的写登记、任务身份或原票据。不能把 `collectAsState` 的实时值放到迟到的回调里重新读取。
+
+| 生产回调 → 实际提交 | 交错证据（`RestorePageTest`，另标类名除外） |
+|---|---|
+| `ChatScreen` 输入、档位 → `editDraft/persistInput`、`cycleEffort` → 会话行；同门覆盖预览追加、附件配置/移除、发送/编辑/再生成、工具决定、会话提示、切叶、删除、历史、新建、重命名及 ModelPicker 两类选择 | `retainedDraftAndEffort` 保存旧 SetText、OnClick；`admittedPageWriteRefusesRestore` 用 Room 事务挡住真实档位写，预览在阻塞前生成。停止仍按 `ReplyRun` 身份。快速切换等保存后按原代次继续。 |
+| `SettingsScreen` → `ParamsAndDataTab` 全局提示保存/清空、参数保存/重置；`NewChatDefaults` → 默认三项；`PromptScreen.write` → 新增/编辑/启停/删除 | 活表单跨代重放保存、开关，观察拒绝、比较库、重建后写入：`globalPrompt`、`parameters`、`defaults`、`promptSwitch`。默认项也需处理准入抛出的 IllegalStateException。 |
+| `ProvidersAndModelsTab` 模型新增/修改/隐藏/删除、保存服务与自动刷新、手动刷新、删除服务、重置密钥；`RouteModesTab` 保存/删除模式与情况 | `model`、`providerSave`、`refresh`、`route` 回放隐藏、保存服务、刷新、保存模式；`refreshResponseAfterRestore` 等回环收到 GET 再恢复并放行响应，`Refresh.refreshOne` 在合并前核对原票。删除、密钥重置等同门分支按源码检查，未对用户密钥做破坏性回放。 |
+| `ChatScreen` 两个 launcher → `Root.onAttach` → `importFiles` → `storeAttachment`；配置 → `inspectDocx` → `saveInput` | `oldActivityResultCannotConsumeNewPicker` 真实文件契约与 Registry 分发；图片共用 onAttach。`ChatViewModelTest.pausedDocx*` 真实 ZIP 后暂停，复核读者、原对象、删除及代次。 |
+| `ActionDialog` → `HostModelService.invoke` → `last_plugin_usage`；`Root` 未保存栏 → `retrySave` → `finish` | `ChatViewModelTest.pluginPreviewAndLateUsageCannotCrossRestore` 检查来源 `ChatState.restoreEpoch` 和响应提交资格；`unsavedRetryCannotCrossRestore` 验证未决终写拒绝恢复、旧重试不改已恢复的同 ID 行。 |
+
 ## Session 7 · 从生产落点反查（Room 13）
 
 范围为 `app/src/main` 的 DAO/SQL、Room 事务、文件、偏好及密钥操作；按 `Daos`、`Prompts` 的修改方法反向查调用，同时查 `execSQL`、`withTransaction`、文件流、移动和删除。以下表格更新 Session 6 清单。`W` = `Admission.write` 登记至 finally，`S` = W 内 `SessionWrites` 串行，`R` = 独占恢复，`A` = 活跃任务阻止恢复。S 不替代 Room 事务。直接 DAO、其他进程和另一库实例不获自动保护。
