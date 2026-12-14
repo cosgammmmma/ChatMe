@@ -100,6 +100,19 @@ class ChatViewModelTest {
         waitFor { it.conversationId == id && !it.loading }
     }
 
+    @Test fun clearedDraftOwnerMustNotOrphanRestoreFence(): Unit = runBlocking {
+        open("a")
+        db.admission.writes.withLock {
+            withContext(Dispatchers.Main) { vm.editDraft("queued") }
+            assertTrue(db.admission.draftPending("a"))
+            store.clearAndJoin()
+        }
+        store = ViewModelStore()
+        createVm()
+        open("a")
+        assertTrue("draft must be recoverable or fence released", vm.state.value.draft == "queued" || !db.admission.draftPending("a"))
+    }
+
     @Test fun pausedDocxAllowsStopFinishAndRemoval() = pausedDocx("remove")
     @Test fun pausedDocxCannotUndoDelete() = pausedDocx("delete")
     @Test fun pausedDocxCannotUndoNewSelection() = pausedDocx("replace")
