@@ -114,6 +114,45 @@ class ChatViewModelTest {
     }
 
     @Test fun pausedDocxAllowsStopFinishAndRemoval() = pausedDocx("remove")
+
+    @Test fun chatAndRestoreWithoutAnyRegisteredTools(): Unit = runBlocking {
+        suspend fun fresh() {
+            store.clearAndJoin()
+            store = ViewModelStore()
+            withContext(Dispatchers.Main) {
+                vm = ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }, tools = app.chatme.net.ToolRegistry.empty)
+                store.put("chat", vm)
+            }
+        }
+        suspend fun reply(text: String, send: () -> Unit): ChatState {
+            val event = "data: {\"choices\":[{\"delta\":{\"content\":\"$text\"}}]}\n\n"
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(event + "data: [DONE]\n\n"))
+            withContext(Dispatchers.Main) { send() }
+            val end = waitFor { !it.sending && it.messages.lastOrNull()?.text == text }
+            assertFalse(JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8()).has("tools"))
+            return end
+        }
+        fresh()
+        open("b")
+        withContext(Dispatchers.Main) { vm.newChat("Offline") }
+        val id = waitFor { !it.loading && it.conversationTitle == "Offline" && it.conversationId != null }.conversationId!!
+        withContext(Dispatchers.Main) { vm.pickModel("p", "m1") }
+        waitFor { it.model?.id == "m1" }
+        attach(id, "local.txt")
+        val first = reply("alpha") { vm.editDraft("question"); vm.send() }
+        val edit = reply("beta") { vm.editMessage(first.messages.first().id, "edited") }
+        reply("gamma") { vm.regenerate(edit.messages.last().id) }
+        withContext(Dispatchers.Main) { vm.switchBranch(first.messages.last().id) }
+        waitFor { it.messages.lastOrNull()?.text == "alpha" }
+        fresh()
+        open(id)
+        assertTrue(vm.searchHistory("alpha").first().isNotEmpty())
+        val md = vm.state.value.exportSnapshot().format(BuiltInFormat.MARKDOWN).content
+        assertTrue(md.contains("alpha") && !md.contains("gamma"))
+        val raw = app.chatme.data.serializeKeylessBackup(app.chatme.data.exportKeylessBackup(db))
+        vm.restoreBackup(raw)
+        assertTrue(db.chat().messages(id).any { it.text == "gamma" })
+    }
     @Test fun pausedDocxCannotUndoDelete() = pausedDocx("delete")
     @Test fun pausedDocxCannotUndoNewSelection() = pausedDocx("replace")
     @Test fun pausedDocxCannotCrossRestore() = pausedDocx("restore")
