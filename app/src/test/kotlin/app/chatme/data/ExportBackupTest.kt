@@ -83,6 +83,35 @@ class ExportBackupTest {
         assertEquals(45.0, (second.map["completionTokens"] as Json.Num).value, 0.0)
     }
 
+    @Test fun fullBackupRestoresBothRepliesAndTheirCalculationsWithoutLocalData() {
+        val state = ExportFork.state
+        val chat = ConversationEntity(
+            "chat", state.conversationTitle, null, null, 1, 3, draftText = state.draft,
+            currentLeafId = state.currentLeafId, systemPrompt = state.systemPrompt,
+        )
+        val raw = serializeKeylessBackup(KeylessBackup(
+            exportedAt = 123, providers = emptyList(), models = emptyList(), conversations = listOf(chat),
+            messages = state.messages, settings = emptyList(), routeModes = emptyList(), routeCases = emptyList(),
+        ))
+        ExportFork.assertPrivateDataAbsent(raw)
+        assertEquals(Json.Bool(false), (Json.parse(raw) as Json.Obj).map["includesKeys"])
+        assertFalse(raw.contains("attachments"))
+        state.attachments.forEach { assertFalse(raw.contains(it.name)) }
+
+        val restored = parseKeylessBackup(raw)
+        assertEquals(chat.copy(draftText = ""), restored.conversations.single())
+        assertEquals(3, restored.messages.size)
+        for (expected in state.messages) {
+            val message = restored.messages.single { it.id == expected.id }
+            assertEquals(expected.conversationId, message.conversationId)
+            assertEquals(expected.parentId, message.parentId)
+            assertEquals(expected.role, message.role)
+            assertEquals(expected.active, message.active)
+            assertEquals(expected.text, message.text)
+            assertEquals(Json.parse(expected.toolTrace), Json.parse(message.toolTrace))
+        }
+    }
+
     @Test
     fun keylessBackupRoundTripsAndRejectsUnsafeInputs() {
         val backup = KeylessBackup(
