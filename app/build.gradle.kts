@@ -43,6 +43,13 @@ android {
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 
+// PackageBoundaryTest reads sources, including changes that don't affect bytecode.
+tasks.withType<Test>().configureEach {
+    inputs.files(rootProject.fileTree("app/src/main") { include("**/*.kt", "**/*.java") },
+        rootProject.fileTree("core/src/main") { include("**/*.kt", "**/*.java") })
+    systemProperty("chatme.root", rootProject.projectDir)
+}
+
 dependencies {
     implementation(project(":core"))
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
