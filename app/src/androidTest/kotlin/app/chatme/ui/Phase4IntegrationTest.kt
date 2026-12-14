@@ -213,6 +213,47 @@ class Phase4IntegrationTest {
         assertEquals(4, server.requestCount)
     }
 
+    @Test fun pluginRetryDiscardsLateReplyAndConfigurationChanges() = runBlocking {
+        val host = app.chatme.ExtensionHost()
+        val registry = host.active.value
+        val entry = registry.entries.single { it.point == app.chatme.core.ExtensionPoint.MESSAGE }
+        val chat = ChatState(conversationId = "c1", sessionKey = "c1", recovering = false,
+            messages = listOf(MessageEntity("q", "c1", null, "user", "hello", 1, true)))
+        val state = MutableStateFlow(chat)
+        val preview = ActionRequest(registry, entry, chat, "q").render()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var attempt = 0
+        val transport = ModelTransport { _, _, _, _, _, _, usage, _, _, admit ->
+            admit { }
+            val n = ++attempt
+            if (n == 1) {
+                started.complete(Unit)
+                withContext(kotlinx.coroutines.NonCancellable) { release.await() }
+            }
+            if (n == 3) db.models().upsert(listOf(model.copy(remoteId = "changed")))
+            usage(app.chatme.net.ChatUsage(n, n))
+            "reply$n"
+        }
+        val service = HostModelService(db, transport, { "test-key" }, state)
+        val choice = service.choices().single()
+        val old = async { service.invoke(preview, choice, host.active) }
+        val latest = try {
+            withTimeout(5000) { started.await() }
+            service.invoke(preview, choice, host.active)
+        } finally { release.complete(Unit) }
+        old.join()
+        assertTrue(old.isCancelled)
+        assertEquals("reply2", latest.preview.content)
+        assertEquals(latest.usage, service.lastUsage())
+        assertTrue(runCatching { service.invoke(preview, choice, host.active) }.isFailure)
+        assertEquals(latest.usage, service.lastUsage())
+        state.value = chat.copy(sessionInstance = Any())
+        assertNull(latest.preview.appendTo(state.value, registry))
+        assertTrue(runCatching { service.invoke(preview, choice, host.active) }.isFailure)
+        assertEquals(3, attempt)
+    }
+
     @Test fun pluginUsesOnlyConfirmedTextAndCancelsWhenBindingChanges() = runBlocking {
         val host = app.chatme.ExtensionHost()
         val registry = host.active.value
@@ -240,6 +281,7 @@ class Phase4IntegrationTest {
         assertEquals(preview.content, body.getJSONArray("messages").getJSONObject(0).getString("content"))
         assertFalse(body.toString().contains("private-"))
         assertFalse(body.toString().contains("test-key"))
+        assertFalse(body.has("tools"))
         assertEquals(2048, body.getInt("max_tokens"))
         assertTrue(result.usage.contains("输入 21 · 输出 14"))
         assertEquals(result.usage, service.lastUsage())

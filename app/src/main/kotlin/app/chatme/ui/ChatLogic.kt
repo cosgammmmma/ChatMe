@@ -50,6 +50,8 @@ data class ChatState(
     val routeCaseId: String? = null,
     val contextMessages: Int? = null,
     val restoreEpoch: Long = 0,
+    // A fresh projection is created on open/newChat, even when reopening the same ID.
+    val sessionInstance: Any = Any(),
 ) {
     val routeMode: RouteModeEntity?
         get() = routeModeId?.let { id -> routeModes.firstOrNull { it.id == id } }

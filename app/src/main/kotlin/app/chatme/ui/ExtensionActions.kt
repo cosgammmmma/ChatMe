@@ -16,6 +16,7 @@ internal class ActionRequest(
     fun valid(current: ChatState, active: ExtensionRegistry): Boolean =
         active === registry && active.entries.any { it == entry } &&
             current.restoreEpoch == source.restoreEpoch &&
+            current.sessionInstance === source.sessionInstance &&
             current.conversationId != null && current.conversationId == source.conversationId &&
             current.sessionKey == current.conversationId && current.sessionKey == source.sessionKey &&
             current.currentLeafId == source.currentLeafId && current.messages == source.messages &&
@@ -39,6 +40,9 @@ internal class ActionRequest(
 }
 
 internal class ActionPreview(val request: ActionRequest, val content: String) {
+    // Reuse the invocation's coroutine identity. A retry supersedes only this preview.
+    internal val invocation = java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.Job?>()
+
     fun appendTo(current: ChatState, active: ExtensionRegistry): String? {
         if (request.entry.point != ExtensionPoint.MESSAGE || !request.valid(current, active)) return null
         return if (current.draft.isEmpty()) content else current.draft + "\n\n" + content
