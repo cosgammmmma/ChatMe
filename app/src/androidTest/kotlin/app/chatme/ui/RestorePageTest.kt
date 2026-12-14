@@ -18,6 +18,7 @@ import androidx.core.app.ActivityOptionsCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModelProvider
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.chatme.ChatMeApp
@@ -94,7 +95,9 @@ class RestorePageTest {
             var value: T? = null
             while (value == null) {
                 value = withContext(Dispatchers.Main) {
-                    activity.window.decorView.nodes().firstNotNullOfOrNull { read(it.config) }
+                    val roots = if (android.os.Build.VERSION.SDK_INT >= 29) android.view.inspector.WindowInspector.getGlobalWindowViews()
+                        else listOf(activity.window.decorView)
+                    roots.flatMap { it.nodes() }.firstNotNullOfOrNull { read(it.config) }
                 }
                 if (value == null) delay(16)
             }
@@ -118,6 +121,184 @@ class RestorePageTest {
         assertEquals(1L, db.admission.restored.value)
         withTimeout(5000) { vm.state.first { it.conversationTitle == "after" && !it.loading } }
         db.admission.writes.withLock { Unit }
+    }
+
+    private suspend fun click(action: () -> Boolean) = withContext(Dispatchers.Main) { assertTrue(action()) }
+    private suspend fun text(part: String) = find(part) { c ->
+        c.getOrNull(SemanticsProperties.Text)?.firstOrNull { it.text.contains(part) }
+    }
+    private suspend fun replace(from: String, to: String) {
+        val edit = field(from)
+        withContext(Dispatchers.Main) { assertTrue(edit(AnnotatedString(to))) }
+        field(to)
+    }
+
+    // Keep the original form alive during restore, as in a second window before recomposition.
+    private suspend fun settings(tab: Int, capture: suspend () -> (() -> Boolean), rejected: String = "数据已恢复") {
+        val generation = mutableIntStateOf(0)
+        show { key(generation.intValue) { SettingsScreen(app, vm::restoreBackup, initialTab = tab, onClose = {}) } }
+        val old = capture()
+        restore()
+        val before = exportKeylessBackup(db)
+        click(old)
+        text(rejected)
+        assertEquals(before, exportKeylessBackup(db, before.exportedAt))
+        assertEquals(0, server.requestCount)
+        withContext(Dispatchers.Main) { generation.intValue++ }
+        withTimeout(5000) {
+            while (withContext(Dispatchers.Main) { activity.window.decorView.nodes().any { node ->
+                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text.contains(rejected) } == true
+            } }) delay(16)
+        }
+        click(capture())
+    }
+
+    @Test fun globalPrompt() = page {
+        saveGlobalSystemPrompt(db, "original")
+        settings(3, { replace("original", "edited"); button("保存全局提示词") })
+        text("已保存全局背景提示词")
+        assertEquals("edited", db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT))
+    }
+
+    @Test fun parameters() = page {
+        saveChatParameters(db, ChatParameters(maxTokens = 100))
+        settings(3, { replace("100", "200"); button("保存参数") })
+        text("已保存高级参数")
+        assertEquals(200, loadChatParameters(db).maxTokens)
+    }
+
+    @Test fun defaults() = page {
+        saveChatDefaults(db, ChatDefaults("m", "low"))
+        settings(3, { click(button("无")); button("保存默认配置") })
+        text("已保存，下次新建对话时生效")
+        assertEquals(ChatDefaults(), db.settings().all().chatDefaults())
+    }
+
+    @Test fun route() = page {
+        settings(2, { replace("", "route"); button("保存模式") })
+        text("已保存模式")
+        assertEquals("route", db.routes().allModes().single().name)
+        assertEquals("m", db.routes().allCases().single().modelId)
+    }
+
+    @Test fun model() = page {
+        settings(1, { click(button("local")); button("隐藏") })
+        withTimeout(5000) { db.models().observeAll().first { it.single().hidden } }
+        assertTrue(db.models().get("m")!!.hidden)
+    }
+
+    private fun models() = MockResponse().setBody("""{"data":[{"id":"model"},{"id":"other"}]}""")
+
+    @Test fun providerSave() = page {
+        server.enqueue(models())
+        settings(1, { click(button("local")); replace("local", "new name"); button("保存服务") })
+        text("已更新 2 个模型")
+        assertEquals("new name", db.providers().get(provider)!!.name)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun refresh() = page {
+        server.enqueue(models())
+        settings(1, { click(button("local")); button("刷新模型") }, "恢复后请重新刷新")
+        text("已更新 2 个模型")
+        assertEquals(2, db.models().all().size)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun refreshResponseAfterRestore() = page {
+        val arrived = CompletableDeferred<Unit>()
+        val resume = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                arrived.complete(Unit)
+                check(resume.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                return models()
+            }
+        }
+        show { SettingsScreen(app, vm::restoreBackup, initialTab = 1, onClose = {}) }
+        click(button("local"))
+        click(button("刷新模型"))
+        try {
+            withTimeout(5000) { arrived.await() }
+            restore()
+        } finally { resume.countDown() }
+        text("数据已恢复")
+        assertEquals("model", db.models().all().single().remoteId)
+        assertEquals(1, server.requestCount)
+        assertTrue(refreshOne(db, app.keys, app.api, db.providers().all().single()).ok)
+        assertEquals(2, server.requestCount)
+        assertEquals(2, db.models().all().size)
+    }
+
+    @Test fun admittedPageWriteRefusesRestore() = page {
+        show { Root(app) }
+        val change = button("low")
+        val preview = previewRestore(db, serializeKeylessBackup(exportKeylessBackup(db)))
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        coroutineScope {
+            val busy = launch(Dispatchers.IO) {
+                db.withTransaction { entered.complete(Unit); resume.await() }
+            }
+            try {
+                entered.await()
+                click(change)
+                val failure = withTimeout(5000) { runCatching { vm.restoreBackup(preview, null) }.exceptionOrNull() }
+                assertTrue(failure is IllegalStateException && failure.message!!.contains("正在写入"))
+                assertEquals(0L, db.admission.restored.value)
+            } finally { resume.complete(Unit); busy.join() }
+        }
+        db.admission.writes.withLock { assertEquals("high", db.chat().conversation("a")!!.effort) }
+        restore()
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test fun promptSwitch() = page {
+        db.prompts().insert(PromptEntity(name = "one", body = "test"))
+        val generation = mutableIntStateOf(0)
+        show { key(generation.intValue) { PromptScreen(db, null, onClose = {}) } }
+        val old = button("启用one")
+        restore()
+        click(old)
+        text("数据已恢复")
+        assertTrue(db.prompts().all().single().enabled)
+        withContext(Dispatchers.Main) { generation.intValue++ }
+        val fresh = find("new switch") { c ->
+            c.getOrNull(SemanticsActions.OnClick)?.action?.takeIf {
+                it !== old && c.getOrNull(SemanticsProperties.ContentDescription)?.contains("启用one") == true
+            }
+        }
+        click(fresh)
+        withTimeout(5000) { db.prompts().observe().first { !it.single().enabled } }
+        assertFalse(db.prompts().all().single().enabled)
+    }
+
+    @Test fun unsavedRetryCannotCrossRestore() = page {
+        show { Root(app) }
+        val preview = previewRestore(db, serializeKeylessBackup(exportKeylessBackup(db)))
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_final BEFORE UPDATE OF status ON messages BEGIN SELECT RAISE(ABORT,'final'); END")
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+            .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.send() }
+        val retry = button("重试本地保存")
+        val row = checkNotNull(vm.unsaved.value)
+        assertEquals("streaming", db.chat().messages("a").last().status)
+        val failure = runCatching { vm.restoreBackup(preview, null) }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException && failure.message!!.contains("未落盘"))
+        assertEquals(0L, db.admission.restored.value)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_final")
+        click(retry)
+        db.admission.writes.withLock { assertEquals(row, db.chat().messages("a").last()) }
+        assertNull(vm.unsaved.value)
+        val backup = exportKeylessBackup(db)
+        val replacement = row.copy(text = "restored")
+        val raw = serializeKeylessBackup(backup.copy(messages = backup.messages.map { if (it.id == row.id) replacement else it }))
+        vm.restoreBackup(previewRestore(db, raw), ConflictChoice.BACKUP)
+        withTimeout(5000) { vm.state.first { !it.loading && it.messages.lastOrNull()?.text == "restored" } }
+        click(retry)
+        db.admission.writes.withLock { assertEquals(replacement, db.chat().messages("a").last()) }
+        assertNull(vm.unsaved.value)
+        assertEquals(1, server.requestCount)
     }
 
     @Test fun retainedDraftAndEffort() = page {

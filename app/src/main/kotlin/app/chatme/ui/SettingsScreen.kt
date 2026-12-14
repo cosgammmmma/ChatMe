@@ -1176,6 +1176,10 @@ private fun NewChatDefaults(app: ChatMeApp, providers: List<ProviderEntity>, mod
                 try {
                     app.db.admission.write(epoch) { saveChatDefaults(app.db, draft) }
                     note = "已保存，下次新建对话时生效"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IllegalStateException) {
+                    note = "保存失败：${e.message}"
                 } catch (e: android.database.SQLException) {
                     note = "保存失败：${e.message}"
                 }
