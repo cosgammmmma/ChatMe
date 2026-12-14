@@ -74,7 +74,8 @@ internal class HostModelService(
         preview: ActionPreview, choice: ModelChoice, active: StateFlow<ExtensionRegistry>,
     ): ModelResult = coroutineScope {
         val request = preview.request
-        val epoch = db.admission.ticket()
+        val epoch = request.source.restoreEpoch
+        check(epoch == db.admission.ticket()) { "数据已恢复，请重新预览" }
         require(request.entry.point == ExtensionPoint.MESSAGE && request.valid(state.value, active.value))
         val turns = ContextBuilder.plugin(preview.content)
         val owner = this

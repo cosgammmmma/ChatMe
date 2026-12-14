@@ -15,6 +15,7 @@ internal class ActionRequest(
 ) {
     fun valid(current: ChatState, active: ExtensionRegistry): Boolean =
         active === registry && active.entries.any { it == entry } &&
+            current.restoreEpoch == source.restoreEpoch &&
             current.conversationId != null && current.conversationId == source.conversationId &&
             current.sessionKey == current.conversationId && current.sessionKey == source.sessionKey &&
             current.currentLeafId == source.currentLeafId && current.messages == source.messages &&

@@ -78,7 +78,7 @@ class ChatViewModel internal constructor(
             .joinToString("；") { "${it.providerName}：${it.detail}" }
     }, File(app.filesDir, "picked"), { app.storageReady.await() })
 
-    private val _state = MutableStateFlow(ChatState())
+    private val _state = MutableStateFlow(ChatState(restoreEpoch = db.admission.restored.value))
     private val catalogState = MutableStateFlow<CatalogSnapshot?>(null)
     val state: StateFlow<ChatState> = _state
     internal val pendingExport = PendingExport()
@@ -131,7 +131,7 @@ class ChatViewModel internal constructor(
                     inputs.clear()
                     try {
                         val visible = _state.value.sessionKey
-                        _state.update { it.copy(loading = true) }
+                        _state.update { it.copy(loading = true, restoreEpoch = current) }
                         val ids = db.chat().allConversations().mapTo(hashSetOf()) { it.id }
                         deletedSessions.removeAll(ids)
                         if (_state.value.sessionKey == visible) {
@@ -301,6 +301,7 @@ class ChatViewModel internal constructor(
         _state.update {
             val inheritedIssue = if (it.routeModeId != null || it.model != null) currentSelectionIssue(it) else ""
             ChatState(
+                restoreEpoch = it.restoreEpoch,
                 conversations = it.conversations, providers = it.providers,
                 providerId = it.providerId, providerName = it.providerName,
                 model = it.model, models = it.models, effort = it.effort,
@@ -375,6 +376,7 @@ class ChatViewModel internal constructor(
         val input = inputs[id] ?: SessionInput("", emptyList())
         _state.update {
             ChatState(
+                restoreEpoch = it.restoreEpoch,
                 conversations = it.conversations, providers = it.providers,
                 conversationId = id, sessionKey = id, loading = true,
                 sending = streamer.isSending,

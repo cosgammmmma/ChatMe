@@ -48,6 +48,7 @@ data class ChatState(
     val routeModeId: String? = null,
     val routeCaseId: String? = null,
     val contextMessages: Int? = null,
+    val restoreEpoch: Long = 0,
 ) {
     val routeMode: RouteModeEntity?
         get() = routeModeId?.let { id -> routeModes.firstOrNull { it.id == id } }
