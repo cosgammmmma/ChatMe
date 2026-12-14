@@ -1092,6 +1092,52 @@ class ChatViewModelTest {
         assertTrue(vm.state.value.notice.isEmpty())
     }
 
+    @Test fun sendConsumesSupersededDiskTextAfterFailedEdit(): Unit = runBlocking {
+        open("a")
+        withContext(Dispatchers.Main) { vm.editDraft("obsolete") }
+        db.admission.writes.withLock { assertEquals("obsolete", db.chat().conversation("a")!!.draftText) }
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_edit BEFORE UPDATE OF draftText ON conversations WHEN NEW.draftText = 'latest' BEGIN SELECT RAISE(ABORT, 'full'); END")
+        withContext(Dispatchers.Main) { vm.editDraft("latest") }
+        waitFor { it.notice.contains("草稿保存失败") }
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.send() }
+        waitFor { !it.sending && it.messages.lastOrNull()?.text == "ok" }
+        assertEquals("latest", db.chat().messages("a").first().text)
+        assertEquals("", db.chat().conversation("a")!!.draftText)
+        assertFalse(db.admission.draftPending("a"))
+    }
+
+    @Test fun failedSendAndFailedRefillKeepFileAfterOwnerAndMessageGone(): Unit = runBlocking {
+        open("a")
+        attach("a", "retry.txt")
+        val file = vm.state.value.pending.single()
+        withContext(Dispatchers.Main) { vm.editDraft("retry") }
+        db.admission.writes.withLock { assertEquals("retry", db.chat().conversation("a")!!.draftText) }
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_refill BEFORE INSERT ON attachments WHEN NEW.messageId IS NULL BEGIN SELECT RAISE(ABORT, 'full'); END")
+        server.enqueue(MockResponse().setResponseCode(401))
+        withContext(Dispatchers.Main) { vm.send() }
+        waitFor { !it.sending && it.notice.contains("草稿保存失败") }
+        val user = vm.state.value.messages.first().id
+        withContext(Dispatchers.Main) { vm.deleteMessage(user) }
+        waitFor { it.messages.isEmpty() }
+        assertTrue(db.chat().attachments("a").isEmpty())
+        assertTrue(File(file.path).exists())
+        store.clearAndJoin()
+        store = ViewModelStore()
+        createVm()
+        open("a")
+        assertEquals("retry", vm.state.value.draft)
+        assertEquals(file.path, vm.state.value.pending.single().path)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_refill")
+        withContext(Dispatchers.Main) { vm.editDraft("retry again") }
+        db.admission.writes.withLock {
+            assertEquals("retry again", db.chat().conversation("a")!!.draftText)
+            assertEquals(file.path, db.chat().attachments("a").single().localPath)
+            assertFalse(db.admission.draftPending("a"))
+        }
+    }
+
     @Test fun removingFailedRetryDraftRetainsOriginalMessageFile() = runBlocking {
         open("a")
         attach("a", "retry.txt")
