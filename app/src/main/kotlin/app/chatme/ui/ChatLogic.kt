@@ -70,10 +70,15 @@ internal data class ChatPlan(
     val params: ChatParameters, val calculator: Boolean,
 )
 
+internal fun ChatPlan.roundBudget(kind: String, rounds: List<app.chatme.net.ToolRound>): Int? {
+    val extra = if (calculator && model.contextWindow != null) app.chatme.net.toolTokens(kind, rounds) else 0L
+    return ContextBuilder.outputBudget(model, turns, params.maxTokens, extra)
+}
+
 internal fun planChat(
     model: ModelEntity, effort: String, prompt: String, params: ChatParameters,
     calculator: Boolean, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
-    newText: String? = null, files: List<PendingFile> = emptyList(),
+    kind: String, newText: String? = null, files: List<PendingFile> = emptyList(),
 ): ChatPlan {
     val turns = if (newText == null) {
         requestHistoryForPath(model, path, attachments, prompt, params.contextMessages)
@@ -84,8 +89,8 @@ internal fun planChat(
         require(model.vision != "NO") { "当前模型仅支持文字，不能发送图片" }
         require(model.vision != "UNKNOWN" || confirmed) { "看图能力已变化，请确认后重新发送" }
     }
-    val budget = ContextBuilder.outputBudget(model, turns, params.maxTokens)
-    return ChatPlan(model, effort, turns, params.copy(maxTokens = budget), calculator)
+    val plan = ChatPlan(model, effort, turns, params, calculator)
+    return plan.copy(params = params.copy(maxTokens = plan.roundBudget(kind, emptyList())))
 }
 
 internal data class CatalogSnapshot(

@@ -1,4 +1,6 @@
 package app.chatme.ui
+import app.chatme.net.ProviderAdapter
+import app.chatme.net.ModelTransport
 
 import android.content.ClipboardManager
 import android.content.Context
@@ -120,6 +122,18 @@ class Phase4IntegrationTest {
         assertTrue(body().getInt("max_tokens") < first)
     }
 
+    @Test fun exhaustedReplayBudgetStopsBeforeSecondRequest() = runBlocking {
+        db.models().upsert(listOf(model.copy(contextWindow = 175)))
+        requestCalculation(1)
+        startCalculation()
+        val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
+        withContext(Dispatchers.Main) { vm.decideTool(call, true) }
+        val end = waitFor { !it.sending }
+        assertTrue(end.notice.contains("上下文"))
+        assertTrue(end.messages.last().toolTrace.contains("42"))
+        assertEquals(1, server.requestCount)
+    }
+
     @Test fun repeatedCallIdNeverGetsSecondApproval() = runBlocking {
         repeat(2) { requestCalculation(1) }
         startCalculation()
@@ -224,7 +238,7 @@ class Phase4IntegrationTest {
         val started = kotlinx.coroutines.CompletableDeferred<Unit>()
         val release = kotlinx.coroutines.CompletableDeferred<Unit>()
         var attempt = 0
-        val transport = ModelTransport { _, _, _, _, _, _, usage, _, _, admit ->
+        val transport = ModelTransport { _, _, _, _, _, usage, _, _, admit ->
             admit { }
             val n = ++attempt
             if (n == 1) {

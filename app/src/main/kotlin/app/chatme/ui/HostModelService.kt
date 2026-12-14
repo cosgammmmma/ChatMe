@@ -11,6 +11,7 @@ import app.chatme.data.providerCredentials
 import app.chatme.net.ChatOptions
 import app.chatme.net.ChatTurn
 import app.chatme.net.ChatUsage
+import app.chatme.net.ModelTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
@@ -94,7 +95,7 @@ internal class HostModelService(
                 length += piece.length
                 require(length <= 32768) { "模型回复过长" }
             }
-            val answer = adapter.stream(provider, binding.key, model, turns, "default",
+            val answer = adapter.stream(binding, model, turns, "default",
                 ChatOptions(maxTokens = budget, includeUsage = true), { usage = it }, ::count, ::count) { enqueue ->
                 binding.admit(db, model, epoch) {
                     checkSource()

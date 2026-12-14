@@ -20,6 +20,27 @@ class PluginManagerTest {
     private val branch = ConversationSnapshot("topic", listOf(message))
     private val id = "org.sample.quote"
 
+    @Test fun oldPreviewCannotSurviveReenableUpgradeOrUninstall() = runBlocking {
+        val manager = PluginManager(folder.newFolder(), host)
+        manager.start()
+        manager.install(quote)
+        val chat = app.chatme.ui.ChatState(conversationId = "c", sessionKey = "c", recovering = false,
+            messages = listOf(app.chatme.data.MessageEntity("m", "c", null, "user", "hello", 1, true)))
+        fun preview() = host.active.value.let { registry ->
+            app.chatme.ui.ActionRequest(registry, registry.entries.single { it.id == id }, chat, "m").render()
+        }
+        val first = preview()
+        manager.setEnabled(id, false)
+        manager.setEnabled(id, true)
+        assertNull(first.appendTo(chat, host.active.value))
+        val second = preview()
+        manager.install(quote.replace("1.0.0", "1.1.0"), id)
+        assertNull(second.appendTo(chat, host.active.value))
+        val third = preview()
+        manager.uninstall(id)
+        assertNull(third.appendTo(chat, host.active.value))
+    }
+
     @Test fun stableIdsSurviveReorderingRemovalAndInsertionAcrossWordBoundary() {
         val dir = folder.newFolder()
         val items = (0..40).map { BuiltInExtensions.entries.first().copy(id = "chatme.item$it") }

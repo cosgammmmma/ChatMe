@@ -1,4 +1,5 @@
 package app.chatme.ui
+import app.chatme.net.ProviderAdapter
 
 import app.chatme.data.ChatDefaults
 import app.chatme.data.saveChatDefaults

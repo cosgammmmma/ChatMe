@@ -18,6 +18,8 @@ import app.chatme.data.resolveBranchPath
 import app.chatme.data.syncActiveBranch
 import app.chatme.net.ChatOptions
 import app.chatme.net.ChatUsage
+import app.chatme.net.ModelTransport
+import app.chatme.net.includingRound
 import app.chatme.net.ReplyFailure
 import app.chatme.net.ToolCall
 import app.chatme.net.ToolExecutor
@@ -177,9 +179,10 @@ internal class ChatPipeline(
         calculator: Boolean, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
         text: String? = null, files: List<PendingFile> = emptyList(),
     ) = withContext(Dispatchers.IO) {
-        val plan = planChat(model, effort, systemPrompt, params, calculator, confirmed, path, attachments, text, files)
+        val plan = planChat(model, effort, systemPrompt, params, calculator, confirmed, path, attachments,
+            binding.provider.kind, text, files)
         validateRequest(plan.turns, pickedDir)
-        binding to plan.copy(params = plan.params.copy(maxTokens = plan.roundBudget(binding.provider.kind, emptyList())))
+        binding to plan
     }
 
     private fun startReply(
@@ -558,7 +561,7 @@ internal class ChatPipeline(
                     val previous = usageRef.get()
                     var started = false
                     val text = adapter.stream(
-                        binding.provider, binding.key, target.model, target.turns, target.effort,
+                        binding, target.model, target.turns, target.effort,
                         onReasoningDelta = { piece ->
                             fullReasoning.append(piece)
                             if (firstToken.compareAndSet(true, false)) launch { flushUi() } else uiDirty.set(true)
