@@ -9,7 +9,7 @@ android {
     namespace = "app.chatme"
     compileSdk = 35
     defaultConfig {
-        applicationId = "app.chatme"
+        applicationId = "app.chatme.coredev"
         minSdk = 26
         targetSdk = 35
         versionCode = 17
