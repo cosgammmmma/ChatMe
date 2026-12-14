@@ -1,5 +1,9 @@
 # Core 1.0 · 写入点清单
 
+## Session 8 · 2D 请求与提交（`939ed98`）
+
+`Binding.admit` 沿用 W → 服务锁 → Room 短事务，网络等待不持锁。聊天建行、检查点和终写仍属 `ChatPipeline`。`HostModelService` 在有效非空结果后才写 `last_plugin_usage`，事务内写前后检查调用 Job、注册表、会话投影与消息来源，旧恢复票、失效服务或模型拒绝提交。草稿仍经 `Root.dispatch → insertPreview → editDraft`；追加时复核当前来源。见 `Phase4IntegrationTest`、`ChatViewModelTest.pluginPreviewAndLateUsageCannotCrossRestore` 和 `PluginManagerTest.oldPreviewCannotSurviveReenableUpgradeOrUninstall`。
+
 ## Session 7.1 · 从回调到写入（起点 `b7e607a`）
 
 以下补充 Session 7 表。`Root` 用 `key(epoch)` 重建页面不能撤销已交给外部的闭包。`SessionRoot.dispatch` 以该次组合的不可变 `epoch` 登记同步写者，覆盖 Main 上到 VM 的交接；异步任务继续用各自的写登记、任务身份或原票据。不能把 `collectAsState` 的实时值放到迟到的回调里重新读取。
