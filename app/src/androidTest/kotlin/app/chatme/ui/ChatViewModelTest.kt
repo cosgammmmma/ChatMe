@@ -516,6 +516,33 @@ class ChatViewModelTest {
         assertTrue(db.chat().attachments("a").isEmpty())
     }
 
+    @Test fun finalWriteFailureIsVisibleAndDoesNotPretendToComplete() = runBlocking {
+        open("a")
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_final BEFORE UPDATE OF status ON messages BEGIN SELECT RAISE(ABORT,'final'); END")
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+            .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"result\"}}]}\n\ndata: [DONE]\n\n"))
+        withContext(Dispatchers.Main) { vm.editDraft("test"); vm.send() }
+        val result = waitFor { !it.sending && it.notice.contains("未保存") }.messages.last()
+        assertEquals("unsaved", result.status)
+        assertEquals("result", result.text)
+        assertEquals("streaming", db.chat().messages("a").last().status)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun checkpointFailureTerminatesAndLateWritesCannotResurrect() = runBlocking {
+        open("a")
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_checkpoint BEFORE UPDATE OF text ON messages WHEN NEW.status='streaming' BEGIN SELECT RAISE(ABORT,'checkpoint'); END")
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        withContext(Dispatchers.Main) { vm.editDraft("test"); vm.send() }
+        val reply = waitFor { !it.sending && it.messages.lastOrNull()?.status == "failed" }.messages.last()
+        suspend fun finishAgain() = db.chat().finish("a", reply.id, "late", "", "[]", "complete", null, null, null)
+        assertEquals(0, finishAgain())
+        assertEquals(0, db.chat().checkpoint("a", reply.id, "late"))
+        db.chat().deleteMessages("a")
+        assertEquals(0, finishAgain())
+        assertTrue(db.chat().messages("a").isEmpty())
+    }
+
     @Test fun checkpointPersistsBeforeStreamCompletes() = runBlocking {
         open("a")
         val chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"检查点\"}}]}\n\n"

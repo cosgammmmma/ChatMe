@@ -154,6 +154,22 @@ internal class ChatPipeline(
         var assistant: MessageEntity? = null
     }
 
+    private suspend fun PendingReply.commit(reply: MessageEntity, target: SendTarget, create: suspend () -> Unit) {
+        target.binding.checkCurrent(db)
+        run.job.ensureActive()
+        check(active === run && run.session !in deletedSessions)
+        withContext(NonCancellable) {
+            db.withTransaction {
+                val conversation = db.chat().conversation(run.session)
+                check(conversation?.currentLeafId == run.leaf) { "分支已变化，请重新打开对话" }
+                check(db.models().get(target.model.id)?.providerId == target.binding.provider.id) { "模型归属已变化" }
+                create()
+                db.chat().insertMessage(reply)
+            }
+            assistant = reply
+        }
+    }
+
     private suspend fun SendTarget.prepareHistory(history: List<ChatTurn>) = withContext(Dispatchers.IO) {
         validateRequest(history, pickedDir)
         val budget = ContextBuilder.outputBudget(model, history, params.maxTokens)
@@ -175,6 +191,7 @@ internal class ChatPipeline(
             val usage = AtomicReference<ChatUsage?>(null)
             try {
                 val (target, history) = pending.prepare()
+                ensureActive()
                 streamReply(snapshot, target, history, pending, full, reasoning, usage)
             } catch (e: CancellationException) {
                 status = "stopped"
@@ -269,13 +286,11 @@ internal class ChatPipeline(
                 writes.withLock {
                     require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
                     val newPath = requestPath + newReply
-                    db.withTransaction {
-                        db.chat().upsertMessage(newUser)
-                        db.chat().upsertMessage(newReply)
+                    commit(newReply, sendTarget) {
+                        db.chat().insertMessage(newUser)
                         clonedAttachments.forEach { db.chat().upsertAttachment(it) }
                         syncActiveBranch(db.chat(), id, newPath.map { it.id }, newReply.id, now)
                     }
-                    assistant = newReply
                     val allAfter = allMessages + newUser + newReply
                     val allAttsAfter = allAttachments + clonedAttachments
                     updateSession(snapshot.sessionKey) {
@@ -343,11 +358,9 @@ internal class ChatPipeline(
                 writes.withLock {
                     require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
                     val newPath = userPath + newReply
-                    db.withTransaction {
-                        db.chat().upsertMessage(newReply)
+                    commit(newReply, sendTarget) {
                         syncActiveBranch(db.chat(), id, newPath.map { it.id }, newReply.id, now)
                     }
-                    assistant = newReply
                     val allAfter = allMessages + newReply
                     updateSession(snapshot.sessionKey) {
                         it.copy(
@@ -452,7 +465,7 @@ internal class ChatPipeline(
                     require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
                     val savedAttachments = mutableListOf<AttachmentEntity>()
                     val newPath = currentPath + user + reply
-                    db.withTransaction {
+                    commit(reply, sendTarget) {
                         val existingInTx = db.chat().conversation(id)
                         val resolvedTitle = snapshot.conversationTitle.ifBlank { autoTitle }
                         if (existingInTx == null) {
@@ -475,8 +488,7 @@ internal class ChatPipeline(
                         } else if (existingInTx.title.isBlank()) {
                             db.chat().updateTitle(id, resolvedTitle, now)
                         }
-                        db.chat().upsertMessage(user)
-                        db.chat().upsertMessage(reply)
+                        db.chat().insertMessage(user)
                         syncActiveBranch(db.chat(), id, newPath.map { it.id }, reply.id, now)
                         db.chat().consumeDraft(id, snapshot.draft)
                         currentFiles.forEach { file ->
@@ -498,7 +510,6 @@ internal class ChatPipeline(
                             db.chat().deleteDraftAttachment(id, file.path)
                         }
                     }
-                    assistant = reply
                     val allAfter = allMessages + user + reply
                     updateSession(snapshot.sessionKey) {
                         it.copy(
@@ -537,8 +548,9 @@ internal class ChatPipeline(
         val reply = checkNotNull(pending.assistant)
         val sessionKey = snapshot.sessionKey
         val rounds = mutableListOf<ToolRound>()
-        suspend fun saveCheckpoint() {
-            db.chat().checkpoint(reply.id, full.toString(), fullReasoning.toString(), checkNotNull(pending.assistant).toolTrace)
+        val checkpoints = Mutex()
+        suspend fun saveCheckpoint() = checkpoints.withLock {
+            check(db.chat().checkpoint(sessionKey, reply.id, full.toString(), fullReasoning.toString(), checkNotNull(pending.assistant).toolTrace) == 1) { "回复已失效" }
         }
         val uiDirty = AtomicBoolean(false)
         val firstToken = AtomicBoolean(true)
@@ -650,22 +662,19 @@ internal class ChatPipeline(
     ) {
         withContext(NonCancellable) {
             var failure = initialFailure
+            var saved = false
             try {
                 assistant?.let {
-                    db.chat().upsertMessage(
-                        it.copy(
-                            text = full.toString(),
-                            reasoning = fullReasoning.toString(),
-                            status = status,
-                            promptTokens = usage?.promptTokens,
-                            completionTokens = usage?.completionTokens,
-                        ),
-                    )
+                    writes.withLock {
+                        check(db.chat().finish(it.conversationId, it.id, full.toString(), fullReasoning.toString(),
+                            it.toolTrace, status, usage?.promptTokens, usage?.completionTokens, it.failureSummary) == 1) { "回复已失效" }
+                        saved = true
+                    }
                 }
             } catch (e: Exception) {
-                failure = "保存回复失败：${e.message}"
+                failure = "保存回复失败，内容未保存，请复制正文后重启以恢复检查点：${e.message}"
             }
-            if (failure != null && restoreDraftOnFailure) restoreInput(snapshot)
+            if (initialFailure != null && restoreDraftOnFailure) restoreInput(snapshot)
             if (persistDraft) {
                 try {
                     writes.withLock { saveInput(snapshot.sessionKey, snapshot, null) }
@@ -673,8 +682,6 @@ internal class ChatPipeline(
                     failure = "草稿保存失败：${e.message}"
                 }
             }
-            // Persistence is complete. Release the guard before publishing an actionable UI.
-            // A collector can immediately regenerate, switch branches, delete, or send again.
             updateSession(snapshot.sessionKey) {
                 it.copy(
                     notice = failure ?: it.notice,
@@ -685,7 +692,7 @@ internal class ChatPipeline(
                                 failureSummary = assistant.failureSummary,
                                 text = full.toString(),
                                 reasoning = fullReasoning.toString(),
-                                status = status,
+                                status = if (saved) status else "unsaved",
                                 promptTokens = usage?.promptTokens,
                                 completionTokens = usage?.completionTokens,
                             )

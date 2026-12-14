@@ -80,8 +80,17 @@ interface ChatDao {
     @Query("DELETE FROM attachments WHERE conversationId = :id AND messageId IS NULL")
     suspend fun clearDraftAttachments(id: String)
 
-    @Query("UPDATE messages SET text = :text, reasoning = :reasoning, toolTrace = :trace WHERE id = :id AND status = 'streaming'")
-    suspend fun checkpoint(id: String, text: String, reasoning: String = "", trace: String = "[]")
+    @Insert
+    suspend fun insertMessage(row: MessageEntity)
+
+    @Query("UPDATE messages SET text = :text, reasoning = :reasoning, toolTrace = :trace WHERE conversationId = :session AND id = :id AND role = 'assistant' AND status = 'streaming'")
+    suspend fun checkpoint(session: String, id: String, text: String, reasoning: String = "", trace: String = "[]"): Int
+
+    @Query("""UPDATE messages SET text=:text, reasoning=:reasoning, toolTrace=:trace, status=:status,
+        promptTokens=:prompt, completionTokens=:completion, failureSummary=:failure
+        WHERE conversationId=:session AND id=:id AND role='assistant' AND status='streaming' AND :status IN ('complete','failed','stopped')""")
+    suspend fun finish(session: String, id: String, text: String, reasoning: String, trace: String,
+        status: String, prompt: Int?, completion: Int?, failure: String?): Int
 
     @Query("UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'")
     suspend fun interruptUnfinished()

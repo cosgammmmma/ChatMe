@@ -131,7 +131,7 @@ class Phase2DataTest {
             first.chat().upsertAttachment(AttachmentEntity("draft", null, "c", "code.py", "text/plain", draft.path, 1))
             first.chat().upsertAttachment(AttachmentEntity("image", "u", "c", "image.png", "image/png", image.path, 1))
             first.chat().upsertMessage(MessageEntity("r", "c", "u", "assistant", "", 1, true, "streaming"))
-            first.chat().checkpoint("r", "已保存的片段")
+            assertEquals(1, first.chat().checkpoint("c", "r", "已保存的片段"))
         } finally { first.close() }
         val reopened = Room.databaseBuilder(context, AppDb::class.java, name).build()
         try {
