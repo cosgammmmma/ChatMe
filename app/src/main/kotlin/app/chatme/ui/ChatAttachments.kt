@@ -88,13 +88,14 @@ internal class ChatAttachmentManager(
                     validateFiles(existing + file)
                     val digest = fileDigest(file.path)
                     require(existing.none { fileDigest(it.path) == digest }) { "同一内容的附件已添加，请勿重复选择" }
-                    if (file.doc != null) file else inspectPicked(file)
+                    (if (file.doc != null) file else inspectPicked(file)).freezeDocument()
                 }
                 require(session !in deletedSessions) { "原对话已删除或已放弃" }
                 withContext(NonCancellable) {
                     val currentInput = if (state.value.sessionKey == session) SessionInput(state.value.draft, state.value.pending)
                         else inputs[session] ?: SessionInput("", emptyList())
                     saveInput(session, state.value, currentInput.copy(files = currentInput.files + inspected))
+                    db.admission.edited(session)
                     if (state.value.sessionKey == session) {
                         updateSession(session) {
                             it.copy(
@@ -136,7 +137,8 @@ internal class ChatAttachmentManager(
             var createdImages = emptyList<String>()
             var applied = false
             try {
-                val parsed = withContext(Dispatchers.IO) {
+                val parsed = withContext(Dispatchers.IO) { app.chatme.data.readingFiles(listOf(path)) {
+                    val before = fileDigest(path)
                     val result = if (meta.kind == "pdf") {
                         inspectPdf(File(target.path), pageSpec = rangeSpec, mode = mode, pickedDir = pickedDir, ocr = ocr)
                     } else {
@@ -144,15 +146,21 @@ internal class ChatAttachmentManager(
                     }
                     // Dispatch back to the UI can be cancelled after the renderer returns.
                     createdImages = result.meta.renderedImages
+                    check(before == fileDigest(path)) { "文档已变化，请重新确认" }
                     result
+                } }
+                val updated = withContext(Dispatchers.IO) {
+                    target.copy(bytes = File(target.path).length(), text = parsed.text, doc = parsed.meta).freezeDocument()
                 }
-                val updated = target.copy(bytes = File(target.path).length(), text = parsed.text, doc = parsed.meta)
                 withContext(NonCancellable) {
                     writes.withLock {
                         val currentList = if (state.value.sessionKey == session) state.value.pending else inputs[session]?.files.orEmpty()
                         if (session in deletedSessions || currentList.none { it.path == path }) return@withLock
                         val oldImages = currentList.first { it.path == path }.doc?.renderedImages.orEmpty()
                         val replaced = currentList.map { if (it.path == path) updated else it }
+                        val text = if (state.value.sessionKey == session) state.value.draft else inputs.getValue(session).text
+                        saveInput(session, snapshot, SessionInput(text, replaced))
+                        db.admission.edited(session)
                         if (state.value.sessionKey == session) {
                             updateSession(session) {
                                 it.copy(
@@ -199,6 +207,7 @@ internal class ChatAttachmentManager(
                     withContext(NonCancellable) {
                         // Commit first. A failed Room write must leave both the draft and its files intact.
                         saveInput(session, snapshot, input.copy(files = remaining))
+                        db.admission.edited(session)
                         updateSession(session) { it.copy(pending = remaining) }
                         inputs[session]?.let { inputs[session] = it.copy(files = remaining) }
                         cleanupUnusedFiles(db, pickedDir, target.allLocalPaths())

@@ -85,6 +85,7 @@ data class AttachmentEntity(
     val mime: String,
     val localPath: String,
     val createdAt: Long,
+    val draftDocument: String? = null,
 )
 
 @Entity(tableName = "app_settings")

@@ -150,7 +150,7 @@ internal class ChatPipeline(
         )
     }
 
-    private class PendingReply(val run: ReplyRun) {
+    private class PendingReply(val run: ReplyRun, val revision: Long?) {
         var assistant: MessageEntity? = null
     }
 
@@ -158,6 +158,7 @@ internal class ChatPipeline(
         target.binding.checkCurrent(db)
         run.job.ensureActive()
         check(active === run && run.session !in deletedSessions)
+        check(revision == null || revision == db.admission.revision(run.session)) { "草稿已变化，请重新发送" }
         withContext(NonCancellable) {
             db.withTransaction {
                 val conversation = db.chat().conversation(run.session)
@@ -182,17 +183,21 @@ internal class ChatPipeline(
         prepare: suspend PendingReply.() -> Pair<SendTarget, List<ChatTurn>>,
     ) {
         lateinit var run: ReplyRun
+        val revision = if (persistDraft) db.admission.revision(snapshot.sessionKey) else null
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-            val pending = PendingReply(run)
+            val pending = PendingReply(run, revision)
             var failure: String? = null
             var status = "complete"
             val full = StringBuffer()
             val reasoning = StringBuffer()
             val usage = AtomicReference<ChatUsage?>(null)
             try {
-                val (target, history) = pending.prepare()
-                ensureActive()
-                streamReply(snapshot, target, history, pending, full, reasoning, usage)
+                val paths = snapshot.pending.flatMap { it.allLocalPaths() } + snapshot.attachments.map { it.localPath }
+                app.chatme.data.readingFiles(paths) {
+                    val (target, history) = pending.prepare()
+                    ensureActive()
+                    streamReply(snapshot, target, history, pending, full, reasoning, usage)
+                }
             } catch (e: CancellationException) {
                 status = "stopped"
                 throw e
@@ -209,7 +214,7 @@ internal class ChatPipeline(
                 failure = "请求失败：${e.message}"
             } finally {
                 finalizeReply(snapshot, pending.assistant, full, reasoning, usage.get(), status, failure,
-                    restoreDraftOnFailure = persistDraft && pending.assistant != null, persistDraft = persistDraft)
+                    restoreDraftOnFailure = pending.assistant != null && revision == db.admission.revision(snapshot.sessionKey), persistDraft = persistDraft)
             }
         }
         run = ReplyRun(snapshot.sessionKey, snapshot.currentLeafId, job)
@@ -411,6 +416,7 @@ internal class ChatPipeline(
                         } else {
                             require(doc.ready) { doc.blockingReason.ifBlank { "文档尚未完成处理" } }
                             require(File(file.path).length() in 1..MAX_FILE_BYTES) { "附件缺失、为空或超过 5 MiB" }
+                            require(doc.digests == file.fingerprints()) { "文档已变化，请重新确认范围" }
                             if (doc.pdfMode == PdfMode.IMAGES) {
                                 require(doc.renderedImages.isNotEmpty()) { "未找到已渲染的 PDF 页面图片，请重新选择页码" }
                                 doc.renderedImages.forEach { imgPath ->
@@ -504,6 +510,7 @@ internal class ChatPipeline(
                                         "${file.name} (第 ${page} 页).png", "image/png", imgPath, now,
                                     )
                                     db.chat().upsertAttachment(pageAttachment)
+                                    db.chat().deleteDraftAttachment(id, imgPath)
                                     savedAttachments.add(pageAttachment)
                                 }
                             }
@@ -518,7 +525,7 @@ internal class ChatPipeline(
                             messages = newPath,
                             currentLeafId = reply.id,
                             branches = computeBranchInfos(allAfter, newPath),
-                            draft = if (it.draft == snapshot.draft) "" else it.draft,
+                            draft = if (revision == db.admission.revision(id)) "" else it.draft,
                             pending = it.pending.filterNot { file -> file in snapshot.pending },
                             attachments = currentAttachments + savedAttachments,
                         )
@@ -526,7 +533,7 @@ internal class ChatPipeline(
                     if (state.value.sessionKey != snapshot.sessionKey) {
                         val input = inputs[snapshot.sessionKey] ?: SessionInput("", emptyList())
                         inputs[snapshot.sessionKey] = SessionInput(
-                            if (input.text == snapshot.draft) "" else input.text,
+                            if (revision == db.admission.revision(id)) "" else input.text,
                             input.files.filterNot { it in snapshot.pending },
                         )
                     }

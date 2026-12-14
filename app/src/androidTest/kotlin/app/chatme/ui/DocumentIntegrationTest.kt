@@ -196,6 +196,24 @@ class DocumentIntegrationTest {
         assertTrue(job.isCancelled)
     }
 
+    @Test fun documentDraftRestoresExactUnitsAndRejectsChangedSource() = runBlocking {
+        val pdf = createTextPdf(listOf("FIRST", "SECOND"))
+        val docx = File(pickedDir, "selection.docx").apply {
+            writeBytes(docxOf(listOf(DocBlock("first"), DocBlock("second"))))
+        }
+        for ((file, parsed) in listOf(pdf to inspectPdf(pdf, "2", PdfMode.IMAGES, pickedDir), docx to inspectDocx(docx, "2"))) {
+            val input = PendingFile(file.name, parsed.mime, file.path)
+            val frozen = input.copy(text = parsed.text, doc = parsed.meta).freezeDocument()
+            val raw = frozen.documentJson()
+            val restored = input.restoreDocument(raw, pickedDir)
+            assertEquals(listOf(2), restored.doc!!.selectedUnits)
+            assertEquals(frozen.doc, restored.doc)
+            assertEquals(frozen.text, restored.text)
+            file.appendText("changed")
+            assertFalse(input.restoreDocument(raw, pickedDir).doc!!.ready)
+        }
+    }
+
     @Test
     fun viewModelEndToEndDocxAndScannedPdfImagesFollowVisionRulesAndCleanUp() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).build()

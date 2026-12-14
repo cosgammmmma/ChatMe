@@ -81,7 +81,9 @@ internal fun AttachmentPreview(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    exportAttachmentToUri(context.applicationContext, file.path, destUri)
+                    app.chatme.data.readingFiles(listOf(file.path)) {
+                        exportAttachmentToUri(context.applicationContext, file.path, destUri)
+                    }
                 }
                 saveNotice = "图片已保存"
             } catch (e: CancellationException) {
@@ -94,7 +96,7 @@ internal fun AttachmentPreview(
         }
     }
     LaunchedEffect(file.path, file.doc, file.text) {
-        result = withContext(Dispatchers.IO) {
+        result = withContext(Dispatchers.IO) { app.chatme.data.readingFiles(file.allLocalPaths()) {
             try {
                 val checked = if (file.doc != null) file else inspectPicked(file)
                 val meta = checked.doc
@@ -117,7 +119,7 @@ internal fun AttachmentPreview(
             } catch (e: Exception) {
                 Preview(error = "预览失败：${e.message}")
             }
-        }
+        } }
     }
     val canSaveImage = file.mime.startsWith("image/") && result?.image != null
     AlertDialog(

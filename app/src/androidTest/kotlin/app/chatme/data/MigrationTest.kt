@@ -32,18 +32,18 @@ class MigrationTest {
                 db.execSQL("INSERT INTO attachments VALUES ('a','msg','c','附件.txt','text/plain','/test',1)")
             }
             helper.runMigrationsAndValidate(
-                name, 12, true,
+                name, 13, true,
                 AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5,
                 AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8,
                 AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10, AppDb.MIGRATION_10_11,
-                AppDb.MIGRATION_11_12,
+                AppDb.MIGRATION_11_12, AppDb.MIGRATION_12_13,
             ).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
                 .addMigrations(
                     AppDb.MIGRATION_2_3, AppDb.MIGRATION_3_4, AppDb.MIGRATION_4_5,
                     AppDb.MIGRATION_5_6, AppDb.MIGRATION_6_7, AppDb.MIGRATION_7_8,
                     AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10, AppDb.MIGRATION_10_11,
-                    AppDb.MIGRATION_11_12,
+                    AppDb.MIGRATION_11_12, AppDb.MIGRATION_12_13,
                 ).build()
             try {
                 val conv = db.chat().conversation("c")!!
@@ -185,7 +185,7 @@ class MigrationTest {
             }
             helper.runMigrationsAndValidate(name, 10, true, AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10).close()
             val db = Room.databaseBuilder(context, AppDb::class.java, name)
-                .addMigrations(AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10, AppDb.MIGRATION_10_11, AppDb.MIGRATION_11_12).build()
+                .addMigrations(AppDb.MIGRATION_7_8, AppDb.MIGRATION_8_9, AppDb.MIGRATION_9_10, AppDb.MIGRATION_10_11, AppDb.MIGRATION_11_12, AppDb.MIGRATION_12_13).build()
             try {
                 val model = db.models().get("m1")!!
                 assertFalse(model.manual)

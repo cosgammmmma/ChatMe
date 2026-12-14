@@ -69,6 +69,7 @@ data class DocMeta(
     val renderedImages: List<String> = emptyList(),
     val ready: Boolean = true,
     val blockingReason: String = "",
+    val digests: List<String> = emptyList(),
 )
 
 internal data class ParsedDocument(

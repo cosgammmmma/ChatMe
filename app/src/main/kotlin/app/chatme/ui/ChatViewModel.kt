@@ -83,7 +83,7 @@ class ChatViewModel internal constructor(
     private val writes = db.admission.writes
     internal val activeRun = db.admission.active
     private val inputs = mutableMapOf<String, SessionInput>()
-    private val deletedSessions = mutableSetOf<String>()
+    private val deletedSessions = db.admission.deleted
 
     private val attachments = ChatAttachmentManager(
         db = db,
@@ -213,8 +213,11 @@ class ChatViewModel internal constructor(
             db.chat().clearDraftAttachments(session)
             input.files.forEach { file ->
                 db.chat().upsertAttachment(
-                    AttachmentEntity("draft:$session:${file.path}", null, session, file.name, file.mime, file.path, System.currentTimeMillis()),
+                    AttachmentEntity("draft:$session:${file.path}", null, session, file.name, file.mime, file.path, System.currentTimeMillis(), file.documentJson()),
                 )
+                file.doc?.renderedImages?.forEach { path ->
+                    db.chat().upsertAttachment(AttachmentEntity("page:$session:$path", null, session, file.name, "image/png", path, System.currentTimeMillis()))
+                }
             }
         }
     }
@@ -375,15 +378,17 @@ class ChatViewModel internal constructor(
                     val attachments = db.chat().attachments(id)
                     var attachmentError = ""
                     val files = withContext(Dispatchers.IO) {
-                        attachments.filter { it.messageId == null }.map { attachment ->
+                        attachments.filter { it.messageId == null && !it.id.startsWith("page:") }.map { attachment ->
                             val file = PendingFile(attachment.name, attachment.mime, attachment.localPath)
                             try {
-                                inspectPicked(file)
+                                file.restoreDocument(attachment.draftDocument, pickedDir)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
                                 attachmentError = "草稿附件不可读，请移除后重选：${e.message}"
-                                file
+                                if (file.mime == PDF_MIME || file.mime == DOCX_MIME || attachment.draftDocument != null)
+                                    file.copy(doc = DocMeta(if (file.mime == PDF_MIME) "pdf" else "docx", 0, ready = false, blockingReason = attachmentError))
+                                else file
                             }
                         }
                     }
@@ -635,7 +640,8 @@ class ChatViewModel internal constructor(
     }
 
     fun editDraft(text: String) {
-        if (_state.value.recovering || _state.value.loading) return
+        if (!db.admission.ready || _state.value.recovering || _state.value.loading) return
+        db.admission.edited(_state.value.sessionKey)
         _state.update { it.copy(draft = text) }
         persistInput()
     }
@@ -689,23 +695,25 @@ class ChatViewModel internal constructor(
         deletedSessions.add(id)
         val activeSend = streamer.cancelForSession(id)
         val pendingSnapshot = if (_state.value.sessionKey == id) _state.value.pending else emptyList()
-        if (_state.value.sessionKey == id) newChat()
         viewModelScope.launch {
             try {
                 activeSend?.join()
                 writes.withLock {
                     val files = db.chat().attachments(id)
-                    val inputFiles = inputs.remove(id)?.files.orEmpty() + pendingSnapshot
+                    val inputFiles = inputs[id]?.files.orEmpty() + pendingSnapshot
                     db.withTransaction {
                         db.chat().deleteAttachments(id)
                         db.chat().deleteMessages(id)
                         db.chat().deleteConversation(id)
                     }
+                    if (_state.value.sessionKey == id) newChat()
+                    inputs.remove(id)
                     cleanupUnusedFiles(db, pickedDir, files.map { it.localPath } + inputFiles.flatMap { it.allLocalPaths() })
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (db.chat().conversation(id) != null) deletedSessions.remove(id)
                 _state.update { it.copy(notice = "删除对话失败：${e.message}") }
             }
         }
