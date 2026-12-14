@@ -21,6 +21,7 @@ internal class ChatAttachmentManager(
     private val db: AppDb,
     private val pickedDir: File,
     private val ocr: suspend (Bitmap) -> String,
+    private val afterDocxScan: suspend () -> Unit,
     private val scope: CoroutineScope,
     private val writes: app.chatme.data.SessionWrites,
     private val state: MutableStateFlow<ChatState>,
@@ -151,7 +152,7 @@ internal class ChatAttachmentManager(
                     val result = if (meta.kind == "pdf") {
                         inspectPdf(File(target.path), pageSpec = rangeSpec, mode = mode, pickedDir = pickedDir, ocr = ocr)
                     } else {
-                        inspectDocx(File(target.path), rangeSpec = rangeSpec)
+                        inspectDocx(File(target.path), rangeSpec, afterDocxScan)
                     }
                     // Dispatch back to the UI can be cancelled after the renderer returns.
                     createdImages = result.meta.renderedImages

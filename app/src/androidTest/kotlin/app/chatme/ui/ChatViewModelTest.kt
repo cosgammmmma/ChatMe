@@ -98,6 +98,95 @@ class ChatViewModelTest {
         waitFor { it.conversationId == id && !it.loading }
     }
 
+    @Test fun pausedDocxAllowsStopFinishAndRemoval() = pausedDocx("remove")
+    @Test fun pausedDocxCannotUndoDelete() = pausedDocx("delete")
+    @Test fun pausedDocxCannotUndoNewSelection() = pausedDocx("replace")
+    @Test fun pausedDocxCannotCrossRestore() = pausedDocx("restore")
+
+    private fun pausedDocx(operation: String): Unit = runBlocking {
+        open("b")
+        val scanned = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val resume = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val source = File(pickedDir, "slow.docx").apply {
+            writeBytes(app.chatme.core.docxOf(listOf("first", "second", "third").map { app.chatme.core.DocBlock(it) }))
+        }
+        val a = withContext(Dispatchers.Main) {
+            ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }, afterDocxScan = {
+                scanned.complete(Unit); resume.await()
+            }).also { store.put("parser", it); it.open("a") }
+        }
+        try {
+            withTimeout(10000) {
+                a.state.first { !it.loading && it.conversationId == "a" }
+                withContext(Dispatchers.Main) { a.attach("a", PendingFile(source.name, DOCX_MIME, source.path)) }
+                a.state.first { it.pending.isNotEmpty() }
+                withContext(Dispatchers.Main) { a.configureDocument(source.path, PdfMode.TEXT, "2") }
+                scanned.await()
+                if (operation == "remove") {
+                    withContext(Dispatchers.Main) { vm.editDraft("independent") }
+                    db.admission.writes.withLock { assertEquals("independent", db.chat().conversation("b")!!.draftText) }
+                    server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+                    withContext(Dispatchers.Main) { vm.send() }
+                    assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                    val run = checkNotNull(vm.activeRun.value)
+                    assertEquals("b", run.session)
+                    assertEquals("streaming", db.chat().messages("b").last().status)
+                    withContext(Dispatchers.Main) { vm.stop(run) }
+                    run.job.join()
+                    assertNull(vm.activeRun.value)
+                    assertEquals("stopped", db.chat().messages("b").single { it.id == run.replyId }.status)
+                    server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+                        .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"))
+                    val next = withContext(Dispatchers.Main) {
+                        vm.editDraft("second"); vm.send(); checkNotNull(vm.activeRun.value)
+                    }
+                    next.job.join()
+                    val rows = db.chat().messages("b")
+                    assertEquals(listOf("complete", "stopped", "complete", "complete"), rows.map { it.status })
+                    assertEquals("ok", rows.single { it.id == next.replyId }.text)
+                    assertNull(vm.activeRun.value)
+                    assertNull(vm.unsaved.value)
+                    assertFalse(vm.state.value.sending)
+                    assertTrue(db.chat().attachments("b").isEmpty())
+                    withContext(Dispatchers.Main) { a.removeAttachment(source.path) }
+                } else if (operation == "delete") {
+                    withContext(Dispatchers.Main) { a.deleteChat("a") }
+                } else {
+                    if (operation == "restore") {
+                        val backup = app.chatme.data.exportKeylessBackup(db)
+                        vm.restoreBackup(app.chatme.data.serializeKeylessBackup(backup))
+                        assertEquals(1L, db.admission.restored.value)
+                    }
+                    open("a")
+                    withContext(Dispatchers.Main) { vm.configureDocument(source.path, PdfMode.TEXT, "3") }
+                    waitFor { !it.importing && it.pending.singleOrNull()?.doc?.selectedUnits == listOf(3) }
+                }
+                val expected = db.admission.writes.withLock { db.chat().attachments("a") }
+                if (operation == "delete" || operation == "remove") assertTrue(expected.isEmpty())
+                else {
+                    val row = expected.single()
+                    assertEquals(source.path, row.localPath)
+                    assertEquals(vm.state.value.pending.single().documentJson(), row.draftDocument)
+                }
+                assertEquals(operation == "delete", db.chat().conversation("a") == null)
+                assertTrue(source.exists())
+                assertTrue(a.state.value.importing)
+                assertFalse(resume.isCompleted)
+                assertEquals(if (operation == "remove") 2 else 0, server.requestCount)
+                resume.complete(Unit)
+                a.state.first { !it.importing }
+                assertEquals(expected, db.chat().attachments("a"))
+                assertEquals(operation == "delete", db.chat().conversation("a") == null)
+                assertTrue(db.chat().messages("a").isEmpty())
+                if (expected.isEmpty()) assertTrue(a.state.value.pending.isEmpty())
+                else {
+                    assertTrue(source.isFile)
+                    assertEquals(listOf(3), a.state.value.pending.single().doc!!.selectedUnits)
+                }
+            }
+        } finally { resume.complete(Unit) }
+    }
+
     @Test fun startupRestoresLastOpenedBeforeDraftAndNewChatUsesDefaults() = runBlocking {
         waitFor { it.conversationId == "b" && !it.loading }
         open("a")

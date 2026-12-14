@@ -350,9 +350,12 @@ private fun extractDocxParagraphs(xmlBytes: ByteArray): List<String> {
     return paragraphs
 }
 
-internal suspend fun inspectDocx(file: File, rangeSpec: String? = null): ParsedDocument = withTimeout(DOC_PARSE_TIMEOUT_MS) {
+internal suspend fun inspectDocx(
+    file: File, rangeSpec: String? = null, afterScan: suspend () -> Unit = {},
+): ParsedDocument = withTimeout(DOC_PARSE_TIMEOUT_MS) {
     require(file.length() in 1..MAX_FILE_BYTES) { "DOCX 缺失、为空或超过 5 MiB" }
     val scan = scanDocxZip(file)
+    afterScan()
     val paragraphs = try {
         extractDocxParagraphs(scan.documentXml)
     } catch (e: CancellationException) {

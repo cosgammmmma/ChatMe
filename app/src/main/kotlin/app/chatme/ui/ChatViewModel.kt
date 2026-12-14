@@ -71,6 +71,7 @@ class ChatViewModel internal constructor(
     prepare: suspend () -> String,
     ocr: suspend (Bitmap) -> String = ::recognizeTextOnDevice,
     afterReplyCommit: suspend () -> Unit = {},
+    afterDocxScan: suspend () -> Unit = {},
 ) : ViewModel() {
     constructor(app: ChatMeApp) : this(app.db, app.api, app.keys::get, {
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
@@ -92,6 +93,7 @@ class ChatViewModel internal constructor(
         db = db,
         pickedDir = pickedDir,
         ocr = ocr,
+        afterDocxScan = afterDocxScan,
         scope = viewModelScope,
         writes = writes,
         state = _state,
