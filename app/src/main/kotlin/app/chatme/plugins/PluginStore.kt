@@ -1,6 +1,7 @@
 package app.chatme.plugins
 
 import app.chatme.core.BuiltInExtensions
+import app.chatme.core.ExtensionManifest
 import app.chatme.core.PluginApiV1
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -10,19 +11,26 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.zip.CRC32
+import java.util.zip.CheckedInputStream
+import java.util.zip.CheckedOutputStream
 
 /** App-private, outside Room and chat backups. Frames separate plugin state from JSON.
  * Never derive a path from an untrusted manifest ID. A change is one same-directory rename.
  */
-internal class PluginStore(private val directory: File) {
-    private val catalog = File(directory, "catalog.v1")
+internal class PluginStore(private val directory: File, private val builtIns: List<ExtensionManifest> = BuiltInExtensions.entries) {
+    private val catalog = File(directory, "catalog")
     private val loading = File(directory, "loading")
-    private val magic = 0x434d5001
+    private val magic = 0x434d5002
+
+    private fun defaults(safe: Boolean) = PluginRegistry(builtIns.map { Record(InstalledPlugin(it, true, true)) }, safe)
 
     fun load(forceSafe: Boolean): Pair<PluginRegistry, String> {
         if (Files.notExists(catalog.toPath())) {
-            val interrupted = Files.deleteIfExists(loading.toPath())
-            return PluginRegistry(safe = forceSafe || interrupted) to ""
+            if (File(directory, "catalog.v1").exists()) throw IOException("不支持旧插件目录")
+            val initial = defaults(forceSafe || loading.exists())
+            if (initial.safe) save(initial)
+            Files.deleteIfExists(loading.toPath())
+            return initial to ""
         }
         val interrupted = !loading.createNewFile()
         val result = try {
@@ -38,25 +46,40 @@ internal class PluginStore(private val directory: File) {
     }
 
     private fun readCatalog(forceSafe: Boolean, interrupted: Boolean): Pair<PluginRegistry, String> =
-        DataInputStream(catalog.inputStream().buffered()).use { input ->
-            require(input.readInt() == magic)
+        CheckedInputStream(catalog.inputStream().buffered(), CRC32()).use { checked ->
+            val input = DataInputStream(checked)
+            val version = input.readInt()
+            if (version ushr 8 == magic ushr 8 && version != magic) throw IOException("不支持的插件目录版本")
+            require(version == magic)
             val safe = input.readBoolean()
-            val flags = input.readInt()
+            val states = mutableMapOf<String, Boolean>()
+            val builtInCount = input.readInt()
+            require(builtInCount in 0..1024)
+            repeat(builtInCount) {
+                val length = input.readUnsignedByte()
+                require(length in 1..96)
+                val id = ByteArray(length).also(input::readFully).toString(Charsets.US_ASCII)
+                require(id.matches(Regex("chatme(\\.[a-z][a-z0-9]*)+")))
+                require(states.put(id, input.readBoolean()) == null)
+            }
             val count = input.readInt()
             require(count in 0..PluginRegistry.MAX_EXTERNAL)
-            var registry = PluginRegistry(BuiltInExtensions.entries.mapIndexed { index, item ->
-                Record(InstalledPlugin(item, true, flags and (1 shl index) == 0))
+            require(checked.checksum.value == input.readLong())
+            var registry = PluginRegistry(builtIns.map { item ->
+                Record(InstalledPlugin(item, true, states[item.id] ?: true))
             })
             var invalid = 0
             repeat(count) {
+                checked.checksum.reset()
                 val enabled = input.readBoolean()
                 val size = input.readInt()
                 require(size in 1..65536)
                 val bytes = ByteArray(size)
                 input.readFully(bytes)
-                val checksum = input.readLong()
+                val checksum = checked.checksum.value
+                val expected = input.readLong()
                 try {
-                    require(CRC32().apply { update(bytes) }.value == checksum)
+                    require(expected == checksum)
                     val raw = bytes.decodeToString(throwOnInvalidSequence = true)
                     val manifest = PluginApiV1.parse(raw)
                     require(registry.records.none { it.plugin.manifest.id == manifest.id })
@@ -66,6 +89,7 @@ internal class PluginStore(private val directory: File) {
                 }
             }
             require(input.read() == -1)
+            if (invalid > 0) preserveDamaged()
             val warning = when {
                 invalid > 0 -> "已隔离 $invalid 个损坏的插件，外部插件已暂停。可从原文件重新导入。"
                 interrupted -> "上次插件加载中断，已进入安全模式。"
@@ -79,24 +103,28 @@ internal class PluginStore(private val directory: File) {
         val pending = File(directory, "pending")
         try {
             pending.outputStream().use { stream ->
-                val data = DataOutputStream(stream.buffered())
+                val checked = CheckedOutputStream(stream.buffered(), CRC32())
+                val data = DataOutputStream(checked)
                 data.writeInt(magic)
                 data.writeBoolean(registry.safe)
-                var disabled = 0
-                BuiltInExtensions.entries.forEachIndexed { index, item ->
-                    if (!registry.records.single { it.plugin.manifest.id == item.id }.plugin.enabled) {
-                        disabled = disabled or (1 shl index)
-                    }
+                val (internal, external) = registry.records.partition { it.plugin.builtIn }
+                require(internal.size <= 1024)
+                data.writeInt(internal.size)
+                internal.forEach {
+                    val id = it.plugin.manifest.id
+                    data.writeByte(id.length)
+                    data.writeBytes(id)
+                    data.writeBoolean(it.plugin.enabled)
                 }
-                data.writeInt(disabled)
-                val external = registry.records.filterNot { it.plugin.builtIn }
                 data.writeInt(external.size)
+                data.writeLong(checked.checksum.value)
                 external.forEach {
+                    checked.checksum.reset()
                     val bytes = requireNotNull(it.raw).encodeToByteArray()
                     data.writeBoolean(it.plugin.enabled)
                     data.writeInt(bytes.size)
                     data.write(bytes)
-                    data.writeLong(CRC32().apply { update(bytes) }.value)
+                    data.writeLong(checked.checksum.value)
                 }
                 data.flush()
                 stream.fd.sync()
@@ -107,8 +135,12 @@ internal class PluginStore(private val directory: File) {
         }
     }
 
+    private fun preserveDamaged() {
+        Files.copy(catalog.toPath(), Files.createTempFile(directory.toPath(), "damaged-", null), StandardCopyOption.REPLACE_EXISTING)
+    }
+
     private fun quarantine(): Pair<PluginRegistry, String> {
-        Files.move(catalog.toPath(), File(directory, "invalid-${System.currentTimeMillis()}").toPath())
-        return PluginRegistry(safe = true) to "插件目录已损坏并隔离，请从原文件重新导入。"
+        Files.copy(catalog.toPath(), File(directory, "invalid-${System.currentTimeMillis()}").toPath())
+        return defaults(true) to "插件目录已损坏并隔离，请从原文件重新导入。"
     }
 }

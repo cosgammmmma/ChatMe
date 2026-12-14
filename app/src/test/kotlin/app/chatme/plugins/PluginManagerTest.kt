@@ -1,6 +1,7 @@
 package app.chatme.plugins
 
 import app.chatme.ExtensionHost
+import app.chatme.core.BuiltInExtensions
 import app.chatme.core.ConversationSnapshot
 import app.chatme.core.MessageSnapshot
 import kotlinx.coroutines.runBlocking
@@ -18,6 +19,43 @@ class PluginManagerTest {
     private val message = MessageSnapshot("user", "hello")
     private val branch = ConversationSnapshot("topic", listOf(message))
     private val id = "org.sample.quote"
+
+    @Test fun stableIdsSurviveReorderingRemovalAndInsertionAcrossWordBoundary() {
+        val dir = folder.newFolder()
+        val items = (0..40).map { BuiltInExtensions.entries.first().copy(id = "chatme.item$it") }
+        val store = PluginStore(dir, items)
+        val raw = "  $quote\n"
+        store.save(store.load(false).first.change("chatme.item0", false).change("chatme.item39", false)
+            .install(raw, null).change(id, false))
+        val next = listOf(items.first().copy(id = "chatme.newitem")) + items.reversed().filterNot { it == items[0] }
+        val loaded = PluginStore(dir, next).load(false).first
+        assertEquals(next.map { it.id } + id, loaded.records.map { it.plugin.manifest.id })
+        assertEquals(listOf("chatme.item39", id), loaded.records.filterNot { it.plugin.enabled }.map { it.plugin.manifest.id })
+        assertEquals(raw, loaded.records.last().raw)
+    }
+
+    @Test fun failedToggleAndUnknownVersionNeverReplaceCommittedBytes() = runBlocking {
+        val dir = folder.newFolder()
+        val manager = PluginManager(dir, host)
+        manager.start()
+        manager.install(quote)
+        val state = manager.state.value
+        val active = host.active.value
+        val file = File(dir, "catalog")
+        val bytes = file.readBytes()
+        assertTrue(File(dir, "pending").mkdir())
+        assertTrue(runCatching { manager.setEnabled(id, false) }.isFailure)
+        assertSame(state, manager.state.value)
+        assertSame(active, host.active.value)
+        assertArrayEquals(bytes, file.readBytes())
+        bytes[3] = 99
+        file.writeBytes(bytes)
+        val unknown = PluginManager(dir, host)
+        unknown.start()
+        assertFalse(unknown.state.value.ready)
+        assertTrue(runCatching { unknown.disableAll() }.isFailure)
+        assertArrayEquals(bytes, file.readBytes())
+    }
 
     @Test fun twoExtensionsUpdateRollbackRestartAndRemove() = runBlocking {
         val dir = folder.newFolder()
@@ -86,7 +124,7 @@ class PluginManagerTest {
         manager.install(quote)
         manager.install(export)
         manager.setEnabled(id, false)
-        val catalog = File(dir, "catalog.v1")
+        val catalog = File(dir, "catalog")
         val original = catalog.readBytes()
         assertTrue(File(dir, "pending").mkdir())
         manager.start(forceSafe = true)
@@ -121,7 +159,7 @@ class PluginManagerTest {
         assertEquals(4, host.active.value.entries.size)
         afterCrash.start(forceSafe = true)
         assertTrue(afterCrash.state.value.safeMode)
-        val file = File(dir, "catalog.v1")
+        val file = File(dir, "catalog")
         val bytes = file.readBytes()
         bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
         file.writeBytes(bytes)
@@ -129,6 +167,7 @@ class PluginManagerTest {
         damaged.start()
         assertTrue(damaged.state.value.warning.isNotEmpty())
         assertEquals(3, damaged.state.value.plugins.size)
+        assertArrayEquals(bytes, dir.listFiles()!!.single { it.name.startsWith("damaged-") }.readBytes())
         damaged.setSafeMode(false)
         assertEquals("hello", host.active.value.commands.export("org.sample.txt", branch))
         file.writeText("broken")
