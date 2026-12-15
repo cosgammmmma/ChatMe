@@ -319,6 +319,20 @@ class ApiTest {
         }
     }
 
+    @Test fun providerEchoOfAuthHeaderNeverBecomesErrorDetail() = runBlocking {
+        MockWebServer().use { server ->
+            for (kind in listOf(PROVIDER_OPENAI, PROVIDER_ANTHROPIC, PROVIDER_GEMINI)) {
+                server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":{"message":"invalid synthetic-auth"}}"""))
+                val failure = runCatching {
+                    Api().streamChat(server.loopback("/v1"), { it("synthetic-auth") }, "model",
+                        listOf(ChatTurn("user", "hi")), kind = kind) {}
+                }.exceptionOrNull()
+                assertTrue(failure is ReplyFailure)
+                assertEquals("HTTP 401", failure!!.message)
+            }
+        }
+    }
+
     @Test
     fun httpErrorsSurfaceServerMessageAndStreamReadTimeoutFails() = runBlocking {
         MockWebServer().use { server ->
