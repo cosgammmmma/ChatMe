@@ -20,6 +20,7 @@ class MainActivity : ComponentActivity() {
                 val safe = intent.action == "$packageName.action.SAFE_MODE"
                 if (safe) intent.action = android.content.Intent.ACTION_MAIN
                 app.plugins.start(safe)
+                app.skills.start()
             }
             val dark = app.appearance.mode.isDark(isSystemInDarkTheme())
             LaunchedEffect(dark) {

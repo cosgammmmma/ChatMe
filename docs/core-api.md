@@ -13,6 +13,7 @@
 | 输入丢失、附件迟到 | `ui/ChatScreen.kt` 的 `imageSession` / `fileSession` → `Root.onAttach` → `ChatAttachments.kt`；解析看 `Picked.kt`、`DocumentParser.kt` | 同一文件做旋转对照，切会话再返回不能串写。`RestorePageTest`、`DocumentIntegrationTest` |
 | 服务、模型列表和路由 | `ui/SettingsScreen.kt`、`ModelPicker.kt` → `data/ProviderSettings.kt`、`Refresh.kt`、`Phase2Settings.kt` | 刷新期间改配置或恢复备份，旧列表不能覆盖新配置。`Phase2DataTest` |
 | 提示词和上下文 | `ui/PromptScreen.kt`、`data/Prompts.kt` → `ui/ChatLogic.kt` 的 `planChat` | 固定两条分支、不同提示和模型能力，比较实际入选消息、图片和预算。`ChatLogicTest` |
+| [技能中心](skill-center.md) | `SkillFormat` → `skills/SkillManager` → `ui/SkillCenter.kt`；聊天看 `SkillPicker`、`SkillSelection`、`planChat`，试用看 `SkillTrial`、`HostModelService` | 只扩展请求副本并计入预算，创建和每轮发送前复核。`SkillSelectionTest`、`SkillIntegrationTest` |
 | 备份与冲突 | `data/ExportBackup.kt` 的 `applyRestore` → [恢复写点](core-write-sites.md) | 预览后再修改本机，旧确认被拒；故障回滚。`BackupRecoveryTest`、`RestorePageTest` |
 
 ### 新增会话级设置

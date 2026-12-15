@@ -20,6 +20,7 @@
 | [data](../app/src/main/kotlin/app/chatme/data/) | Room、事务、写准入、文件、存储和传输适配 | 不反向依赖 UI 或插件；`data → net` 仅限已有白名单 |
 | [net](../app/src/main/kotlin/app/chatme/net/) / [secure](../app/src/main/kotlin/app/chatme/secure/) | 协议、受信工具 / 加密凭据 | 两者不依赖 UI、插件；网络层不反向依赖 data 或 secure |
 | [plugins](../app/src/main/kotlin/app/chatme/plugins/) | 模板目录、启停、恢复和注册表 | 插件只依赖所需契约，不互调；外部只接受声明式 JSON |
+| [skills](../app/src/main/kotlin/app/chatme/skills/) | 独立技能库和开关 | `SkillFormat` 解析单个 `SKILL.md`，宿主按选择组装请求；不执行脚本，不授予工具权限 |
 
 ## 判断是否要改核心
 

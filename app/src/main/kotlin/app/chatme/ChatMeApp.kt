@@ -22,6 +22,7 @@ class ChatMeApp : Application() {
     val api = Api()
     val extensions by lazy { ExtensionHost() }
     val plugins by lazy { app.chatme.plugins.PluginManager(File(filesDir, "plugins"), extensions) }
+    internal val skills by lazy { app.chatme.skills.SkillManager(File(noBackupFilesDir, "skills")) }
     lateinit var storageReady: Deferred<String>
 
     override fun onCreate() {

@@ -21,6 +21,7 @@ SDK 不在默认位置时设置实际 `ANDROID_HOME` 或本工作树的 `local.p
 | 改动 | 至少运行或检查 | 重点 |
 |---|---|---|
 | 文档 | `git diff --check`，核链接、符号和命令；Kotlin 片段提取到测试源集执行后移除；JSON 教程跑 `PluginApiV1Test` | 复制即可使用，示例与预期一致 |
+| [技能中心](skill-center.md) | `SkillFormatTest`、`SkillManagerTest`、`SkillSelectionTest`、`SkillIntegrationTest` | 导入、停用、预算、一次性选择、独立试用、原消息与分支不变 |
 | 独立模板 / 官方示例 | [分发前自测](plugin-api-v1.md#分发前自测)；官方再跑 Core 全套、`PluginManagerTest` | 取消、分支、升级、禁用、重启、AI 另确认 |
 | 模板宿主 | `ExtensionsTest`、`PluginApiV1Test`、`PluginManagerTest`、`ExtensionActionsTest`、`PluginRecoveryTest`；AI 加 `Phase4IntegrationTest` | 保存失败、旧预览失效、安全模式 |
 | 本地工具 | 新工具测试、`UnitConverterTest`、`ApiTest`、`ChatLogicTest`、`PackageBoundaryTest`、`Phase4IntegrationTest`；历史加 `BackupIntegrityTest` | [工具验收用例](internal-plugin-guide.md#验收用例) |

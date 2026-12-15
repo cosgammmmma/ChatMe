@@ -7,7 +7,7 @@ import org.junit.Test
 class PackageBoundaryTest {
     private val declaration = Regex("""(?m)^\s*package\s+([\w.]+)""")
     private val reference = Regex("""\b(?:app\.chatme|android|androidx|okhttp3)(?:\.(?:\w+|\*))+""")
-    private val features = setOf("feature", "features", "builtin", "builtins", "plugin", "plugins")
+    private val features = setOf("feature", "features", "builtin", "builtins", "plugin", "plugins", "skills")
 
     private fun forbidden(source: String, target: String): Boolean {
         val from = source.removePrefix("app.chatme.").split('.')
@@ -107,6 +107,9 @@ class PackageBoundaryTest {
             "features.translate" to "app.chatme.features.quote.Action",
             "plugins.example" to "app.chatme.data.ChatDao",
             "plugins" to "app.chatme.secure.Keys",
+            "skills" to "app.chatme.data.ChatDao",
+            "skills" to "app.chatme.plugins.PluginManager",
+            "data" to "app.chatme.skills.SkillManager",
             "builtin.example" to "app.chatme.ui.ChatViewModel",
             "core" to "androidx.room.Room",
         )

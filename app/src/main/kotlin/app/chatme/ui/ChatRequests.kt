@@ -32,6 +32,7 @@ internal class ChatRequests(
     private val adapter: ModelTransport,
     private val pickedDir: File,
     private val state: MutableStateFlow<ChatState>,
+    private val skillAccess: SkillAccess?,
     private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
 ) {
     private fun notice(session: String, text: String) = state.update {
@@ -106,10 +107,10 @@ internal class ChatRequests(
 
     private suspend fun SendTarget.prepareHistory(
         enabledTools: Set<String>, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
-        text: String? = null, files: List<PendingFile> = emptyList(),
+        skills: SkillSelection?, text: String? = null, files: List<PendingFile> = emptyList(),
     ) = withContext(Dispatchers.IO) {
         val plan = planChat(model, effort, systemPrompt, params, tools.select(enabledTools), confirmed, path, attachments,
-            binding.provider.kind, text, files)
+            binding.provider.kind, text, files, skills, skillAccess)
         validateRequest(plan.turns, pickedDir)
         plan
     }
@@ -182,7 +183,7 @@ internal class ChatRequests(
             }
             val requestPath = ancestorPath + newUser
             val requestAttachments = ancestorAttachments + clonedAttachments
-            val prepared = sendTarget.prepareHistory(enabled, confirmed, requestPath, requestAttachments)
+            val prepared = sendTarget.prepareHistory(enabled, confirmed, requestPath, requestAttachments, snapshot.skillSelection)
             val newPath = requestPath + newReply
             val change = ReplyCreation(newReply, newUser, newPath.map { it.id }, clonedAttachments)
             PreparedReply(sendTarget.binding, prepared, { change }) {
@@ -190,6 +191,7 @@ internal class ChatRequests(
                 val allAttsAfter = allAttachments + clonedAttachments
                 updateSession(id) {
                     it.copy(
+                        skillSelection = it.afterSkillUse(snapshot),
                         messages = newPath,
                         currentLeafId = newReply.id,
                         branches = computeBranchInfos(allAfter, newPath),
@@ -231,7 +233,7 @@ internal class ChatRequests(
                 ?: error("找不到对应的提问消息")
             val userPath = resolveBranchPath(allMessages, userMsg.id)
             val pathAttachments = branchAttachments(userPath, allAttachments)
-            val prepared = sendTarget.prepareHistory(enabled, confirmed, userPath, pathAttachments)
+            val prepared = sendTarget.prepareHistory(enabled, confirmed, userPath, pathAttachments, snapshot.skillSelection)
             val now = System.currentTimeMillis()
             val newReply = MessageEntity(
                 run.replyId, id, userMsg.id, "assistant", "", now, true, "streaming",
@@ -243,6 +245,7 @@ internal class ChatRequests(
                 val allAfter = allMessages + newReply
                 updateSession(id) {
                     it.copy(
+                        skillSelection = it.afterSkillUse(snapshot),
                         messages = newPath,
                         currentLeafId = newReply.id,
                         branches = computeBranchInfos(allAfter, newPath),
@@ -319,7 +322,7 @@ internal class ChatRequests(
             val allAttachments = db.chat().attachments(id)
             val currentAttachments = branchAttachments(currentPath, allAttachments)
             val prepared = sendTarget.prepareHistory(enabled, confirmed, currentPath, currentAttachments,
-                userText, currentFiles)
+                snapshot.skillSelection, userText, currentFiles)
             val user = MessageEntity(UUID.randomUUID().toString(), id, currentPath.lastOrNull()?.id, "user", userText, now, true)
             val reply = MessageEntity(
                 run.replyId, id, user.id, "assistant", "", now + 1, true, "streaming",
@@ -350,6 +353,7 @@ internal class ChatRequests(
                     it.copy(
                         conversationId = id,
                         conversationTitle = it.conversationTitle.ifBlank { autoTitle },
+                        skillSelection = it.afterSkillUse(snapshot),
                         messages = newPath,
                         currentLeafId = reply.id,
                         branches = computeBranchInfos(allAfter, newPath),

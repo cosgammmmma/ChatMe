@@ -28,7 +28,8 @@
 | 服务与密钥 → `ProviderSettings / Keys`；列表 → `Refresh` | 写准入后取服务锁。变更使旧绑定失效，库失败补偿密钥，补偿失败显式提示。列表请求与合并分别准入，合并复查绑定 | `Phase2DataTest`、`Phase4IntegrationTest` |
 | 模板 AI 用量 → `HostModelService` | 有效非空结果才写 `last_plugin_usage`，事务内复查任务、票、模型、注册表与消息来源；追加草稿另验 | `ChatViewModelTest` |
 | v2 备份恢复 → `ExportBackup.applyRestore` | 预览可取消，提交排他且不可取消；事务复核本机快照、附件和 streaming，冲突按选择合并。生产 `upsertMessage` 仅此处使用。失败回滚，成功才递增代次并重读 | `BackupRecoveryTest`、`RestorePageTest` |
-| 插件目录 → `PluginManager / PluginStore` | 串行保存，未就绪或保存中无可用命令，失败恢复旧表，不重启旧工作。安全模式只暂停外部模板 | `PluginManagerTest`、`PluginRecoveryTest` |
+| 插件目录 → `PluginManager / PluginStore` | 串行保存，未就绪或保存中无可用命令，失败恢复旧表，不重启旧工作。安全模式暂停外部模板和技能调用 | `PluginManagerTest`、`PluginRecoveryTest` |
+| 技能库 → `SkillManager.change` | 独立于聊天备份，串行写临时文件并原子替换 `catalog` 后发布。读取异常暂停使用，保存失败保留旧状态。聊天只扩展请求副本，独立试用不写会话或插件用量 | `SkillManagerTest`、`SkillIntegrationTest` |
 | 外观和外部文件 → `Appearance / StyleImports / DocumentWriter / AttachmentPreview` | 偏好、导入文件、用户指定 URI 和插件目录独立于聊天恢复事务。导出复核来源和目标，文件失败单独反馈 | `TravelsAppearanceTest`、`Phase4IntegrationTest` |
 
 ## 新增写点时复制这一行

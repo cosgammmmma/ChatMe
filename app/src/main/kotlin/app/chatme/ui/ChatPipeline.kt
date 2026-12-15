@@ -92,6 +92,7 @@ internal class ChatPipeline(
                     writes.withLock {
                         run.job.ensureActive()
                         check(active === run && session !in admission.deleted)
+                        prepared.plan.validateContext?.invoke()
                         val change = prepared.creation()
                         check(prepared.binding.ticket == epoch && change.reply.id == run.replyId && change.reply.conversationId == session)
                         check((draft != null) == (change.conversation != null))
@@ -200,6 +201,7 @@ internal class ChatPipeline(
                         onUsage = { usage -> usageRef.set(previous.includingRound(usage)) },
                         beforeSend = {
                             pending.run.job.ensureActive()
+                            target.validateContext?.invoke()
                             target.tools.checkActive()
                             check(!started)
                             started = true

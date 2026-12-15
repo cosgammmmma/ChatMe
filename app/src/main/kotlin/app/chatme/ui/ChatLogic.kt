@@ -52,6 +52,7 @@ data class ChatState(
     val restoreEpoch: Long = 0,
     // A fresh projection is created on open/newChat, even when reopening the same ID.
     val sessionInstance: Any = Any(),
+    val skillSelection: SkillSelection? = null,
 ) {
     val routeMode: RouteModeEntity?
         get() = routeModeId?.let { id -> routeModes.firstOrNull { it.id == id } }
@@ -68,6 +69,7 @@ internal data class SessionInput(val text: String, val files: List<PendingFile>)
 internal data class ChatPlan(
     val model: ModelEntity, val effort: String, val turns: List<ChatTurn>,
     val params: ChatParameters, val tools: app.chatme.net.ToolRegistry,
+    val validateContext: (() -> Unit)? = null,
 )
 
 internal fun ChatPlan.roundBudget(kind: String, rounds: List<app.chatme.net.ToolRound>): Int? {
@@ -79,6 +81,7 @@ internal fun planChat(
     model: ModelEntity, effort: String, prompt: String, params: ChatParameters,
     tools: app.chatme.net.ToolRegistry, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
     kind: String, newText: String? = null, files: List<PendingFile> = emptyList(),
+    skills: SkillSelection? = null, skillAccess: SkillAccess? = null,
 ): ChatPlan {
     val turns = if (newText == null) {
         requestHistoryForPath(model, path, attachments, prompt, params.contextMessages)
@@ -89,7 +92,12 @@ internal fun planChat(
         require(model.vision != "NO") { "当前模型仅支持文字，不能发送图片" }
         require(model.vision != "UNKNOWN" || confirmed) { "看图能力已变化，请确认后重新发送" }
     }
-    val plan = ChatPlan(model, effort, turns, params, tools)
+    // Keep the database transcript unexpanded. Budget the actual outgoing user turn.
+    val plan = if (skills == null) ChatPlan(model, effort, turns, params, tools) else {
+        val access = checkNotNull(skillAccess) { "技能中心不可用，请重新选择" }
+        access.validate(skills)
+        ChatPlan(model, effort, skills.applyTo(turns), params, tools) { access.validate(skills) }
+    }
     return plan.copy(params = params.copy(maxTokens = plan.roundBudget(kind, emptyList())))
 }
 

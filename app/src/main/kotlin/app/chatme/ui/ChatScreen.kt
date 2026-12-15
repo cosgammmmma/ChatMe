@@ -139,6 +139,9 @@ internal fun ChatScreen(
     onDraft: (String) -> Unit,
     onStop: () -> Unit,
     tools: List<app.chatme.net.ToolDefinition>,
+    skillState: app.chatme.skills.SkillState?,
+    onChooseSkills: (Any, List<app.chatme.skills.SkillEntry>, Boolean) -> Unit,
+    onSkillCenter: () -> Unit,
     onToggleTool: (String) -> Unit,
     onToolDecision: (ToolCall, Boolean) -> Unit,
     onPickModel: () -> Unit,
@@ -522,6 +525,9 @@ internal fun ChatScreen(
         if (travels) TravelsRule()
         val gutter = if (travels || rhine) 16.dp else 10.dp
         val inline = LocalConfiguration.current.run { screenWidthDp >= 560 && screenHeightDp < 500 }
+        if (state.skillSelection != null && !compact) {
+            SelectedSkillsBar(state, onChooseSkills)
+        }
         val composerPadding = Modifier.padding(start = gutter, end = gutter, bottom = if (travels || rhine) 14.dp else 8.dp)
         val tools = @Composable { bar: Modifier ->
             Row(
@@ -549,6 +555,9 @@ internal fun ChatScreen(
                     },
                 ) {
                     Icon(Icons.Default.AttachFile, "加载文件")
+                }
+                if (skillState != null && skillState.ready && skillState.active) {
+                    SkillPickerButton(state, skillState, onChooseSkills, onSkillCenter, inline)
                 }
                 Row(
                     Modifier.weight(1f),

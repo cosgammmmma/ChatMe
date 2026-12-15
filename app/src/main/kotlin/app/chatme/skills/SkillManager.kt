@@ -1,0 +1,157 @@
+package app.chatme.skills
+
+import app.chatme.core.Skill
+import app.chatme.core.SkillFormat
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.util.Collections
+import java.util.zip.CRC32
+import java.util.zip.CheckedInputStream
+import java.util.zip.CheckedOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+internal data class SkillEntry(val skill: Skill, val enabled: Boolean)
+
+internal data class SkillState(
+    val ready: Boolean = false,
+    val active: Boolean = true,
+    val entries: List<SkillEntry> = emptyList(),
+    val error: String? = null,
+)
+
+/** One app-private catalog per application. Changes become visible only after the atomic rename. */
+internal class SkillManager(private val root: File) {
+    private val gate = Mutex()
+    private val catalog = File(root, "catalog")
+    private val current = MutableStateFlow(SkillState())
+    val state: StateFlow<SkillState> = current.asStateFlow()
+
+    suspend fun start() = withContext(Dispatchers.IO + NonCancellable) {
+        gate.withLock {
+            if (current.value.ready) return@withLock
+            current.value = try {
+                read()
+            } catch (_: Exception) {
+                // Never overwrite or discard a damaged or temporarily unreadable catalog.
+                SkillState(active = false, error = "无法读取技能库，已暂停使用。请检查存储空间或文件完整性后重试。")
+            }
+        }
+    }
+
+    suspend fun save(skill: Skill, previous: SkillEntry? = null) = change { old ->
+        val index = if (previous == null) -1 else old.indexOf(previous)
+        require(SkillFormat.parse(skill.source) == skill) { "技能内容和原文不一致，请重新预览" }
+        require(old.entries.getOrNull(index)?.skill?.name == skill.name || old.entries.none { it.skill.name == skill.name }) {
+            "已有同名技能，请修改 name 或从列表编辑原技能"
+        }
+        require(index >= 0 || old.entries.size < MAX_ENTRIES) { "最多可保存 $MAX_ENTRIES 个技能" }
+        val entry = SkillEntry(skill, enabled = false)
+        old.copy(entries = old.entries.toMutableList().apply {
+            if (index < 0) add(entry) else set(index, entry)
+        })
+    }
+
+    suspend fun setActive(active: Boolean) = change { it.copy(active = active) }
+
+    suspend fun setEnabled(entry: SkillEntry, enabled: Boolean) = change { old ->
+        val index = old.indexOf(entry)
+        old.copy(entries = old.entries.toMutableList().apply { set(index, entry.copy(enabled = enabled)) })
+    }
+
+    suspend fun delete(entry: SkillEntry) = change { old ->
+        val index = old.indexOf(entry)
+        old.copy(entries = old.entries.toMutableList().apply { removeAt(index) })
+    }
+
+    private fun SkillState.indexOf(entry: SkillEntry): Int =
+        entries.indexOf(entry).also { check(it >= 0) { "技能已更改或删除，请重新打开" } }
+
+    private suspend fun change(edit: (SkillState) -> SkillState) = withContext(Dispatchers.IO + NonCancellable) {
+        gate.withLock {
+            val old = current.value
+            check(old.ready) { "技能库尚未就绪，请稍后重试" }
+            val next = edit(old)
+            if (next == old) return@withLock
+            try {
+                write(next)
+            } catch (e: IOException) {
+                throw IOException("未能保存技能库，请检查存储空间后重试", e)
+            } catch (e: SecurityException) {
+                throw IOException("无法写入技能目录，请稍后重试", e)
+            }
+            current.value = next.copy(entries = Collections.unmodifiableList(next.entries))
+        }
+    }
+
+    private fun read(): SkillState {
+        if (Files.notExists(root.toPath(), NOFOLLOW_LINKS)) return SkillState(ready = true)
+        require(Files.isDirectory(root.toPath(), NOFOLLOW_LINKS))
+        if (Files.notExists(catalog.toPath(), NOFOLLOW_LINKS)) return SkillState(ready = true)
+        require(Files.isRegularFile(catalog.toPath(), NOFOLLOW_LINKS))
+        return CheckedInputStream(catalog.inputStream().buffered(), CRC32()).use { checked ->
+            val input = DataInputStream(checked)
+            require(input.readInt() == MAGIC)
+            val active = input.readBoolean()
+            val count = input.readInt()
+            require(count in 0..MAX_ENTRIES)
+            val names = mutableSetOf<String>()
+            val entries = List(count) {
+                val enabled = input.readBoolean()
+                val size = input.readInt()
+                require(size in 1..SkillFormat.MAX_BYTES)
+                val skill = SkillFormat.decode(ByteArray(size).also(input::readFully))
+                require(names.add(skill.name))
+                SkillEntry(skill, enabled)
+            }
+            val checksum = checked.checksum.value
+            require(input.readLong() == checksum && input.read() == -1)
+            SkillState(ready = true, active = active, entries = Collections.unmodifiableList(entries))
+        }
+    }
+
+    private fun write(next: SkillState) {
+        val directory = root.toPath()
+        Files.createDirectories(directory)
+        if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) throw IOException()
+        val pending = Files.createTempFile(directory, "skills-", ".tmp")
+        try {
+            pending.toFile().outputStream().use { stream ->
+                val checked = CheckedOutputStream(stream.buffered(), CRC32())
+                val data = DataOutputStream(checked)
+                data.writeInt(MAGIC)
+                data.writeBoolean(next.active)
+                data.writeInt(next.entries.size)
+                next.entries.forEach {
+                    val bytes = it.skill.source.encodeToByteArray()
+                    data.writeBoolean(it.enabled)
+                    data.writeInt(bytes.size)
+                    data.write(bytes)
+                }
+                data.writeLong(checked.checksum.value)
+                data.flush()
+                stream.fd.sync()
+            }
+            Files.move(pending, catalog.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally {
+            pending.toFile().delete()
+        }
+    }
+
+    private companion object {
+        const val MAGIC = 0x534b4c01 // SKL v1
+        const val MAX_ENTRIES = 100
+    }
+}
