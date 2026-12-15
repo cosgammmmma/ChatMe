@@ -1,8 +1,8 @@
-# ChatMe
+# ChatMe Lite（2.x 源码归档）
 
 给自己和朋友用的安卓聊天应用。手机直接连你自己的 DeepSeek、Anthropic、Gemini、OpenAI 兼容接口或本机/局域网本地推理服务（如 Ollama / LM Studio）。没有账号，也没有额外服务器。
 
-当前源码版本 **2.2.1**（versionCode 17），Android 8.0 及以上。保留应用 ID 和无密钥备份 v1。[验收记录](docs/version-checks.md) · [GitHub v2.2.1](https://github.com/cosgammmmma/ChatMe/releases/tag/v2.2.1)。
+本分支基于 **2.2.1**，仅保留源码，重新构建使用 `app.chatlite`，保留无密钥备份 v1。历史 [v2.2.1 APK](https://github.com/cosgammmmma/ChatMe/releases/tag/v2.2.1) 仍为 `app.chatme`，不会自动改名、迁移数据或与恰米 3.0 共存。下文及历史验收记录中的旧包名不适用于 Lite。
 
 ## 让模型使用计算器
 

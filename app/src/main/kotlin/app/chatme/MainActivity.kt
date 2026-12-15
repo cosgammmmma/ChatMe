@@ -17,7 +17,7 @@ class MainActivity : ComponentActivity() {
         val app = application as ChatMeApp
         setContent {
             LaunchedEffect(Unit) {
-                val safe = intent.action == "app.chatme.action.SAFE_MODE"
+                val safe = intent.action == "$packageName.action.SAFE_MODE"
                 if (safe) intent.action = android.content.Intent.ACTION_MAIN
                 app.plugins.start(safe)
             }
