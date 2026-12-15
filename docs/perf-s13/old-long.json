@@ -1,0 +1,93 @@
+﻿{
+    "version":  "2.2.1",
+    "measuredAt":  "2026-12-15T12:34:41.2003401+08:00",
+    "conditions":  {
+                       "package":  "app.chatme.coredev.perf",
+                       "device":  "Xiaomi/chagall/chagall:16/BP2A.250605.031.A3/OS3.0.311.0.WPTCNXM:user/release-keys",
+                       "scenario":  "long",
+                       "runs":  11,
+                       "settleSeconds":  3
+                   },
+    "medianStartupMs":  187,
+    "medianPssKiB":  93982,
+    "medianJankPercent":  2.128,
+    "samples":  [
+                    {
+                        "startupMs":  179,
+                        "pssKiB":  93528,
+                        "frames":  47,
+                        "jankyFrames":  1,
+                        "jankPercent":  2.128
+                    },
+                    {
+                        "startupMs":  190,
+                        "pssKiB":  93982,
+                        "frames":  47,
+                        "jankyFrames":  1,
+                        "jankPercent":  2.128
+                    },
+                    {
+                        "startupMs":  227,
+                        "pssKiB":  95087,
+                        "frames":  51,
+                        "jankyFrames":  1,
+                        "jankPercent":  1.961
+                    },
+                    {
+                        "startupMs":  189,
+                        "pssKiB":  93905,
+                        "frames":  47,
+                        "jankyFrames":  1,
+                        "jankPercent":  2.128
+                    },
+                    {
+                        "startupMs":  192,
+                        "pssKiB":  93605,
+                        "frames":  47,
+                        "jankyFrames":  1,
+                        "jankPercent":  2.128
+                    },
+                    {
+                        "startupMs":  187,
+                        "pssKiB":  93799,
+                        "frames":  49,
+                        "jankyFrames":  1,
+                        "jankPercent":  2.041
+                    },
+                    {
+                        "startupMs":  186,
+                        "pssKiB":  94192,
+                        "frames":  47,
+                        "jankyFrames":  1,
+                        "jankPercent":  2.128
+                    },
+                    {
+                        "startupMs":  188,
+                        "pssKiB":  94025,
+                        "frames":  47,
+                        "jankyFrames":  1,
+                        "jankPercent":  2.128
+                    },
+                    {
+                        "startupMs":  181,
+                        "pssKiB":  93742,
+                        "frames":  49,
+                        "jankyFrames":  1,
+                        "jankPercent":  2.041
+                    },
+                    {
+                        "startupMs":  177,
+                        "pssKiB":  94055,
+                        "frames":  47,
+                        "jankyFrames":  1,
+                        "jankPercent":  2.128
+                    },
+                    {
+                        "startupMs":  182,
+                        "pssKiB":  95013,
+                        "frames":  47,
+                        "jankyFrames":  1,
+                        "jankPercent":  2.128
+                    }
+                ]
+}
