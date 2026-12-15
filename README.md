@@ -6,6 +6,19 @@
 
 **`chatme_core` 开发分支**：[Core 1.0 开发交接](docs/core-1.0-handoff.md)。第二阶段架构建设已结束，工程验收为 B（有条件通过）。开发包使用独立应用 ID 和无密钥备份 v2，不能按正式版覆盖升级或导入 v1 备份。
 
+## 文档导航
+
+用户从下方功能说明开始；外部模板作者看 [Plugin API v1](docs/plugin-api-v1.md) 和 [JSON 示例](examples/)。新开发 Session 先读 [AGENTS.md](AGENTS.md)，再按任务选择一份指南，直接进入相应源码与测试。
+
+| 用途 | 入口 |
+|---|---|
+| 当前开发规范 | [开发环境、验证矩阵与提交](docs/development-guide.md) · [受信本地工具与模板选择](docs/internal-plugin-guide.md) |
+| 当前能力参考 | [核心契约、模型请求与会话设置](docs/core-api.md) · [写入点清单](docs/core-write-sites.md)（新章节优先） |
+| 架构与决策 | [架构设计](docs/architecture.md)（含分阶段历史，不能直接当 API） · [第三阶段起点、债务与发布边界](docs/core-1.0-handoff.md) |
+| 历史实施 | [早期交接](docs/core-first-handoff.md) · [基线](docs/core-baseline.md) · [2C 交错记录](docs/core-2c-acceptance.md) · [旧路线](ROADMAP.md) · [旧迭代指南](.agent) |
+| 独立评审与验收 | [架构评审](docs/architecture-review.md) · [分项复验](docs/core-1.0-acceptance.md) · [最终复核原裁决](docs/core-1.0-final-acceptance.md) · [性能](docs/core-1.0-performance.md)及[原始数据](docs/perf-s13/) |
+| 旧版与用户记录 | [更新日志](CHANGELOG.md) · [逐版复核](docs/version-checks.md) · [评审](docs/reviews/) · [设备检查](docs/device-checks.md) · [基准数据](docs/benchmarks/) |
+
 ## 让模型使用计算器
 
 在聊天顶部点「计算器：关」开启，再问「请用计算器算 6 × 7」。需模型和接口支持工具调用（OpenAI 兼容、Anthropic 或 Gemini）。模型请求计算时，先核对算式，再点「允许一次」。本机执行加减乘除，结果随对话发回模型继续生成，可能产生额外费用。拒绝或停止会结束这次回复。
@@ -71,7 +84,7 @@
   - 支持全局配置 `Temperature`、`Top-P`、`最大输出 Token` 与`上下文消息上限`，自动解析并持久化三协议 Token 用量。
   - 支持当前活跃分支导出为 **Markdown (`.md`)** 或 **JSON (`.json`)**，以及**无密钥全量备份与事务性恢复**（含服务、模型、路由模式、Prompt 提示词库、参数与全部分支对话，严格不含 API 密钥与本地附件原文件）。
 - **编辑与分支、Markdown / 公式 / 附件（v1.3–v1.5）**：
-  - 支持用户消息编辑分叉、助手回复重新生成/重试、全分支防抖搜索与分支切换；Room 无损升级至 **v11**（保留 `v2 → v11` 完整迁移链）。
+  - 支持用户消息编辑分叉、助手回复重新生成/重试、全分支防抖搜索与分支切换；开发分支的 Room 版本与迁移以 [AppDb](app/src/main/kotlin/app/chatme/data/AppDb.kt) 和 [schema](app/schemas/app.chatme.data.AppDb/) 为准。
   - 支持 Markdown、18 种语言代码高亮、原生 Canvas LaTeX 数学公式渲染（RaTeX，无 WebView）、推理过程折叠展示，以及图片、UTF-8 文本/代码、文本/扫描 PDF（含离线中英文 OCR）与 DOCX 附件。
 
 发给模型的内容会送到你填写的接口。
@@ -82,19 +95,11 @@
 
 ## 自己编译
 
-需要 JDK 21、Android SDK 35 和 Build Tools 34.0.0。先配置 JAVA_HOME、ANDROID_HOME。
-
-```
-.\gradlew.bat :core:test :app:testDebugUnitTest
-.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
-.\gradlew.bat :app:assembleRelease
-```
-
-调试包在 `app/build/outputs/apk/debug/app-debug.apk`，精简发布包在 `app/build/outputs/apk/release/app-release-unsigned.apk`。
+见 [Windows 环境、Gradle 命令与 APK 路径](docs/development-guide.md)。
 
 ## 已知限制
 
-- 无密钥备份恢复采用按 ID 合并（upsert）策略，不含本地附件原文件；跨设备恢复后需重新填写公网服务 API 密钥。
+- 无密钥备份按 ID 合并，遇到内容冲突需核对预览，归属不符会拒绝恢复。不含本地附件原文件；跨设备恢复后需重新填写公网服务 API 密钥。
 - 为防止密钥泄漏与降级，网络请求禁用 HTTP 3xx 自动重定向；强杀瞬间尚未写盘的草稿或检查点之后的回复仍可能丢失。
 - 备份不包含未发送草稿和插件，恢复会保留本机草稿。插件需在另一台设备上重新导入。备份上限为 UTF-8 20 MiB。
 - 无法从 x86_64 模拟器推断 ARM64 真机上的运行性能及原生库兼容性。正式分发前请完成真机验收。
