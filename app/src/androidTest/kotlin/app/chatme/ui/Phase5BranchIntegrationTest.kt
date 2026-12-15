@@ -45,6 +45,19 @@ class Phase5BranchIntegrationTest {
     private val visionModel = ModelEntity("m1", "p", "vision-model", "多模态模型", "YES", "manual", null, null, "default", false, 1)
     private val textOnlyModel = ModelEntity("m2", "p", "text-model", "纯文字模型", "NO", "manual", null, null, "default", false, 1)
 
+    private suspend fun storedBranch() = db.admission.writes.withLock {
+        val chat = db.chat()
+        app.chatme.data.branchForExport(chat.messages("c1"), chat.attachments("c1"), checkNotNull(chat.conversation("c1")).currentLeafId)
+    }
+
+    private fun ChatState.exportedNames(): List<String> {
+        val messages = JSONObject(exportSnapshot().format(BuiltInFormat.JSON).content).getJSONArray("messages")
+        return (0 until messages.length()).flatMap { index ->
+            val files = messages.getJSONObject(index).getJSONArray("attachments")
+            (0 until files.length()).map { files.getJSONObject(it).getString("name") }
+        }
+    }
+
     @Before
     fun setup(): Unit = runBlocking {
         pickedDir = File(context.cacheDir, "phase5-picked-${UUID.randomUUID()}").apply { check(mkdirs()) }
@@ -199,7 +212,8 @@ class Phase5BranchIntegrationTest {
         assertEquals(listOf("Q1", "R1", "Q2新", "R2新"), reopened.messages.map { it.text })
 
         // Export helper also reads strictly along currentLeafId
-        val exported = vm.currentBranchExport("c1")
+        val exported = storedBranch()
+        assertEquals(exported.messages.map { it.text }, reopened.exportSnapshot().visibleBranch().messages.map { it.text })
         assertEquals(listOf("Q1", "R1", "Q2新", "R2新"), exported.messages.map { it.text })
 
         // Switch back to Q2旧 -> full original path [Q1, R1, Q2旧, R2旧, Q3旧, R3旧] restored
@@ -243,13 +257,15 @@ class Phase5BranchIntegrationTest {
         server.takeRequest(5, TimeUnit.SECONDS)!!
 
         // Export on Q1_edited branch has both imgA and imgB
-        assertEquals(2, vm.currentBranchExport("c1").attachments.size)
+        assertEquals(2, storedBranch().attachments.size)
+        assertEquals(listOf("a.png", "b.png"), vm.state.value.exportedNames())
 
         // Switch back to original Q1 branch -> ONLY imgA is in state & export, NOT imgB
         withContext(Dispatchers.Main) { vm.switchBranch(q1Id) }
         val onOrigBranch = waitFor { it.messages.size == 2 && it.messages.first().id == q1Id }
         assertEquals(listOf(imgA.path), onOrigBranch.attachments.map { it.localPath })
-        assertEquals(listOf(imgA.path), vm.currentBranchExport("c1").attachments.map { it.localPath })
+        assertEquals(listOf(imgA.path), storedBranch().attachments.map { it.localPath })
+        assertEquals(listOf("a.png"), onOrigBranch.exportedNames())
 
         // Follow-up on original Q1 branch sends ONLY imgA (1 image total, not 2)
         server.enqueue(sse("仅含图A"))

@@ -51,7 +51,7 @@ class ChatLogicTest {
     @Test
     fun historyUsesPreviousMessagesAndAppendsCurrentUserOnlyOnce() {
         val old = listOf(MessageEntity("old", "c", null, "user", "previous", 1, true))
-        val turns = ChatViewModel.requestHistory(model, old, "current", listOf(PendingFile("x.png", "image/png", "/x.png")))
+        val turns = requestHistory(model, old, "current", listOf(PendingFile("x.png", "image/png", "/x.png")))
         assertEquals(listOf("system", "user", "user"), turns.map { it.role })
         assertEquals(1, turns.count { it.text == "current" })
         assertEquals(listOf(app.chatme.net.ChatImage("/x.png", "image/png")), turns.last().images)
@@ -59,10 +59,10 @@ class ChatLogicTest {
 
     @Test
     fun removedModelsAndUnavailableSavedEffortsRequireUserChoice() {
-        assertEquals("", ChatViewModel.selectionIssue(model, "high"))
-        assertTrue(ChatViewModel.selectionIssue(model, "max").contains("重新选择档位"))
-        assertTrue(ChatViewModel.selectionIssue(model.copy(removed = true), "high").contains("已不再列出"))
-        assertTrue(ChatViewModel.selectionIssue(null, "high").isNotEmpty())
+        assertEquals("", selectionIssue(model, "high"))
+        assertTrue(selectionIssue(model, "max").contains("重新选择档位"))
+        assertTrue(selectionIssue(model.copy(removed = true), "high").contains("已不再列出"))
+        assertTrue(selectionIssue(null, "high").isNotEmpty())
     }
 
     @Test
@@ -70,38 +70,38 @@ class ChatLogicTest {
         val user = MessageEntity("u", "c", null, "user", "question", 1, true)
         val reply = MessageEntity("r", "c", "u", "assistant", "partial", 2, true, "failed")
         for (status in listOf("failed", "streaming", "interrupted")) {
-            val turns = ChatViewModel.requestHistory(model, listOf(user, reply.copy(status = status)), "question", emptyList())
+            val turns = requestHistory(model, listOf(user, reply.copy(status = status)), "question", emptyList())
             assertEquals(listOf("system", "user"), turns.map { it.role })
             assertEquals(1, turns.count { it.text == "question" })
         }
-        assertEquals(4, ChatViewModel.requestHistory(model, listOf(user, reply.copy(status = "stopped")), "next", emptyList()).size)
+        assertEquals(4, requestHistory(model, listOf(user, reply.copy(status = "stopped")), "next", emptyList()).size)
     }
 
     @Test fun historyImagesStayWithTheirMessageAndFailedImagesAreExcluded() {
         val u = MessageEntity("u", "c", null, "user", "image", 1, true)
         val r = MessageEntity("r", "c", "u", "assistant", "reply", 2, true)
         val attachment = AttachmentEntity("a", "u", "c", "x.webp", "image/webp", "/old", 1)
-        val turns = ChatViewModel.requestHistory(model, listOf(u, r), "next", emptyList(), listOf(attachment))
+        val turns = requestHistory(model, listOf(u, r), "next", emptyList(), listOf(attachment))
         assertEquals("/old", turns[1].images.single().path)
         assertTrue(turns.last().images.isEmpty())
-        val retry = ChatViewModel.requestHistory(model, listOf(u, r.copy(status = "failed")), "retry", emptyList(), listOf(attachment))
+        val retry = requestHistory(model, listOf(u, r.copy(status = "failed")), "retry", emptyList(), listOf(attachment))
         assertTrue(retry.flatMap { it.images }.isEmpty())
     }
 
     @Test fun systemPromptPriorityConversationOverGlobalOverDefault() {
         assertEquals(
             "本对话设定",
-            ChatViewModel.resolveSystemPrompt(model, "  本对话设定 ", "全局设定"),
+            resolveSystemPrompt(model, "  本对话设定 ", "全局设定"),
         )
         assertEquals(
             "全局设定",
-            ChatViewModel.resolveSystemPrompt(model, "   ", " 全局设定 "),
+            resolveSystemPrompt(model, "   ", " 全局设定 "),
         )
         assertEquals(
             "你是 meme，当前模型是 Model。",
-            ChatViewModel.resolveSystemPrompt(model, "", " "),
+            resolveSystemPrompt(model, "", " "),
         )
-        val turns = ChatViewModel.requestHistory(model, emptyList(), "hi", emptyList(), systemPrompt = "自定义系统词")
+        val turns = requestHistory(model, emptyList(), "hi", emptyList(), systemPrompt = "自定义系统词")
         assertEquals("system", turns.first().role)
         assertEquals("自定义系统词", turns.first().text)
     }
@@ -110,18 +110,18 @@ class ChatLogicTest {
         val provider = ProviderEntity("p", "DeepSeek", "https://api.deepseek.com", "openai", 1, 1)
         val mode = RouteModeEntity("mode1", "实验", 1, 1)
         val rc = RouteCaseEntity("case1", "mode1", 0, "low", "p", "m", "high")
-        assertEquals("", ChatViewModel.resolveSelectionIssue("mode1", "case1", mode, rc, provider, model, "high"))
-        assertTrue(ChatViewModel.resolveSelectionIssue("mode1", "case1", null, rc, provider, model, "high").contains("自定义模式已删除"))
-        assertTrue(ChatViewModel.resolveSelectionIssue("mode1", "case1", mode, null, provider, model, "high").contains("路由情况已不存在"))
-        assertTrue(ChatViewModel.resolveSelectionIssue("mode1", "case1", mode, rc, null, model, "high").contains("供应商已删除"))
-        assertTrue(ChatViewModel.resolveSelectionIssue("mode1", "case1", mode, rc, provider, model.copy(removed = true), "high").contains("路由情况「low」"))
-        assertTrue(ChatViewModel.resolveSelectionIssue("mode1", "case1", mode, rc, provider, model, "max").contains("重新选择档位"))
+        assertEquals("", resolveSelectionIssue("mode1", "case1", mode, rc, provider, model, "high"))
+        assertTrue(resolveSelectionIssue("mode1", "case1", null, rc, provider, model, "high").contains("自定义模式已删除"))
+        assertTrue(resolveSelectionIssue("mode1", "case1", mode, null, provider, model, "high").contains("路由情况已不存在"))
+        assertTrue(resolveSelectionIssue("mode1", "case1", mode, rc, null, model, "high").contains("供应商已删除"))
+        assertTrue(resolveSelectionIssue("mode1", "case1", mode, rc, provider, model.copy(removed = true), "high").contains("路由情况「low」"))
+        assertTrue(resolveSelectionIssue("mode1", "case1", mode, rc, provider, model, "max").contains("重新选择档位"))
     }
 
     @Test fun emptyStoppedAssistantTurnIsExcludedWhilePartialStoppedIsKept() {
         val u1 = MessageEntity("u1", "c", null, "user", "first", 1, true)
         val r1Empty = MessageEntity("r1", "c", "u1", "assistant", "", 2, true, "stopped")
-        val turns = ChatViewModel.requestHistory(model, listOf(u1, r1Empty), "second", emptyList())
+        val turns = requestHistory(model, listOf(u1, r1Empty), "second", emptyList())
         assertEquals(listOf("system", "user"), turns.map { it.role })
         assertEquals("second", turns.last().text)
     }
@@ -132,9 +132,9 @@ class ChatLogicTest {
         val u2 = MessageEntity("u2", "c", "a1", "user", "text only", 3, true)
         val a2 = MessageEntity("a2", "c", "u2", "assistant", "sure", 4, true)
         val path = listOf(u1, a1, u2, a2)
-        assertEquals(setOf("u2", "a2"), ChatViewModel.includedHistoryIdsForContext(path, 3, reserveForNewUser = true))
-        assertEquals(emptySet<String>(), ChatViewModel.includedHistoryIdsForContext(path, 1, reserveForNewUser = true))
-        assertEquals(setOf("u2", "a2"), ChatViewModel.includedHistoryIdsForContext(path, 2, reserveForNewUser = false))
+        assertEquals(setOf("u2", "a2"), includedHistoryIdsForContext(path, 3, reserveForNewUser = true))
+        assertEquals(emptySet<String>(), includedHistoryIdsForContext(path, 1, reserveForNewUser = true))
+        assertEquals(setOf("u2", "a2"), includedHistoryIdsForContext(path, 2, reserveForNewUser = false))
     }
 
     @Test fun applyCatalogSnapshotClearsProviderNameWhenProviderDeleted() {
@@ -165,7 +165,7 @@ class ChatLogicTest {
 
         val allOff = prompts.map { it.copy(enabled = false) }
         assertEquals("", resolveSystemPrompt(model, "", "", allOff))
-        val turnsWithoutSystem = ChatViewModel.requestHistory(model, emptyList(), "hi", emptyList(), systemPrompt = "")
+        val turnsWithoutSystem = requestHistory(model, emptyList(), "hi", emptyList(), systemPrompt = "")
         assertEquals(listOf("user"), turnsWithoutSystem.map { it.role })
     }
 

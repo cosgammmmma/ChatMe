@@ -468,7 +468,7 @@ internal fun ChatScreen(
                                             enabled = canMutateHistory,
                                             onClick = {
                                                 val userPrefix = state.messages.takeWhile { it.id != message.id }
-                                                val ids = ChatViewModel.includedHistoryIdsForContext(userPrefix, state.contextMessages)
+                                                val ids = includedHistoryIdsForContext(userPrefix, state.contextMessages)
                                                 val needsConfirm = state.model?.vision == "UNKNOWN" &&
                                                     state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") }
                                                 if (needsConfirm) {
@@ -650,7 +650,7 @@ internal fun ChatScreen(
                     } else {
                         Button(
                             onClick = {
-                                val ids = ChatViewModel.includedHistoryIdsForContext(
+                                val ids = includedHistoryIdsForContext(
                                     state.messages,
                                     state.contextMessages,
                                     reserveForNewUser = true,
@@ -755,7 +755,7 @@ internal fun ChatScreen(
                         val submitted = editText
                         editingMessage = null
                         val ancestorPrefix = state.messages.takeWhile { it.id != message.id }
-                        val ids = ChatViewModel.includedHistoryIdsForContext(ancestorPrefix + message, state.contextMessages)
+                        val ids = includedHistoryIdsForContext(ancestorPrefix + message, state.contextMessages)
                         val needsConfirm = state.model?.vision == "UNKNOWN" &&
                             state.attachments.any { it.messageId in ids && it.mime.startsWith("image/") }
                         if (needsConfirm) {

@@ -25,23 +25,17 @@ import app.chatme.data.applyRestore
 import app.chatme.data.previewRestore
 import app.chatme.data.RestorePreview
 import app.chatme.data.ConflictChoice
-import app.chatme.data.BranchExport
 import app.chatme.data.ConversationEntity
 import app.chatme.data.ConversationSearchHit
 import app.chatme.data.KEY_CONTEXT_MESSAGES
 import app.chatme.data.KEY_GLOBAL_SYSTEM_PROMPT
 import app.chatme.data.MAX_CONTEXT_MESSAGES_LIMIT
 import app.chatme.data.MessageEntity
-import app.chatme.data.ModelEntity
-import app.chatme.data.ProviderEntity
-import app.chatme.data.RouteCaseEntity
-import app.chatme.data.RouteModeEntity
 import app.chatme.data.branchAttachments
-import app.chatme.data.branchForExport
 import app.chatme.data.computeBranchInfos
 import app.chatme.data.descendToLeaf
 import app.chatme.data.escapeLikeQuery
-import app.chatme.data.gearsOf as dataGearsOf
+import app.chatme.data.gearsOf
 import app.chatme.data.nextLeafAfterDelete
 import app.chatme.data.normalizeConversationTitle
 import app.chatme.data.normalizeSearchQuery
@@ -50,7 +44,6 @@ import app.chatme.data.refreshProviders
 import app.chatme.data.resolveBranchPath
 import app.chatme.data.subtreeIds
 import app.chatme.data.syncActiveBranch
-import app.chatme.net.ChatTurn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -765,13 +758,6 @@ class ChatViewModel internal constructor(
         if (current.toolRequest === call) streamer.decide(current.sessionKey, call, approved)
     }
 
-    suspend fun currentBranchExport(conversationId: String): BranchExport = writes.withLock {
-        val conversation = db.chat().conversation(conversationId) ?: error("对话已不存在")
-        val allMessages = db.chat().messages(conversationId)
-        val allAttachments = db.chat().attachments(conversationId)
-        branchForExport(allMessages, allAttachments, conversation.currentLeafId)
-    }
-
     fun switchBranch(targetMessageId: String) {
         val snapshot = _state.value
         val id = snapshot.conversationId ?: return
@@ -923,50 +909,6 @@ class ChatViewModel internal constructor(
                 }
             }
         }
-        fun gearsOf(model: ModelEntity?): List<String> = dataGearsOf(model)
-
-        internal fun selectionIssue(model: ModelEntity?, effort: String): String =
-            app.chatme.ui.selectionIssue(model, effort)
-
-        internal fun resolveSelectionIssue(
-            routeModeId: String?,
-            routeCaseId: String?,
-            routeMode: RouteModeEntity?,
-            routeCase: RouteCaseEntity?,
-            provider: ProviderEntity?,
-            model: ModelEntity?,
-            effort: String,
-        ): String = app.chatme.ui.resolveSelectionIssue(
-            routeModeId, routeCaseId, routeMode, routeCase, provider, model, effort,
-        )
-
-        internal fun resolveSystemPrompt(
-            model: ModelEntity,
-            conversationPrompt: String,
-            globalPrompt: String,
-        ): String = app.chatme.ui.resolveSystemPrompt(model, conversationPrompt, globalPrompt)
-
-        internal fun includedHistoryIdsForContext(
-            path: List<MessageEntity>,
-            maxContextMessages: Int?,
-            reserveForNewUser: Boolean = false,
-        ): Set<String> = app.chatme.ui.includedHistoryIdsForContext(path, maxContextMessages, reserveForNewUser)
-
-        internal fun requestHistoryForPath(
-            model: ModelEntity,
-            path: List<MessageEntity>,
-            attachments: List<AttachmentEntity> = emptyList(),
-            systemPrompt: String? = null,
-        ): List<ChatTurn> = app.chatme.ui.requestHistoryForPath(model, path, attachments, systemPrompt)
-
-        internal fun requestHistory(
-            model: ModelEntity,
-            messages: List<MessageEntity>,
-            text: String,
-            files: List<PendingFile>,
-            attachments: List<AttachmentEntity> = emptyList(),
-            systemPrompt: String? = null,
-        ): List<ChatTurn> = app.chatme.ui.requestHistory(model, messages, text, files, attachments, systemPrompt)
 
         fun factory(app: ChatMeApp) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
