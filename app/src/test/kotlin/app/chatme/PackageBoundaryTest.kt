@@ -53,7 +53,7 @@ class PackageBoundaryTest {
         fun reject(pattern: String) {
             Regex(pattern).find(text)?.let { bad.add(it.value) }
         }
-        if (runtime || file in setOf("Api", "ToolProtocol", "Tools")) reject("""\b(calculator|builtInTools|Calculator)\b""")
+        if (runtime || file in setOf("Api", "ToolProtocol", "Tools")) reject("""\b(calculator|builtInTools|Calculator|unitConverter|convert_units)\b""")
         if (runtime || tools) reject("""\b(Keys|apiKey|keyFor|providerCredentials|credential|ProviderInput|ChatMeApp|ProviderAdapter|keyReader)\b|\b(val|var)\s+(key|secret|token)\b|\bkeys\s*(::|\.)\s*get\b""")
         if (tools || controller) reject("""\b(ChatViewModel|ChatState|AppDb|\w+Dao|Api|RoomReplyStore)\b""")
         if (file !in setOf("ReplyStore", "ChatPipeline", "ExportBackup")) reject("""\.(insertMessage|upsertMessage|checkpoint|finish|consumeDraft)\s*\(""")
@@ -78,6 +78,7 @@ class PackageBoundaryTest {
             assertTrue("$file: $code", violations("package app.chatme.$area\n$code", file = file).isNotEmpty())
         }
         blocked("ToolProtocol", "net", "val tool = calculator")
+        blocked("Api", "net", "val tool = unitConverter")
         blocked("Other", "net", "import app.chatme.data.Binding as B")
         blocked("Other", "data", "import app.chatme.net.Api")
         blocked("BuiltInTools", "net", "val host: ChatViewModel")

@@ -111,24 +111,27 @@ class Phase4IntegrationTest {
 
     private suspend fun startText(kind: String = "openai", text: String = fixture.input,
         name: String = "repeat_upper", enabled: Boolean = true, copies: Int = 2) {
+        startTool(kind, fixture.registry, name, JSONObject().put("text", text).put("copies", copies).toString())
+        withContext(Dispatchers.Main) {
+            vm.toggleTool("test.upper")
+            if (enabled) vm.toggleTool("calculator") else vm.toggleTool("test.upper")
+            vm.editDraft("转换")
+            vm.send()
+        }
+    }
+
+    private suspend fun startTool(kind: String, registry: ToolRegistry, name: String, args: String) {
         store.clearAndJoin()
         db.providers().upsert(checkNotNull(db.providers().get("p")).copy(kind = kind))
-        createVm(fixture.registry)
+        createVm(registry)
         withContext(Dispatchers.Main) { vm.open("c1") }
         assertTrue(waitFor { it.conversationId == "c1" && !it.loading }.enabledTools.isEmpty())
-        val args = JSONObject().put("text", text).put("copies", copies).toString()
         when (kind) {
             "openai" -> events("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t1","function":{"name":"$name","arguments":${JSONObject.quote(args)}}}]},"finish_reason":"tool_calls"}]}""", "[DONE]")
             "anthropic" -> events("""{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"$name","id":"t1","input":$args}}""",
                 """{"type":"message_delta","delta":{"stop_reason":"tool_use"}}""", """{"type":"message_stop"}""")
             "gemini" -> events("""{"candidates":[{"content":{"parts":[{"functionCall":{"name":"$name","args":$args},"thoughtSignature":"s"}]},"finishReason":"STOP"}]}""")
             else -> error(kind)
-        }
-        withContext(Dispatchers.Main) {
-            vm.toggleTool("test.upper")
-            if (enabled) vm.toggleTool("calculator") else vm.toggleTool("test.upper")
-            vm.editDraft("转换")
-            vm.send()
         }
     }
 
@@ -148,6 +151,41 @@ class Phase4IntegrationTest {
     @Test fun textAnthropic() = textReplay("anthropic")
     @Test fun textGemini() = textReplay("gemini")
 
+    @Test fun unitsOpenAi() = unitsReplay("openai")
+    @Test fun unitsAnthropic() = unitsReplay("anthropic")
+    @Test fun unitsGemini() = unitsReplay("gemini")
+
+    private fun unitsReplay(kind: String): Unit = runBlocking {
+        startTool(kind, app.chatme.net.builtInTools, "convert_units",
+            """{"value":"-40.00","from":"摄氏度","to":"华氏度"}""")
+        withContext(Dispatchers.Main) {
+            vm.toggleTool("calculator")
+            vm.toggleTool("local.units")
+            vm.toggleTool("calculator")
+            vm.editDraft("换算温度")
+            vm.send()
+        }
+        val pending = waitFor { it.toolRequest != null }
+        val call = checkNotNull(pending.toolRequest)
+        assertEquals(setOf("local.units"), pending.enabledTools)
+        assertEquals("-40.00 摄氏度 → 华氏度", call.preview)
+        assertEquals("[]", pending.messages.last().toolTrace)
+        val tools = body(kind).getJSONArray("tools")
+        val items = if (kind == "gemini") tools.getJSONObject(0).getJSONArray("functionDeclarations") else tools
+        assertEquals(1, items.length())
+        val definition = items.getJSONObject(0).let { if (kind == "openai") it.getJSONObject("function") else it }
+        assertEquals("convert_units", definition.getString("name"))
+        val fields = definition.getJSONObject(if (kind == "anthropic") "input_schema" else "parameters").getJSONObject("properties")
+        assertEquals("string", fields.getJSONObject("value").getString("type"))
+        for (field in listOf("from", "to")) assertEquals(25, fields.getJSONObject(field).getJSONArray("enum").length())
+        assertEquals(1, server.requestCount)
+        verifyReplay(kind, call, "convert_units", "local.units", "单位换算", "-40 华氏度") { args ->
+            assertEquals("-40.00", args.getString("value"))
+            assertEquals("摄氏度", args.getString("from"))
+            assertEquals("华氏度", args.getString("to"))
+        }
+    }
+
     private fun textReplay(kind: String): Unit = runBlocking {
         startText(kind)
         val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
@@ -163,6 +201,15 @@ class Phase4IntegrationTest {
         assertEquals("repeat_upper", definition(1).getString("name"))
         assertEquals(fixture.definition.description, definition(1).getString("description"))
         assertEquals("integer", fields(1).getJSONObject("copies").getString("type"))
+        verifyReplay(kind, call, "repeat_upper", "test.upper", "重复大写", fixture.output) { args ->
+            assertEquals(fixture.input, args.getString("text"))
+            assertEquals(2.0, (args.get("copies") as Number).toDouble(), 0.0)
+        }
+        assertEquals(1, fixture.calls.get())
+    }
+
+    private suspend fun verifyReplay(kind: String, call: app.chatme.net.ToolCall, name: String, id: String,
+        label: String, output: String, checkArgs: (JSONObject) -> Unit) {
         when (kind) {
             "openai" -> events("""{"choices":[{"delta":{"content":"continued"}}]}""", "[DONE]")
             "anthropic" -> events("""{"type":"content_block_delta","delta":{"type":"text_delta","text":"continued"}}""", """{"type":"message_stop"}""")
@@ -178,42 +225,41 @@ class Phase4IntegrationTest {
         val result = turns.getJSONObject(turns.length() - 1)
         val args = when (kind) {
             "openai" -> {
-                assertEquals(fixture.output, result.getString("content"))
+                assertEquals(output, result.getString("content"))
                 assertEquals("t1", result.getString("tool_call_id"))
                 val fn = request.getJSONArray("tool_calls").getJSONObject(0).getJSONObject("function")
-                assertEquals("repeat_upper", fn.getString("name"))
+                assertEquals(name, fn.getString("name"))
                 JSONObject(fn.getString("arguments"))
             }
             "anthropic" -> {
                 val response = result.getJSONArray("content").getJSONObject(0)
                 assertEquals("t1", response.getString("tool_use_id"))
-                assertEquals(fixture.output, response.getString("content"))
+                assertEquals(output, response.getString("content"))
                 val fn = request.getJSONArray("content").getJSONObject(0)
-                assertEquals("repeat_upper", fn.getString("name"))
+                assertEquals(name, fn.getString("name"))
                 fn.getJSONObject("input")
             }
             else -> {
                 val response = result.getJSONArray("parts").getJSONObject(0).getJSONObject("functionResponse")
-                assertEquals("repeat_upper", response.getString("name"))
+                assertEquals(name, response.getString("name"))
                 assertFalse(response.has("id"))
-                assertEquals(fixture.output, response.getJSONObject("response").getString("result"))
+                assertEquals(output, response.getJSONObject("response").getString("result"))
                 val part = request.getJSONArray("parts").getJSONObject(0)
                 assertEquals("s", part.getString("thoughtSignature"))
                 part.getJSONObject("functionCall").getJSONObject("args")
             }
         }
-        assertEquals(fixture.input, args.getString("text"))
-        assertEquals(2.0, (args.get("copies") as Number).toDouble(), 0.0)
+        checkArgs(args)
         assertEquals(row, db.chat().messages("c1").single { it.id == row.id })
         val record = row.history().single()
-        assertEquals("test.upper", record.tool)
-        assertEquals(fixture.output, record.result)
-        assertEquals("重复大写 · ${call.preview}", record.summary)
+        assertEquals(id, record.tool)
+        assertEquals(output, record.result)
+        assertEquals("$label · ${call.preview}", record.summary)
         val backup = serializeKeylessBackup(exportKeylessBackup(db))
         assertFalse(backup.contains("test-key"))
         assertFalse(end.exportSnapshot().format(BuiltInFormat.JSON).content.contains("test-key"))
         store.clearAndJoin()
-        fixture.tool.revoke()
+        if (id == fixture.definition.id) fixture.tool.revoke()
         db.close()
         db = Room.inMemoryDatabaseBuilder(context, AppDb::class.java).build()
         importKeylessBackup(db, backup)
@@ -226,7 +272,6 @@ class Phase4IntegrationTest {
         val trace = json.getJSONArray("messages").getJSONObject(1).getJSONArray("toolTrace").getJSONObject(0)
         assertEquals(record.summary, trace.getString("summary"))
         assertEquals(record.result, trace.getString("result"))
-        assertEquals(1, fixture.calls.get())
         assertEquals(2, server.requestCount)
     }
 

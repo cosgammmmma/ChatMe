@@ -47,6 +47,7 @@ class ApiTest {
     }
 
     @Test fun calculatorProtocolsCollectFragmentsAndReturnPairedResults() = runBlocking {
+        val tools = builtInTools.select(setOf("calculator"))
         val args = """{"a":"0.1","op":"+","b":"0.2"}"""
         val events = mapOf(
             PROVIDER_OPENAI to listOf(
@@ -64,7 +65,7 @@ class ApiTest {
             var round: ToolRound? = null
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(chunks.joinToString("") { "data: $it\n\n" }))
             api.streamChat(server.loopback("/v1"), { it("test") }, "model", turns, kind = kind,
-                options = ChatOptions(tools = builtInTools, onTool = { call, signature ->
+                options = ChatOptions(tools = tools, onTool = { call, signature ->
                     assertNull("$kind 重复请求批准", round)
                     round = ToolRound(runBlocking { call.execute(true) }, "quote: \"", signature)
                 })) {}
@@ -73,7 +74,7 @@ class ApiTest {
             assertThrows(IllegalStateException::class.java) { runBlocking { result.result.call.execute(false) } }
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
             api.streamChat(server.loopback("/v1"), { it("test") }, "model", turns, kind = kind,
-                options = ChatOptions(tools = builtInTools, rounds = listOf(result))) {}
+                options = ChatOptions(tools = tools, rounds = listOf(result))) {}
             assertEquals(2, server.requestCount)
             val initial = when (kind) {
                 PROVIDER_OPENAI -> """{"role":"system","content":"rules"},{"role":"user","content":"test"}"""

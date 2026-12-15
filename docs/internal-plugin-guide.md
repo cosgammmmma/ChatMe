@@ -39,7 +39,7 @@ internal val registry = ToolRegistry(listOf(calculator, tool))
 
 例如输入 `{"text":"Hi 雪","copies":2}`，预览为「大写 × 2：Hi 雪」，批准后返回三行：`转换：`、`HI 雪`、`HI 雪`。示例主动收紧文本长度，原夹具还用 `pause`、`hold`、`fail`、`large` 模拟异常路径，不要把测试口令搬到产品。
 
-**改做单位换算**：另取稳定 ID（如 `local.units`）和协议名（如 `convert_length`）。先限定长度单位，定义 `value` 十进制字符串、`from` 和 `to` 枚举。仿计算器限制位数、拒绝指数及不支持的组合，预览显示原值和转换方向；批准后才用十进制计算并附结果单位。测 `1 m → 100 cm`、反向、小数、非法单位和边界值。不要把单位表或舍入规则放进协议层。
+**正式示例**：[单位换算](../app/src/main/kotlin/app/chatme/net/UnitConverter.kt) 已占用 ID `local.units` 和协议名 `convert_units`。输入如 `{"value":"1.00","from":"米","to":"厘米"}`，预览「1.00 米 → 厘米」，批准后返回「100 厘米」。`value` 与计算器共用十进制格式；两个中文枚举由同一份单位表生成。按国际英寸（0.0254 米）、国际常衡磅（0.45359237 千克，16 盎司）、市斤（0.5 千克）、市亩（1/15 公顷）定义换算。温标以绝对零度为原点。分子分母精确计算，最后一次除法才用 DECIMAL128（34 位有效数字，半偶舍入）。见[双向与边界测试](../app/src/test/kotlin/app/chatme/net/UnitConverterTest.kt)。
 
 ## 从声明到历史
 
@@ -51,7 +51,7 @@ internal val registry = ToolRegistry(listOf(calculator, tool))
 
 ## 测试落点
 
-- JVM 参照 [net/ApiTest.kt](../app/src/test/kotlin/app/chatme/net/ApiTest.kt)：选中/未选、ID 和名称冲突、错误参数、精度、预览、一次执行、拒绝、取消、超限、转义与三协议请求/回填。正式加第二项时，`ui/ChatLogicTest.kt` 的 `definitions.single()` 和 `ApiTest` 的单声明断言使用了整个 `builtInTools`；将计算器专测输入限定为 `builtInTools.select(setOf("calculator"))`，保留断言，另测全表与新工具单选。不要简单放宽数量。
+- JVM 参照 [net/ApiTest.kt](../app/src/test/kotlin/app/chatme/net/ApiTest.kt)：选中/未选、ID 和名称冲突、错误参数、精度、预览、一次执行、拒绝、取消、超限、转义与三协议请求/回填。单工具断言用 `builtInTools.select(...)`；加工具时同步 `UnitConverterTest` 的全表断言和 `PackageBoundaryTest` 的具体工具禁用名单，另测新工具单选。三协议实例如 `Phase4IntegrationTest.unitsReplay`。
 - 插桩参照 [ui/Phase4IntegrationTest.kt](../app/src/androidTest/kotlin/app/chatme/ui/Phase4IntegrationTest.kt) 的 `createVm`、`startText`、`textReplay`、`textBlocked`。用本机模拟 SSE 驱动新工具，核对三协议声明、批准前零执行、批准一次和后续回复；拒绝/撤销/执行中停止或改配置不得继续回传。跑现有冲突、重复、第四次、异常及超长用例。移除实现后用空表重开、导出、恢复，执行次数不增加。仅跑旧夹具不能证明新实现已接线。
 
 ## 两类外部模板

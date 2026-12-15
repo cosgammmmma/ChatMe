@@ -2,7 +2,7 @@ package app.chatme.net
 
 import java.math.MathContext
 
-private val decimal = Regex("-?[0-9]{1,16}(\\.[0-9]{1,12})?")
+internal val toolDecimal = Regex("-?[0-9]{1,16}(\\.[0-9]{1,12})?")
 
 internal val calculator = LocalTool(ToolDefinition(
     "calculator", "calculator", "计算器", "Calculate a op b. Use decimal strings without exponents.",
@@ -10,7 +10,7 @@ internal val calculator = LocalTool(ToolDefinition(
 )) { args ->
     require(args.map.keys == setOf("a", "op", "b")) { "计算器参数不完整或包含未知字段" }
     fun number(key: String) = args.string(key).also {
-        require(decimal.matches(it)) { "计算器仅接受整数部分不超过 16 位、小数部分不超过 12 位的十进制字符串" }
+        require(toolDecimal.matches(it)) { "计算器仅接受整数部分不超过 16 位、小数部分不超过 12 位的十进制字符串" }
     }.toBigDecimal()
     val a = number("a")
     val op = args.string("op")
@@ -27,4 +27,4 @@ internal val calculator = LocalTool(ToolDefinition(
     }
 }
 
-internal val builtInTools = ToolRegistry(listOf(calculator))
+internal val builtInTools = ToolRegistry(listOf(calculator, unitConverter))
