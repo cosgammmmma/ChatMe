@@ -2,7 +2,9 @@
 
 给自己和朋友用的安卓聊天应用。手机直接连你自己的 DeepSeek、Anthropic、Gemini、OpenAI 兼容接口或本机/局域网本地推理服务（如 Ollama / LM Studio）。没有账号，也没有额外服务器。
 
-当前源码版本 **2.2.1**（versionCode 17），Android 8.0 及以上。保留应用 ID 和无密钥备份 v1。[验收记录](docs/version-checks.md) · [GitHub v2.2.1](https://github.com/cosgammmmma/ChatMe/releases/tag/v2.2.1)。
+版本基准 **2.2.1**（versionCode 17），Android 8.0 及以上。[验收记录](docs/version-checks.md) · [GitHub v2.2.1](https://github.com/cosgammmmma/ChatMe/releases/tag/v2.2.1)。
+
+**`chatme_core` 开发分支**：[Core 1.0 开发交接](docs/core-1.0-handoff.md)。第二阶段架构建设已结束，工程验收为 B（有条件通过）。开发包使用独立应用 ID 和无密钥备份 v2，不能按正式版覆盖升级或导入 v1 备份。
 
 ## 让模型使用计算器
 

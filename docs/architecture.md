@@ -1,5 +1,7 @@
 # ChatMe 核心架构与内部插件化设计
 
+> **Session 14 · 第二阶段已结束。** 产品所有者接受[Session 13 的 B 级结论](core-1.0-final-acceptance.md)及剩余风险，允许后续开发。§11 原门禁未全部满足，正式发布另验。当前实现与开发原则见[开发交接](core-1.0-handoff.md)；早期现状和阶段路线保留作历史参考。
+
 **Session 11 · 2F-1 修订**：单进程内，待写草稿按 AppDb、会话归 Admission 持有；VM 仅投影。数据库作用域只执行有限次本地提交，随库关闭取消，生成仍跟随原 VM。普通打字保留 Room 附件行；失败回填尚未落盘的附件由待写值保护。详见[验收追加](core-1.0-acceptance.md#session-11--2f-1)。
 
 Session 3 修订｜[Session 2 原评审](architecture-review.md)及当时设计存于 `2fe2ed6`｜[实测与测试取舍](core-baseline.md)。源码 v2.2.1 / versionCode 17。§1 是现状，其余为目标和验收要求；§13 待确认。Core 1.0 是内部里程碑，不指定 APK 版本。
