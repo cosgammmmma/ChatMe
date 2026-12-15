@@ -7,7 +7,7 @@
 ## 1. 基线与判断方法
 
 - 评审对象为 `chatme_core` 分支 `5371dff` 的 [Session 1 设计](architecture.md)（下文“原 §”指该提交），`git diff eaab636 HEAD -- app core settings.gradle.kts` 为空。`app/build.gradle.kts:15–16,47`、`settings.gradle.kts:21–22`：2.2.1 / 17，`:app → :core`。`data/AppDb.kt:22,45–52,121–130`：`chatme.db` v12，保留 2 起迁移；README 的 v11 和交接的版本是旧基线。
-- 对照 [交接](core-first-handoff.md)、[产品行为](../README.md)、[路线第三部分](../ROADMAP.md)、[公开 API](plugin-api-v1.md)、[历史验证](version-checks.md)。判断以实际写入者、请求体、在途任务和旧文件为准。路径相对 [app](../app/src/main/kotlin/app/chatme/)、[core](../core/src/main/kotlin/app/chatme/core/)，测试见 [JVM](../app/src/test/)、[插桩](../app/src/androidTest/)、[core 测试](../core/src/test/)。行号固定于上述提交。
+- 对照 [交接](core-first-handoff.md)、[产品行为](../README.md)、[路线第三部分](https://github.com/cosgammmmma/ChatMe/blob/fa39b94e77356e3aefaa68b736a001d1ebc8f1e9/ROADMAP.md)、[公开 API](plugin-api-v1.md)、[历史验证](version-checks.md)。判断以实际写入者、请求体、在途任务和旧文件为准。路径相对 [app](../app/src/main/kotlin/app/chatme/)、[core](../core/src/main/kotlin/app/chatme/core/)，测试见 [JVM](../app/src/test/)、[插桩](../app/src/androidTest/)、[core 测试](../core/src/test/)。行号固定于上述提交。
 - 假定个人维护、单进程前台聊天，仍考虑多个 VM、慢 IO、系统回收和大历史。以下是源码与测试静态复核、时序反例和设计推演。历史 95 项单测、86 项插桩只说明旧基线；本文没有运行 Gradle、设备、线上模型或故障注入。风险场景不是复现报告。
 
 ## 2. 结构、职责与功能分类
