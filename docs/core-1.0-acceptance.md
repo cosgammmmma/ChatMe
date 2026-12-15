@@ -197,3 +197,25 @@ Release 增 49,172 字节，主要来自 dex；原生库压缩总量不变。开
 `cbefd27`、`b22d740` 增强原断言并新增 7 项，覆盖实际恢复、双窗口交接、迟到回调、快速新建及故障、DOCX 选区磁盘重开、删除、发送与回填。按 §4 命令离线重跑 Core 18/18、App 92/92（包边界 2/2），真机开发版 ChatViewModelTest 58/58（26.394s），无过滤 146/146（79.455s），合计 **256/256**。含 7.1 页面代次、并发解析、检查点、分支、恢复冲突和工具回放。Debug、AndroidTest、未签名 Release R8、Release Lint 均通过，Lint 0 错误 9 警告 1 信息。日志 `.gradle/s11-{red,gradle,final-target,full}.log`。
 
 **F1 在单进程单库页面生命周期范围关闭**。配置重建通常复用 VM，实际清除另测；未做物理强杀或旋转实操，进程终止只能依赖已提交内容。持续写失败仍须重编保存后恢复。保留 Session 10 结论，F2/F3 另验。
+
+## Session 12 · 2F-2
+
+2026-12-15，`chatme_core` 从 `f3dd3f8` 起。保留上文 Session 10 的原裁决 C 和 Session 11 记录。以下是本轮分项复验，最终裁决留给 Session 13。
+
+### F2 · 回复运行及凭据隔离：本轮范围关闭
+
+1. `98a362c`：原 `providerCredentials → Binding.key → ChatPipeline / HostModelService` 以及运行层 `keyFor` 均移除。`ProviderAdapter.bind` 在服务锁内预检可用性，只返回服务行、epoch、generation、ticket。每轮 `ModelTransport.stream → Binding.admit → credential → beforeSend → Api.receive 内的 enqueue`；原恢复票、服务锁和 Room 短事务覆盖校验至入队，等待响应在外。模板复用传输；刷新列表按服务复核，合并另验。设置留空保留移入写锁。模型、协议、地址、删除、同内容恢复后旧绑定均在再次读密钥前拒绝，计数保持一次预检、零请求；另验改密钥、留空、重置、删除。批准期间变更阻止执行，执行期间变更阻止回传。三协议两轮核对认证头、请求体、历史、导出和备份，另测模拟 401 原样回显合成凭据时只返回状态摘要。
+2. `29a3f17`：原管线直接收 AppDb、ChatState 和 VM 方法；现窗口侧 `ChatRequests` 处理三入口与路径、附件、计划，`ChatPipeline` 管认领、批准、流式检查点、停止、终写和本地重试。`ReplyCreation` 描述原子变更，`ReplyStore` 只暴露共享 Admission 与四项写操作；`RoomReplyStore` 复核原叶、修订、模型和服务后同事务建行。生成仍是发起 VM 子任务，清除会取消，其他窗口只投影或操作原运行。提交后不可取消接管、失败回填及旧修订拒绝见[写入点](core-write-sites.md)。未新增常驻任务、模块、依赖、表或格式。
+3. `ChatPipelineTest` 无 Compose、VM、Room 实例或网络，真实控制器接内存存储与替身传输，断言先建行、部分正文检查点、终写故障、未保存阻挡新运行、两次重试只成功一次且总发送一次、取消后唯一 stopped 和释放。它证明运行可独立驱动、替换存储及传输，不证明 UI 规划或整个持久层可替换。真机仍用 Room 和模拟服务验证提交边界、条件写、Session 11 失败待写、附件恢复及双窗口接管。
+
+### F4、F6 与成本
+
+- `2170a4b`：实际文件、声明、同包简单名及限定引用反例覆盖控制器、计划、运行、工具、读密钥与写点；反射固定 Binding 四字段。`net → data` 反向边随适配器迁出消除；按文件冻结 `data → net` 的 Admission、Refresh、ModelTransport、ExportBackup、ProviderSettings 既有符号。词法检查不具备编译器级别的别名、间接调用和数据流分析能力。
+- `39fedf7`：删 `currentBranchExport` 和 VM 纯函数转发，页面和 JVM 直接调生产逻辑。Phase5 以测试辅助保留库路径断言，同时检查真实可见分支与 JSON 附件名。保留 `ContextBuilder`、富导出及模板窄投影，各有实际职责。F5 等性能测量。
+- `git diff --shortstat f3dd3f8 2170a4b -- app/src/main core/src/main`：12 文件，生产 **+630 / −667，净 −37 行**，含拆分和移动。代价是多一处窗口准备与运行交接、一个存储接口及其生产实现；复用现有 Admission、会话锁与模型端口。
+
+### 门禁及剩余项
+
+按 §4 离线执行 `:core:test --rerun :app:testDebugUnitTest --rerun :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:lintRelease`。Core 18/18、App 97/97（包边界 4、独立控制器 2，JVM 零跳过）。M531DA API 36 仅覆盖安装 `app.chatme.coredev` 及 `.test`，Phase4、Phase5、Phase2Data、ChatViewModel 定向 **106/106**（52.845s）；无过滤 **150/150**（81.556s）。合计 **265/265**，较 256 增 9，定向不重复计入。Debug、AndroidTest、未签名 Release R8 和 Release Lint 通过；Lint 0 错误、9 警告、1 信息。日志 `.gradle/s12-{final,target,full}.log`，报告见各模块 `build/test-results` 与 `app/build/reports/lint-results-release.xml`。
+
+本轮范围未发现新增生产阻断。F3 仍阻断整体验收：签名 R8、版本矩阵、全关 UI、物理强杀、旋转与文件选择、可比启动与 500 条消息性能等须另取证。可进入 Session 13 复验，不能据此宣告 Core 1.0 完成或放行发布。

@@ -446,6 +446,13 @@ sequenceDiagram
 - [ ] 支持版本的五个 JSON 示例可导入、执行、更新、禁用和卸载；重排不串位。新历史和备份无插件可读，未知版本拒写；本机草稿与原件不被恢复覆盖。
 - [ ] 自动化、签名 R8、数据隔离与性能记录通过 §8；缺设备记待验，不以历史报告替代。允许标记“实现完成、设备待验”，不等于完整验收或对外发布。
 
+### Session 12 · 2F-2 运行边界（覆盖前文早期实现描述）
+
+- 原 `ChatViewModel → ChatPipeline(AppDb, ChatState, keyFor, ::project, ::notice)` 兼做三入口预检、读库、写库、传输和显示。现在 `Root.dispatch → VM → ChatRequests → ChatPipeline.startReply`。`ChatRequests` 是窗口侧准备代码，保留读取当前选择、路由、Prompt、权威路径和检查文件的职责。普通发送带输入修订、原件和派生页；编辑从原问题父链新建问题并复制引用；重生复用父问题。`PreparedReply` 把固定绑定和计划与锁内构造的 `ReplyCreation`、提交后发布分开，避免等待会话锁时覆盖新选择，避免未提交先显示。不是另一个运行器。
+- `ChatPipeline` 由发起方 `viewModelScope` 托管，按库 `Admission.claim/release`；仅依赖协程、`ReplyStore`、`ModelTransport`、会话投影及提交测试同步点。投影按库身份找仍在场窗口，不绑定具体 VM；VM 校验可见授权对象，控制器核对会话、运行和调用身份。保留 UI 层读取完整状态和窗口输入缓存，不把整份点击快照作为运行计划。`ReplyStore` 将建行、检查点、终写和失败回填写入聚合在一个可替换边界，避免把 DAO 或任意事务回调交给运行器。`RoomReplyStore` 是生产实现；独立 JVM 用 `MemoryStore` 加替身传输执行真实控制器。可替换范围是回复运行，不是整个应用数据库。
+- `Binding` 只有服务行、密钥总代次、服务代次和恢复票；无明文、解构取密钥或读密钥函数。设置页仅暂存用户本次输入，留空保留由 `saveProvider` 在写锁内读取。受信 `ProviderAdapter.bind` 预检密钥可用性以免先建空回复；`stream` 只允许无参数的来源/取消检查，不向调用方交出 enqueue。聊天和模板每轮均经 `Binding.admit → 读当前密钥 → 来源检查 → Api` 设置认证头并 `Call.enqueue`，随后释放事务和服务锁。刷新列表走相同服务准入，不要求已有模型。批准后先验绑定再执行，执行后重新准入；失效不改投其他目标。已入队请求不可追溯撤回。
+- `data.ModelTransport` 与受信适配器共同依赖配置和协议；底层 `net` 不再导入 `data`。保留 `data → net` 的授权对象、服务地址校验、模型列表和单轮传输类型，避免复制协议或授权身份。JVM 门禁冻结这些引用，检查真实控制器、通用协议、工具、凭据字段和回复写点。词法检查不是进程沙箱。`ChatState.exportSnapshot` 继续保留富导出和只读模板视图两个用途。
+
 ### 第三阶段：按维护收益迁移旧功能
 
 先处理 `SettingsScreen/Root/PromptScreen/Refresh` 的直接 DAO 与 Keys 访问，再按变更频率迁移样式、消息渲染、附件解析。每一类独立验收：旧例外减少，禁用有回退，默认体验与既有资源保留，增加第二实现不改核心。若只是换目录则停止。未改格式可回退该类接线；已经写新格式只允许兼容读取或前向修复。

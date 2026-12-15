@@ -1,5 +1,15 @@
 # Core 1.0 · 写入点清单
 
+## Session 12 · 2F-2（替代下方历史运行写点）
+
+| 入口及实际写者 | 顺序与失败处理 |
+|---|---|
+| `ChatRequests` 三入口 → `ChatPipeline.startReply` → `RoomReplyStore.create` | 按库认领 → 读者保护、规划和文件预检 → SessionWrites → 原票写准入、服务锁、Room 事务。复核服务、完整模型、任务、原叶；普通发送另核对待写文本与修订，建会话/标题、消费草稿及附件，编辑仅复制引用，重生不新增问题；同事务切叶并插入助手。不可取消段接管已提交行，按修订确认草稿再发布。 |
+| `ChatPipeline.streamReply/finalizeReply/retrySave` → `RoomReplyStore.checkpoint/finish` | 检查点串行，定时及工具完成后写；停止并等待子任务后按原会话、回复、streaming 条件终写，必须命中一行。终写失败按对象身份保留 unsaved；重试复用会话锁和终写，不联网。普通发送失败按原票和修订 `Admission.editing → 恢复可见输入 → saveDraft`，保留失败待写值。删除仍先取消、join，再清行与引用。 |
+| `ProviderSettings` / `Refresh` / `ProviderAdapter` / `HostModelService` | 保存服务在同一写锁内解析保留值、更新代次及密钥；删除、重置和恢复使旧绑定失效。列表发起与合并分别准入；模型发起每轮准入，模板用量写回再验原票、模型和来源。网络、授权等待和工具执行均不占写锁。 |
+
+没有新增 Room 表或迁移。`AppDb.draftWrites` 只接有限草稿写；生成仍由发起窗口生命周期管理。`upsertMessage` 只用于备份恢复。核验证据见 [Session 12 验收记录](core-1.0-acceptance.md)。
+
 ## Session 11 · 2F-1
 
 `editDraft → Admission.editing → AppDb.draftWrites → SessionWrites → saveDraft`：按原恢复代次接收，锁内核对待写行身份，事务后按修订确认。附件命令同锁替换草稿文件行；发送按输入修订消费，失败回填同门登记并写入。删除提交后撤销待写值；清理额外保留 pendingPaths。恢复继续拒绝写者和未保存值。旧版 VM.saveInput 写点由 data/DraftWrites.kt 替代。
