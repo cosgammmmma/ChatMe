@@ -1,5 +1,7 @@
 # 恰米 · ChatMe
 
+[产品纲领：恰米要成为怎样的助手](docs/product-charter.md)
+
 Android 直连模型聊天客户端。手机直接访问你配置的服务，无需 ChatMe 账号或中转服务器。**3.0.0（18）**，Android 8.0 起，正式包仅 ARM64。[更新日志](CHANGELOG.md)
 
 **已装 2.x 请保留原应用。** 3.0 与[已发布的 2.x](https://github.com/cosgammmmma/ChatMe/releases/tag/v2.2.1) 同为 `app.chatme`，签名不同，不能覆盖安装或在同一 Android 用户下共存。3.0 只接受 v2 备份，不能恢复 v1。卸载会删除私有数据，请另存重要对话、附件原件和密钥。
