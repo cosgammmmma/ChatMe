@@ -1,10 +1,11 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Force-stops and launches app.chatme on a dedicated test device. See docs/device-checks.md.
+    Force-stops and launches only an isolated ChatMe test package.
 #>
 param(
     [Parameter(Mandatory)][string] $Serial,
+    [Parameter(Mandatory)][ValidateSet('app.chatme.coredev','app.chatme.coredev.perf')][string] $Package,
     [Parameter(Mandatory)][string] $OutFile,
     [string] $Baseline,
     [string] $Scenario = 'empty',
@@ -33,8 +34,9 @@ function Get-ChatMedian([double[]] $Values) {
 }
 
 if (Test-Path -LiteralPath $OutFile) { throw "Output already exists: $OutFile" }
-$version = Read-ChatMetric (Invoke-ChatAdb dumpsys package app.chatme) 'versionName=(\S+)'
+$version = Read-ChatMetric (Invoke-ChatAdb dumpsys package $Package) 'versionName=(\S+)'
 $conditions = [ordered]@{
+    package = $Package
     device = Invoke-ChatAdb getprop ro.build.fingerprint
     scenario = $Scenario
     runs = $Runs
@@ -52,7 +54,7 @@ if ($Baseline) {
 
 # -S force-stops the package. Discard the first launch (migration, first-run work).
 $samples = for ($i = 0; $i -le $Runs; $i++) {
-    $launch = Invoke-ChatAdb am start -S -W -n app.chatme/.MainActivity
+    $launch = Invoke-ChatAdb am start -S -W -n "$Package/app.chatme.MainActivity"
     if ($launch -notmatch '(?m)^Status:\s*ok\s*$' -or
         ($launch -match 'LaunchState:\s*(\S+)' -and $Matches[1] -ne 'COLD')) {
         throw "Expected a successful cold start: $launch"
@@ -60,12 +62,12 @@ $samples = for ($i = 0; $i -le $Runs; $i++) {
     $elapsed = [int] (Read-ChatMetric $launch '(?m)^TotalTime:\s*(\d+)')
     if ($elapsed -le 0) { throw "Invalid launch time: $launch" }
     Start-Sleep -Seconds $SettleSeconds
-    if ((Invoke-ChatAdb dumpsys window) -notmatch '(?m)mCurrentFocus=.*\bapp\.chatme/') {
+    if ((Invoke-ChatAdb dumpsys window) -notmatch ('(?m)mCurrentFocus=.*\s' + [regex]::Escape($Package) + '/')) {
         throw "ChatMe does not have focus; dismiss system dialogs before measuring."
     }
     if ($i -eq 0) { continue }
-    $memory = Invoke-ChatAdb dumpsys meminfo app.chatme
-    $graphics = Invoke-ChatAdb dumpsys gfxinfo app.chatme
+    $memory = Invoke-ChatAdb dumpsys meminfo $Package
+    $graphics = Invoke-ChatAdb dumpsys gfxinfo $Package
     $pss = [int] (Read-ChatMetric $memory '(?m)^\s*TOTAL(?:\s+PSS:)?\s+(\d+)')
     $frames = [int] (Read-ChatMetric $graphics 'Total frames rendered:\s*(\d+)')
     $jank = [int] (Read-ChatMetric $graphics 'Janky frames:\s*(\d+)')

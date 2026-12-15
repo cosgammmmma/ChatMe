@@ -46,9 +46,9 @@ adb -s $serial install -r $apk
 ```powershell
 New-Item -ItemType Directory -Force build/bench
 # v1.7.1 基线
-./tools/Measure-ChatMe.ps1 -Serial $serial -OutFile build/bench/171.json
+./tools/Measure-ChatMe.ps1 -Package app.chatme.coredev.perf -Serial $serial -OutFile build/bench/171.json
 # 覆盖升级后，在相同条件下逐版测量，每次指定新文件名
-./tools/Measure-ChatMe.ps1 -Serial $serial -OutFile build/bench/200.json -Baseline build/bench/171.json
+./tools/Measure-ChatMe.ps1 -Package app.chatme.coredev.perf -Serial $serial -OutFile build/bench/200.json -Baseline build/bench/171.json
 ```
 
 默认先丢弃一次启动，再采集 11 次进程冷启动。每次读取 `am start -S -W` 的 TotalTime，等待 3 秒后检查窗口焦点，再采集进程总 PSS（KiB）与 gfxinfo 首屏累计帧数、卡顿帧数。报告保留所有样本、各项中位数和比较结果。冷启动口径不包含升级首启迁移，也不表示所有数据均已加载。缺失计数、系统弹窗抢占焦点或异常启动会中止采集。脚本核对系统构建指纹、场景名、次数和等待时长，测试者还需核对设备和数据是否相同。按主题分别设置 `-Scenario empty-DEFAULT`、`empty-TERMINAL`、`empty-TRAVELS` 和 `empty-RHINE`，测量前在应用中手动切换至对应主题。
