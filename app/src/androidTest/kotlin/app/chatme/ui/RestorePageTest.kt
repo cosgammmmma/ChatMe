@@ -332,7 +332,9 @@ class RestorePageTest {
         try {
             withContext(Dispatchers.Main) { vm.newChat() }
             val source = vm.state.value.sessionKey
-            show { Root(app) }
+            // Match MainActivity's single Compose call site so saved launcher keys survive recreation.
+            suspend fun showRoot() = show { Root(app) }
+            showRoot()
             val click = button("加载文件")
             withContext(Dispatchers.Main) { assertTrue(click()) }
             val code = picker.code
@@ -343,7 +345,7 @@ class RestorePageTest {
                 assertSame(vm, ViewModelProvider(it)[ChatViewModel::class.java])
                 activity = it
             }
-            show { Root(app) }
+            showRoot()
             button("加载文件")
             val data = Intent().setData(FileProvider.getUriForFile(context, "${context.packageName}.files", file))
             withContext(Dispatchers.Main) {

@@ -161,8 +161,8 @@ internal fun ChatScreen(
     val rhine = LocalRhine.current
     val welcome = state.messages.isEmpty() && !state.loading
     var blueprint by rememberSaveable { mutableStateOf(false) }
-    var imageSession by remember { mutableStateOf<String?>(null) }
-    var fileSession by remember { mutableStateOf<String?>(null) }
+    var imageSession by rememberSaveable { mutableStateOf<String?>(null) }
+    var fileSession by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingVisionAction by remember { mutableStateOf<PendingVisionAction?>(null) }
     var nonVisionImageAlert by remember { mutableStateOf(false) }
     var previewPendingPath by remember { mutableStateOf<String?>(null) }
