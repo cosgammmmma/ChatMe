@@ -1,21 +1,8 @@
 package app.chatme.ui
 
-import androidx.room.withTransaction
-import app.chatme.data.AppDb
-import app.chatme.data.saveDraft
-import app.chatme.data.AttachmentEntity
-import app.chatme.data.ChatParameters
-import app.chatme.data.ConversationEntity
-import app.chatme.data.KEY_GLOBAL_SYSTEM_PROMPT
 import app.chatme.data.MessageEntity
-import app.chatme.data.ModelEntity
 import app.chatme.data.Binding
 import app.chatme.data.ReplyRun
-import app.chatme.data.branchAttachments
-import app.chatme.data.computeBranchInfos
-import app.chatme.data.loadChatParameters
-import app.chatme.data.resolveBranchPath
-import app.chatme.data.syncActiveBranch
 import app.chatme.net.ChatOptions
 import app.chatme.net.ChatUsage
 import app.chatme.data.ModelTransport
@@ -25,7 +12,6 @@ import app.chatme.net.ToolCall
 import app.chatme.net.ToolRegistry
 import app.chatme.net.ToolRound
 import app.chatme.data.ToolRecord
-import app.chatme.data.MAX_FILE_BYTES
 import app.chatme.data.traceJson
 import app.chatme.data.Approval
 import kotlinx.coroutines.ensureActive
@@ -37,49 +23,38 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import app.chatme.data.ReplyCreation
+import app.chatme.data.ReplyStore
+import app.chatme.data.PendingDraft
+
+internal class PreparedReply(
+    val binding: Binding, val plan: ChatPlan, val creation: () -> ReplyCreation, val published: (Long?) -> Unit,
+)
 
 internal const val STREAM_UI_THROTTLE_MS = 64L
 
 internal class ChatPipeline(
-    private val db: AppDb,
-    private val tools: ToolRegistry,
+    private val store: ReplyStore,
     private val adapter: ModelTransport,
-    private val pickedDir: File,
     private val scope: CoroutineScope,
-    private val writes: app.chatme.data.SessionWrites,
-    private val state: MutableStateFlow<ChatState>,
-    private val deletedSessions: Set<String>,
-    private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
-    private val notice: (String, String) -> Unit,
-    private val afterCommit: suspend () -> Unit,
+    private val publish: (String, MessageEntity?, String?) -> Unit,
+    private val afterCommit: suspend () -> Unit = {},
 ) {
-    private data class SendTarget(
-        val binding: Binding,
-        val model: ModelEntity,
-        val effort: String,
-        val systemPrompt: String,
-        val params: ChatParameters,
-        val actualModelLabel: String,
-    )
+    private val admission = store.admission
+    private val writes = admission.writes
+    private val active get() = admission.active.value
+    private val approval = admission.approval
 
-    private val active get() = db.admission.active.value
-    private val approval = db.admission.approval
-
-    fun decide(call: ToolCall, approved: Boolean) {
+    fun decide(session: String, call: ToolCall, approved: Boolean) {
         val pending = approval.value ?: return
-        val current = state.value
-        if (pending.run === active && pending.run.session == current.sessionKey &&
-            pending.call === call && current.toolRequest === call) pending.decision.complete(approved)
+        if (pending.run === active && pending.run.session == session &&
+            pending.call === call) pending.decision.complete(approved)
     }
 
     val isSending: Boolean
@@ -93,116 +68,43 @@ internal class ChatPipeline(
 
     fun cancelForSession(id: String): Job? = active?.takeIf { it.session == id }?.job?.also { it.cancel() }
 
-    private suspend fun resolveSendTarget(snapshot: ChatState): SendTarget {
-        val globalPrompt = db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT).orEmpty()
-        val prompts = db.prompts().all()
-        val params = loadChatParameters(db)
-        val convPrompt = db.chat().conversation(snapshot.conversationId ?: snapshot.sessionKey)?.systemPrompt ?: snapshot.systemPrompt
-        val modeId = snapshot.routeModeId
-        if (modeId != null) {
-            val mode = db.routes().getMode(modeId)
-            val cases = db.routes().casesForMode(modeId)
-            val routeCase = snapshot.routeCaseId?.let { cid -> cases.firstOrNull { it.id == cid } }
-            val preProvider = routeCase?.let { db.providers().get(it.providerId) }
-            val currentModel = routeCase?.let { db.models().get(it.modelId) }
-            val effort = routeCase?.effort ?: snapshot.effort
-            val issue = resolveSelectionIssue(modeId, snapshot.routeCaseId, mode, routeCase, preProvider, currentModel, effort)
-            if (issue.isNotEmpty()) {
-                updateSession(snapshot.sessionKey) {
-                    it.copy(
-                        providerId = routeCase?.providerId,
-                        providerName = preProvider?.name.orEmpty(),
-                        model = currentModel,
-                        effort = effort,
-                    )
-                }
-                error(issue)
-            }
-            checkNotNull(routeCase)
-            checkNotNull(currentModel)
-            val binding = adapter.bind(routeCase.providerId, snapshot.restoreEpoch)
-            return SendTarget(
-                binding,
-                currentModel,
-                routeCase.effort,
-                resolveSystemPrompt(currentModel, convPrompt, globalPrompt, prompts),
-                params,
-                "${currentModel.displayName} · ${routeCase.caseName}",
-            )
-        }
-        val model = checkNotNull(snapshot.model)
-        val providerId = checkNotNull(snapshot.providerId)
-        val binding = adapter.bind(providerId, snapshot.restoreEpoch)
-        val currentModel = db.models().get(model.id)
-        val currentIssue = selectionIssue(currentModel, snapshot.effort)
-        if (currentIssue.isNotEmpty()) {
-            updateSession(snapshot.sessionKey) { it.copy(model = currentModel) }
-            error(currentIssue)
-        }
-        checkNotNull(currentModel)
-        return SendTarget(
-            binding,
-            currentModel,
-            snapshot.effort,
-            resolveSystemPrompt(currentModel, convPrompt, globalPrompt, prompts),
-            params,
-            currentModel.displayName,
-        )
-    }
-
-    private class PendingReply(val run: ReplyRun, val revision: Long?) {
+    private class PendingReply(val run: ReplyRun) {
         var assistant: MessageEntity? = null
     }
 
-    private suspend fun PendingReply.commit(reply: MessageEntity, target: SendTarget, create: suspend () -> Unit) {
-        target.binding.admit(db, target.model) {}
-        run.job.ensureActive()
-        check(active === run && run.session !in deletedSessions)
-        check(revision == null || revision == db.admission.revision(run.session)) { "草稿已变化，请重新发送" }
-        withContext(NonCancellable) {
-            db.withTransaction {
-                run.job.ensureActive()
-                val conversation = db.chat().conversation(run.session)
-                check(conversation?.currentLeafId == run.leaf) { "分支已变化，请重新打开对话" }
-                check(db.models().get(target.model.id)?.providerId == target.binding.provider.id) { "模型归属已变化" }
-                create()
-                db.chat().insertMessage(reply)
-            }
-            assistant = reply
-            afterCommit()
-        }
-    }
-
-    private suspend fun SendTarget.prepareHistory(
-        enabledTools: Set<String>, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
-        text: String? = null, files: List<PendingFile> = emptyList(),
-    ) = withContext(Dispatchers.IO) {
-        val plan = planChat(model, effort, systemPrompt, params, tools.select(enabledTools), confirmed, path, attachments,
-            binding.provider.kind, text, files)
-        validateRequest(plan.turns, pickedDir)
-        binding to plan
-    }
-
-    private fun startReply(
-        snapshot: ChatState,
-        persistDraft: Boolean = false,
-        prepare: suspend PendingReply.() -> Pair<Binding, ChatPlan>,
+    fun startReply(
+        session: String, leaf: String?, epoch: Long, paths: List<String>,
+        draft: PendingDraft?, restoreInput: () -> Unit, onClaim: () -> Unit,
+        prepare: suspend (ReplyRun) -> PreparedReply,
     ) {
         lateinit var run: ReplyRun
-        val revision = if (persistDraft) db.admission.revision(snapshot.sessionKey) else null
+        val revision = draft?.let { admission.revision(session) }
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-            val pending = PendingReply(run, revision)
+            val pending = PendingReply(run)
             var failure: String? = null
             var status = "complete"
             val full = StringBuffer()
             val reasoning = StringBuffer()
             val usage = AtomicReference<ChatUsage?>(null)
             try {
-                val paths = snapshot.pending.flatMap { it.allLocalPaths() } + snapshot.attachments.map { it.localPath }
                 app.chatme.data.readingFiles(paths) {
-                    val (binding, plan) = pending.prepare()
+                    val prepared = prepare(run)
+                    writes.withLock {
+                        run.job.ensureActive()
+                        check(active === run && session !in admission.deleted)
+                        val change = prepared.creation()
+                        check(prepared.binding.ticket == epoch && change.reply.id == run.replyId && change.reply.conversationId == session)
+                        check((draft != null) == (change.conversation != null))
+                        withContext(NonCancellable) {
+                            store.create(run, prepared.binding, prepared.plan.model, change, revision)
+                            pending.assistant = change.reply
+                            afterCommit()
+                        }
+                        if (revision != null) admission.draftSaved(session, revision, filesCommitted = true)
+                        prepared.published(revision)
+                    }
                     ensureActive()
-                    streamReply(binding, plan, pending, full, reasoning, usage)
+                    streamReply(prepared.binding, prepared.plan, pending, full, reasoning, usage)
                 }
             } catch (e: CancellationException) {
                 status = "stopped"
@@ -219,294 +121,18 @@ internal class ChatPipeline(
                 pending.assistant = pending.assistant?.copy(failureSummary = summary)
                 failure = "请求失败：${e.message}"
             } finally {
-                finalizeReply(snapshot, pending.assistant, full, reasoning, usage.get(), status, failure,
-                    restoreRevision = revision)
+                finalizeReply(session, pending.assistant, full, reasoning, usage.get(), status, failure,
+                    revision, draft, epoch, restoreInput)
             }
         }
-        run = ReplyRun(snapshot.sessionKey, snapshot.currentLeafId, job)
-        if (!db.admission.claim(run)) {
+        run = ReplyRun(session, leaf, job)
+        if (!admission.claim(run)) {
             job.cancel()
             return
         }
-        job.invokeOnCompletion { db.admission.release(run) }
-        state.update { it.copy(sending = true, notice = "") }
+        job.invokeOnCompletion { admission.release(run) }
+        onClaim()
         job.start()
-    }
-
-    fun editMessage(messageId: String, newText: String, confirmed: Boolean = false) {
-        val snapshot = state.value
-        val id = snapshot.conversationId ?: return
-        if (snapshot.recovering || snapshot.importing || snapshot.loading || snapshot.sending || isSending) return
-        val issue = currentSelectionIssue(snapshot)
-        if (issue.isNotEmpty()) {
-            notice(snapshot.sessionKey, issue)
-            return
-        }
-        val model = checkNotNull(snapshot.model)
-        val trimmed = newText.trim()
-        val origMsg = snapshot.messages.firstOrNull { it.id == messageId && it.role == "user" } ?: return
-        val origAtts = snapshot.attachments.filter { it.messageId == origMsg.id }
-        if (trimmed.isEmpty() && origAtts.isEmpty()) {
-            notice(snapshot.sessionKey, "问题内容不能为空")
-            return
-        }
-        val ancestorPrefix = snapshot.messages.takeWhile { it.id != origMsg.id }
-        val preCheckIds = includedHistoryIdsForContext(ancestorPrefix + origMsg, snapshot.contextMessages)
-        val preImages = snapshot.attachments.any { it.mime.startsWith("image/") && it.messageId in preCheckIds }
-        if (preImages && model.vision == "NO") {
-            notice(snapshot.sessionKey, "当前模型仅支持文字，不能发送图片；请自行选择其他模型")
-            return
-        }
-        if (!confirmed && preImages && model.vision == "UNKNOWN") {
-            notice(snapshot.sessionKey, "请先确认附件限制后发送")
-            return
-        }
-        startReply(snapshot) {
-                val sendTarget = resolveSendTarget(snapshot)
-                val allMessages = db.chat().messages(id)
-                val allAttachments = db.chat().attachments(id)
-                val target = allMessages.firstOrNull { it.id == messageId && it.role == "user" } ?: error("原问题已不存在")
-                val targetAttachments = allAttachments.filter { it.messageId == target.id }
-                require(trimmed.isNotEmpty() || targetAttachments.isNotEmpty()) { "问题内容不能为空" }
-                val ancestorPath = target.parentId?.let { resolveBranchPath(allMessages, it) }.orEmpty()
-                val ancestorAttachments = branchAttachments(ancestorPath, allAttachments)
-                val now = System.currentTimeMillis()
-                val newUser = MessageEntity(UUID.randomUUID().toString(), id, target.parentId, "user", trimmed, now, true)
-                val newReply = MessageEntity(
-                    run.replyId, id, newUser.id, "assistant", "", now + 1, true, "streaming",
-                    actualModelId = sendTarget.actualModelLabel,
-                )
-                val clonedAttachments = targetAttachments.map { att ->
-                    AttachmentEntity(UUID.randomUUID().toString(), newUser.id, id, att.name, att.mime, att.localPath, now)
-                }
-                val requestPath = ancestorPath + newUser
-                val requestAttachments = ancestorAttachments + clonedAttachments
-                val prepared = sendTarget.prepareHistory(snapshot.enabledTools, confirmed, requestPath, requestAttachments)
-                writes.withLock {
-                    require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
-                    val newPath = requestPath + newReply
-                    commit(newReply, sendTarget) {
-                        db.chat().insertMessage(newUser)
-                        clonedAttachments.forEach { db.chat().upsertAttachment(it) }
-                        syncActiveBranch(db.chat(), id, newPath.map { it.id }, newReply.id, now)
-                    }
-                    val allAfter = allMessages + newUser + newReply
-                    val allAttsAfter = allAttachments + clonedAttachments
-                    updateSession(snapshot.sessionKey) {
-                        it.copy(
-                            messages = newPath,
-                            currentLeafId = newReply.id,
-                            branches = computeBranchInfos(allAfter, newPath),
-                            attachments = branchAttachments(newPath, allAttsAfter),
-                        )
-                    }
-                }
-                prepared
-        }
-    }
-
-    fun regenerate(assistantMessageId: String, confirmed: Boolean = false) {
-        val snapshot = state.value
-        val id = snapshot.conversationId ?: return
-        if (snapshot.recovering || snapshot.importing || snapshot.loading || snapshot.sending || isSending) return
-        val issue = currentSelectionIssue(snapshot)
-        if (issue.isNotEmpty()) {
-            notice(snapshot.sessionKey, issue)
-            return
-        }
-        val model = checkNotNull(snapshot.model)
-        val targetOnPath = snapshot.messages.firstOrNull { it.id == assistantMessageId && it.role == "assistant" } ?: return
-        val userPrefix = snapshot.messages.takeWhile { it.id != targetOnPath.id }
-        val preCheckIds = includedHistoryIdsForContext(userPrefix, snapshot.contextMessages)
-        val preImages = snapshot.attachments.any { it.mime.startsWith("image/") && it.messageId in preCheckIds }
-        if (preImages && model.vision == "NO") {
-            notice(snapshot.sessionKey, "当前模型仅支持文字，不能发送图片；请自行选择其他模型")
-            return
-        }
-        if (!confirmed && preImages && model.vision == "UNKNOWN") {
-            notice(snapshot.sessionKey, "请先确认附件限制后发送")
-            return
-        }
-        startReply(snapshot) {
-                val sendTarget = resolveSendTarget(snapshot)
-                val allMessages = db.chat().messages(id)
-                val allAttachments = db.chat().attachments(id)
-                val target = allMessages.firstOrNull { it.id == assistantMessageId && it.role == "assistant" } ?: error("原回复已不存在")
-                val userMsg = target.parentId?.let { pid -> allMessages.firstOrNull { it.id == pid && it.role == "user" } }
-                    ?: error("找不到对应的提问消息")
-                val userPath = resolveBranchPath(allMessages, userMsg.id)
-                val pathAttachments = branchAttachments(userPath, allAttachments)
-                val prepared = sendTarget.prepareHistory(snapshot.enabledTools, confirmed, userPath, pathAttachments)
-                val now = System.currentTimeMillis()
-                val newReply = MessageEntity(
-                    run.replyId, id, userMsg.id, "assistant", "", now, true, "streaming",
-                    actualModelId = sendTarget.actualModelLabel,
-                )
-                writes.withLock {
-                    require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
-                    val newPath = userPath + newReply
-                    commit(newReply, sendTarget) {
-                        syncActiveBranch(db.chat(), id, newPath.map { it.id }, newReply.id, now)
-                    }
-                    val allAfter = allMessages + newReply
-                    updateSession(snapshot.sessionKey) {
-                        it.copy(
-                            messages = newPath,
-                            currentLeafId = newReply.id,
-                            branches = computeBranchInfos(allAfter, newPath),
-                            attachments = pathAttachments,
-                        )
-                    }
-                }
-                prepared
-        }
-    }
-
-    fun send(confirmed: Boolean = false) {
-        val snapshot = state.value
-        if (snapshot.recovering || snapshot.importing || snapshot.loading || snapshot.sending || isSending) return
-        val issue = currentSelectionIssue(snapshot)
-        if (issue.isNotEmpty()) {
-            notice(snapshot.sessionKey, issue)
-            return
-        }
-        val model = checkNotNull(snapshot.model)
-        if (snapshot.draft.isBlank() && snapshot.pending.isEmpty()) return
-        val unready = snapshot.pending.firstOrNull { it.doc?.ready == false }
-        if (unready != null) {
-            notice(snapshot.sessionKey, unready.doc?.blockingReason.orEmpty().ifBlank { "附件 ${unready.name} 尚未完成范围或模式选择" })
-            return
-        }
-        val preCheckIds = includedHistoryIdsForContext(snapshot.messages, snapshot.contextMessages, reserveForNewUser = true)
-        val images = snapshot.pending.any { it.attachedImages().isNotEmpty() } ||
-            snapshot.attachments.any { it.mime.startsWith("image/") && it.messageId in preCheckIds }
-        if (images && model.vision == "NO") {
-            notice(snapshot.sessionKey, "当前模型仅支持文字，不能发送图片；请移除图片或自行选择其他模型")
-            return
-        }
-        if (!confirmed && images && model.vision == "UNKNOWN") {
-            notice(snapshot.sessionKey, "请先确认附件限制后发送")
-            return
-        }
-        startReply(snapshot, persistDraft = true) {
-                val currentFiles = withContext(Dispatchers.IO) {
-                    validateFiles(snapshot.pending)
-                    snapshot.pending.map { file ->
-                        val doc = file.doc
-                        if (doc == null) {
-                            inspectPicked(file)
-                        } else {
-                            require(doc.ready) { doc.blockingReason.ifBlank { "文档尚未完成处理" } }
-                            require(File(file.path).length() in 1..MAX_FILE_BYTES) { "附件缺失、为空或超过 5 MiB" }
-                            require(doc.digests == file.fingerprints()) { "文档已变化，请重新确认范围" }
-                            if (doc.pdfMode == PdfMode.IMAGES) {
-                                require(doc.renderedImages.isNotEmpty()) { "未找到已渲染的 PDF 页面图片，请重新选择页码" }
-                                doc.renderedImages.forEach { imgPath ->
-                                    require(File(imgPath).canonicalFile.parentFile == pickedDir.canonicalFile) { "图片路径不在私有附件目录" }
-                                    inspectImage(PendingFile(file.name, "image/png", imgPath))
-                                }
-                            } else {
-                                require(!file.text.isNullOrBlank()) { "文档正文为空，请重新选择范围" }
-                            }
-                            file.copy(bytes = File(file.path).length())
-                        }
-                    }
-                }
-                val sendTarget = resolveSendTarget(snapshot)
-                val now = System.currentTimeMillis()
-                val id = snapshot.conversationId ?: snapshot.sessionKey
-                val userText = snapshot.draft.trim() + currentFiles.joinToString("") {
-                    if (it.mime.startsWith("image/")) "\n图片：${it.name}" else it.requestText()
-                }
-                val existingConversation = db.chat().conversation(id)
-                val allMessages = if (existingConversation != null) db.chat().messages(id) else emptyList()
-                val currentPath = if (allMessages.isNotEmpty()) {
-                    resolveBranchPath(allMessages, existingConversation?.currentLeafId ?: snapshot.currentLeafId)
-                } else {
-                    emptyList()
-                }
-                val allAttachments = db.chat().attachments(id)
-                val currentAttachments = branchAttachments(currentPath, allAttachments)
-                val prepared = sendTarget.prepareHistory(snapshot.enabledTools, confirmed, currentPath, currentAttachments,
-                    userText, currentFiles)
-                val user = MessageEntity(UUID.randomUUID().toString(), id, currentPath.lastOrNull()?.id, "user", userText, now, true)
-                val reply = MessageEntity(
-                    run.replyId, id, user.id, "assistant", "", now + 1, true, "streaming",
-                    actualModelId = sendTarget.actualModelLabel,
-                )
-                val autoTitle = firstSentenceTitle(snapshot.draft).ifBlank { currentFiles.firstOrNull()?.name?.take(48) ?: "新对话" }
-                writes.withLock {
-                    require(snapshot.sessionKey !in deletedSessions) { "对话已删除" }
-                    // A failed edit can supersede different text on disk. commit checks the input
-                    // revision before entering Room; newer edits during commit stay queued.
-                    val unsavedInput = db.admission.pendingDraft(id)
-                    check(unsavedInput == null || unsavedInput.row.draftText == snapshot.draft) { "草稿已变化，请重新发送" }
-                    val savedAttachments = mutableListOf<AttachmentEntity>()
-                    val newPath = currentPath + user + reply
-                    commit(reply, sendTarget) {
-                        val existingInTx = db.chat().conversation(id)
-                        val resolvedTitle = snapshot.conversationTitle.ifBlank { autoTitle }
-                        if (existingInTx == null) {
-                            val selection = state.value.takeIf { it.sessionKey == snapshot.sessionKey } ?: snapshot
-                            db.chat().upsertConversation(
-                                ConversationEntity(
-                                    id,
-                                    resolvedTitle,
-                                    selection.providerId,
-                                    selection.model?.id,
-                                    now,
-                                    now,
-                                    selection.effort,
-                                    currentLeafId = reply.id,
-                                    systemPrompt = selection.systemPrompt,
-                                    routeModeId = selection.routeModeId,
-                                    routeCaseId = selection.routeCaseId,
-                                ),
-                            )
-                        } else if (existingInTx.title.isBlank()) {
-                            db.chat().updateTitle(id, resolvedTitle, now)
-                        }
-                        db.chat().insertMessage(user)
-                        syncActiveBranch(db.chat(), id, newPath.map { it.id }, reply.id, now)
-                        val previous = if (unsavedInput != null) existingInTx?.draftText.orEmpty() else snapshot.draft
-                        db.chat().consumeDraft(id, previous)
-                        currentFiles.forEach { file ->
-                            // Retrying a failed draft gets its own record; the old failed turn stays visible.
-                            val attachment = AttachmentEntity(UUID.randomUUID().toString(), user.id, id, file.name, file.mime, file.path, now)
-                            db.chat().upsertAttachment(attachment)
-                            savedAttachments.add(attachment)
-                            val meta = file.doc
-                            if (meta != null && meta.pdfMode == PdfMode.IMAGES) {
-                                meta.selectedUnits.zip(meta.renderedImages).forEach { (page, imgPath) ->
-                                    val pageAttachment = AttachmentEntity(
-                                        UUID.randomUUID().toString(), user.id, id,
-                                        "${file.name} (第 ${page} 页).png", "image/png", imgPath, now,
-                                    )
-                                    db.chat().upsertAttachment(pageAttachment)
-                                    db.chat().deleteDraftAttachment(id, imgPath)
-                                    savedAttachments.add(pageAttachment)
-                                }
-                            }
-                            db.chat().deleteDraftAttachment(id, file.path)
-                        }
-                    }
-                    val allAfter = allMessages + user + reply
-                    db.admission.draftSaved(id, checkNotNull(revision), filesCommitted = true)
-                    updateSession(snapshot.sessionKey) {
-                        it.copy(
-                            conversationId = id,
-                            conversationTitle = it.conversationTitle.ifBlank { autoTitle },
-                            messages = newPath,
-                            currentLeafId = reply.id,
-                            branches = computeBranchInfos(allAfter, newPath),
-                            draft = if (revision == db.admission.revision(id)) "" else it.draft,
-                            pending = it.pending.filterNot { file -> file in snapshot.pending },
-                            attachments = currentAttachments + savedAttachments,
-                        )
-                    }
-                }
-                prepared
-        }
     }
 
     private suspend fun streamReply(
@@ -522,7 +148,7 @@ internal class ChatPipeline(
         val rounds = mutableListOf<ToolRound>()
         val checkpoints = Mutex()
         suspend fun saveCheckpoint() = checkpoints.withLock {
-            check(db.chat().checkpoint(sessionKey, reply.id, full.toString(), fullReasoning.toString(), checkNotNull(pending.assistant).toolTrace) == 1) { "回复已失效" }
+            store.checkpoint(checkNotNull(pending.assistant).copy(text = full.toString(), reasoning = fullReasoning.toString()))
         }
         val uiDirty = AtomicBoolean(false)
         val firstToken = AtomicBoolean(true)
@@ -532,13 +158,7 @@ internal class ChatPipeline(
             if (shownReasoning.length != fullReasoning.length) shownReasoning = fullReasoning.toString()
             val reasoning = shownReasoning
             pending.run.visible = checkNotNull(pending.assistant).copy(text = text, reasoning = reasoning)
-            updateSession(sessionKey) { current ->
-                current.copy(
-                    messages = current.messages.map {
-                        if (it.id == reply.id) it.copy(text = text, reasoning = reasoning) else it
-                    },
-                )
-            }
+            publish(sessionKey, pending.run.visible, null)
         }
         coroutineScope {
             val revocations = launch { target.tools.watchRevocations(pending.run.job) }
@@ -579,11 +199,11 @@ internal class ChatPipeline(
                         ),
                         onUsage = { usage -> usageRef.set(previous.includingRound(usage)) },
                         beforeSend = {
-                                pending.run.job.ensureActive()
-                                target.tools.checkActive()
-                                check(!started)
-                                started = true
-                                usageRef.set(ChatUsage())
+                            pending.run.job.ensureActive()
+                            target.tools.checkActive()
+                            check(!started)
+                            started = true
+                            usageRef.set(ChatUsage())
                         },
                         onDelta = { piece ->
                             full.append(piece)
@@ -605,7 +225,8 @@ internal class ChatPipeline(
                     }
                     ensureActive()
                     if (!approved) throw CancellationException("已拒绝工具调用")
-                    binding.admit(db, target.model) { target.tools.checkActive() }
+                    adapter.checkCurrent(binding, target.model)
+                    target.tools.checkActive()
                     val result = call.execute(approved)
                     rounds += ToolRound(result, text, signature)
                     val trace = rounds.map { round ->
@@ -615,11 +236,9 @@ internal class ChatPipeline(
                             "${tool.label} · ${completed.call.preview}", completed.value)
                     }.traceJson()
                     pending.assistant = reply.copy(toolTrace = trace)
-                    pending.run.visible = pending.run.visible?.copy(toolTrace = trace)
+                    pending.run.visible = (pending.run.visible ?: reply).copy(toolTrace = trace)
                     if (text.isNotBlank()) full.append("\n\n")
-                    updateSession(sessionKey) { current -> current.copy(messages = current.messages.map {
-                        if (it.id == reply.id) it.copy(toolTrace = trace) else it
-                    }) }
+                    publish(sessionKey, pending.run.visible, null)
                     saveCheckpoint()
                 }
             } finally {
@@ -630,35 +249,28 @@ internal class ChatPipeline(
         }
     }
 
-    private suspend fun finish(row: MessageEntity) {
-        check(db.chat().finish(row.conversationId, row.id, row.text, row.reasoning, row.toolTrace,
-            row.status, row.promptTokens, row.completionTokens, row.failureSummary) == 1) { "回复已失效" }
-    }
-
     fun retrySave(row: MessageEntity) {
-        if (isSending || db.admission.unsaved.value !== row) return
+        if (isSending || admission.unsaved.value !== row) return
         scope.launch {
             try {
                 withContext(NonCancellable) {
                     writes.withLock {
-                        if (db.admission.unsaved.value !== row) return@withLock
-                        finish(row)
-                        db.admission.unsaved.compareAndSet(row, null)
-                        updateSession(row.conversationId) { current ->
-                            current.copy(notice = "回复已保存", messages = current.messages.map { if (it.id == row.id) row else it })
-                        }
+                        if (admission.unsaved.value !== row) return@withLock
+                        store.finish(row)
+                        admission.unsaved.compareAndSet(row, null)
+                        publish(row.conversationId, row, "回复已保存")
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                notice(row.conversationId, "本地保存失败：${e.message}")
+                publish(row.conversationId, null, "本地保存失败：${e.message}")
             }
         }
     }
 
     private suspend fun finalizeReply(
-        snapshot: ChatState,
+        session: String,
         assistant: MessageEntity?,
         full: StringBuffer,
         fullReasoning: StringBuffer,
@@ -666,52 +278,34 @@ internal class ChatPipeline(
         status: String,
         initialFailure: String?,
         restoreRevision: Long?,
+        draft: PendingDraft?, epoch: Long, restoreInput: () -> Unit,
     ) {
         withContext(NonCancellable) {
             var failure = initialFailure
             val terminal = assistant?.copy(text = full.toString(), reasoning = fullReasoning.toString(), status = status,
                 promptTokens = usage?.promptTokens, completionTokens = usage?.completionTokens)
             try {
-                terminal?.let { writes.withLock { finish(it) } }
+                terminal?.let { writes.withLock { store.finish(it) } }
             } catch (e: Exception) {
-                db.admission.unsaved.value = terminal
+                admission.unsaved.value = terminal
                 failure = "回复未保存，请重试本地保存：${e.message}"
             }
             if (initialFailure != null && terminal != null && restoreRevision != null) {
                 try {
                     writes.withLock {
-                        if (restoreRevision == db.admission.revision(snapshot.sessionKey)) {
-                            val draft = snapshot.draftWrite(snapshot.sessionKey, snapshot.draft, snapshot.pending)
-                            if (!db.admission.editing(draft, snapshot.restoreEpoch)) return@withLock
-                            restoreInput(snapshot)
-                            db.saveDraft(draft)
+                        if (restoreRevision == admission.revision(session)) {
+                            checkNotNull(draft)
+                            if (!admission.editing(draft, epoch)) return@withLock
+                            restoreInput()
+                            store.saveDraft(draft)
                         }
                     }
                 } catch (e: Exception) {
                     failure = "草稿保存失败：${e.message}"
                 }
             }
-            updateSession(snapshot.sessionKey) {
-                it.copy(
-                    notice = failure ?: it.notice,
-                    messages = it.messages.map { message ->
-                        when {
-                            terminal == null || message.id != terminal.id -> message
-                            db.admission.unsaved.value === terminal -> terminal.copy(status = "unsaved")
-                            else -> terminal
-                        }
-                    },
-                )
-            }
-        }
-    }
-
-    private fun restoreInput(snapshot: ChatState) {
-        updateSession(snapshot.sessionKey) {
-            it.copy(
-                draft = it.draft.ifBlank { snapshot.draft },
-                pending = (it.pending + snapshot.pending).distinctBy { file -> file.path },
-            )
+            val shown = if (terminal != null && admission.unsaved.value === terminal) terminal.copy(status = "unsaved") else terminal
+            publish(session, shown, failure)
         }
     }
 }

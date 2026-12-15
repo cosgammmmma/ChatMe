@@ -121,19 +121,9 @@ class ChatViewModel internal constructor(
     )
 
     internal val hostModels = HostModelService(db, adapter, state)
-    private val streamer = ChatPipeline(
-        tools = tools,
-        afterCommit = afterReplyCommit,
-        db = db,
-        adapter = adapter,
-        pickedDir = pickedDir,
-        scope = viewModelScope,
-        writes = writes,
-        state = _state,
-        deletedSessions = deletedSessions,
-        updateSession = ::project,
-        notice = ::notice,
-    )
+    private val streamer = ChatPipeline(app.chatme.data.RoomReplyStore(db), adapter, viewModelScope,
+        replyProjection(db.admission), afterReplyCommit)
+    private val requests = ChatRequests(streamer, db, tools, adapter, pickedDir, _state, sessionProjection(db.admission))
 
     init {
         windows.add(this)
@@ -770,7 +760,10 @@ class ChatViewModel internal constructor(
         }
     }
 
-    fun decideTool(call: app.chatme.net.ToolCall, approved: Boolean) = streamer.decide(call, approved)
+    fun decideTool(call: app.chatme.net.ToolCall, approved: Boolean) {
+        val current = state.value
+        if (current.toolRequest === call) streamer.decide(current.sessionKey, call, approved)
+    }
 
     suspend fun currentBranchExport(conversationId: String): BranchExport = writes.withLock {
         val conversation = db.chat().conversation(conversationId) ?: error("对话已不存在")
@@ -870,12 +863,12 @@ class ChatViewModel internal constructor(
     }
 
     fun editMessage(messageId: String, newText: String, confirmed: Boolean = false) =
-        streamer.editMessage(messageId, newText, confirmed)
+        requests.editMessage(messageId, newText, confirmed)
 
     fun regenerate(assistantMessageId: String, confirmed: Boolean = false) =
-        streamer.regenerate(assistantMessageId, confirmed)
+        requests.regenerate(assistantMessageId, confirmed)
 
-    fun send(confirmed: Boolean = false) = streamer.send(confirmed)
+    fun send(confirmed: Boolean = false) = requests.send(confirmed)
 
     private fun updateSession(session: String, change: (ChatState) -> ChatState) {
         _state.update { if (it.sessionKey == session) change(it) else it }
@@ -887,17 +880,32 @@ class ChatViewModel internal constructor(
 
     // Session commands run on Main. Apply the same delta, never another window's whole state.
     private fun project(session: String, change: (ChatState) -> ChatState) {
-        for (vm in peers()) {
-            vm.updateSession(session, change)
-            vm.inputs[session]?.let { cached ->
-                val next = change(ChatState(sessionKey = session, draft = cached.text, pending = cached.files))
-                vm.inputs[session] = SessionInput(next.draft, next.pending)
-            }
+        for (vm in peers()) vm.applyProjection(session, change)
+    }
+
+    private fun applyProjection(session: String, change: (ChatState) -> ChatState) {
+        updateSession(session, change)
+        inputs[session]?.let { cached ->
+            val next = change(ChatState(sessionKey = session, draft = cached.text, pending = cached.files))
+            inputs[session] = SessionInput(next.draft, next.pending)
         }
     }
 
     companion object {
         private val windows = java.util.Collections.newSetFromMap(java.util.WeakHashMap<ChatViewModel, Boolean>())
+
+        private fun sessionProjection(owner: app.chatme.data.Admission): (String, (ChatState) -> ChatState) -> Unit = { id, change ->
+            windows.filter { it.db.admission === owner }.forEach { it.applyProjection(id, change) }
+        }
+
+        private fun replyProjection(owner: app.chatme.data.Admission): (String, MessageEntity?, String?) -> Unit = { id, row, notice ->
+            windows.filter { it.db.admission === owner }.forEach { vm ->
+                vm.updateSession(id) { current ->
+                    current.copy(notice = notice ?: current.notice, messages = if (row == null) current.messages
+                        else current.messages.map { if (it.id == row.id) row else it })
+                }
+            }
+        }
 
         // Queue only a database write, never the originating VM or its ChatState.
         private fun persistInput(db: AppDb, row: ConversationEntity) = db.draftWrites.launch {

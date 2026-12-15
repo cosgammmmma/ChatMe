@@ -7,6 +7,7 @@ import app.chatme.net.ChatUsage
 
 internal interface ModelTransport {
     suspend fun bind(id: String, ticket: Long): Binding
+    suspend fun checkCurrent(binding: Binding, model: ModelEntity)
     suspend fun stream(
         binding: Binding, model: ModelEntity, messages: List<ChatTurn>,
         effort: String, options: ChatOptions, onUsage: (ChatUsage) -> Unit,
@@ -16,6 +17,7 @@ internal interface ModelTransport {
 
 internal class ProviderAdapter(private val db: AppDb, private val api: Api, private val keyFor: (String) -> String?) : ModelTransport {
     override suspend fun bind(id: String, ticket: Long) = providerBinding(db, id, ticket, keyFor)
+    override suspend fun checkCurrent(binding: Binding, model: ModelEntity) = binding.admit(db, model) { Unit }
     override suspend fun stream(
         binding: Binding, model: ModelEntity, messages: List<ChatTurn>,
         effort: String, options: ChatOptions, onUsage: (ChatUsage) -> Unit,
