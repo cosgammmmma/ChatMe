@@ -1,10 +1,10 @@
-# ChatMe
+# 恰米 · ChatMe
 
 给自己和朋友用的安卓聊天应用。手机直接连你自己的 DeepSeek、Anthropic、Gemini、OpenAI 兼容接口或本机/局域网本地推理服务（如 Ollama / LM Studio）。没有账号，也没有额外服务器。
 
-版本基准 **2.2.1**（versionCode 17），Android 8.0 及以上。[验收记录](docs/version-checks.md) · [GitHub v2.2.1](https://github.com/cosgammmmma/ChatMe/releases/tag/v2.2.1)。
+**3.0.0**（versionCode 18），Android 8.0 及以上，正式包仅支持 ARM64。[更新日志](CHANGELOG.md) · [Core 1.0 开发交接](docs/core-1.0-handoff.md)。
 
-**`chatme_core` 开发分支**：[Core 1.0 开发交接](docs/core-1.0-handoff.md)。第二阶段架构建设已结束，工程验收为 B（有条件通过）。开发包使用独立应用 ID 和无密钥备份 v2，不能按正式版覆盖升级或导入 v1 备份。
+**2.x 用户请先保留原应用。** 恰米与已发布的 [2.x](https://github.com/cosgammmmma/ChatMe/releases/tag/v2.2.1) 均使用 `app.chatme`，但签名不同，不能覆盖安装或在同一用户下共存。3.0 仅接受 v2 备份，不能恢复旧版 v1 备份。卸载会删除应用私有数据；仍需原记录时请继续使用旧版，另行导出重要对话并保存附件原件和密钥。`legacy/2.x` 仅归档 Lite 源码（`app.chatlite`），不改变已安装应用。
 
 ## 文档导航
 
@@ -73,7 +73,7 @@
 
 ## 保留的聊天功能
 
-- **全新定制应用图标（v1.7.1 新增）**：
+- **恰米桌面图标（v3.0）**：
   - 更换为全新设计的 ChatMe 自适应桌面图标（含 mdpi–xxxhdpi 5 套无损 WebP 前景资源，适配圆形/圆角矩形桌面裁切）。
 
 - **新版聊天排版、厂商头像与外观系统（v1.7 新增）**：

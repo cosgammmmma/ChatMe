@@ -9,15 +9,18 @@ android {
     namespace = "app.chatme"
     compileSdk = 35
     defaultConfig {
-        applicationId = "app.chatme.coredev"
+        applicationId = "app.chatme"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "2.2.1"
+        versionCode = 18
+        versionName = "3.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }
     buildTypes {
+        debug {
+            applicationIdSuffix = ".coredev"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
