@@ -15,6 +15,7 @@ internal class TextToolFixture {
     val output = "转换：\nHELLO \"雪\"\n🌙\nHELLO \"雪\"\n🌙"
     val calls = AtomicInteger()
     val started = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
     val definition = ToolDefinition("test.upper", "repeat_upper", "重复大写", "Repeat \"text\"\n大写",
         """{"type":"object","properties":{"text":{"type":"string"},"copies":{"type":"integer"}},"required":["text","copies"]}""")
     val tool = LocalTool(definition) { args ->
@@ -27,6 +28,7 @@ internal class TextToolFixture {
             started.complete(Unit)
             when (text) {
                 "pause" -> kotlinx.coroutines.awaitCancellation()
+                "hold" -> { release.await(); "done" }
                 "fail" -> error("测试执行失败")
                 "large" -> "x".repeat(8193)
                 else -> "转换：\n" + List(n.toInt()) { text.uppercase() }.joinToString("\n")

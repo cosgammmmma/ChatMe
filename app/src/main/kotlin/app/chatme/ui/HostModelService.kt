@@ -7,11 +7,10 @@ import app.chatme.data.AppSettingEntity
 import app.chatme.data.ModelEntity
 import app.chatme.data.ProviderEntity
 import app.chatme.data.loadChatParameters
-import app.chatme.data.providerCredentials
 import app.chatme.net.ChatOptions
 import app.chatme.net.ChatTurn
 import app.chatme.net.ChatUsage
-import app.chatme.net.ModelTransport
+import app.chatme.data.ModelTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
@@ -48,7 +47,6 @@ internal data class ModelResult(val preview: ActionPreview, val usage: String)
 internal class HostModelService(
     private val db: AppDb,
     private val adapter: ModelTransport,
-    private val keyFor: (String) -> String?,
     private val state: StateFlow<ChatState>,
 ) {
     fun valid(request: ActionRequest, active: app.chatme.plugins.PluginState) =
@@ -86,7 +84,7 @@ internal class HostModelService(
         }
         try {
             val model = choice.model
-            val binding = providerCredentials(db, choice.provider.id, keyFor)
+            val binding = adapter.bind(choice.provider.id, epoch)
             val provider = binding.provider
             check(provider == choice.provider && !model.hidden) {
                 "模型或服务已变化，请重新选择"
@@ -99,16 +97,11 @@ internal class HostModelService(
                 require(length <= 32768) { "模型回复过长" }
             }
             val answer = adapter.stream(binding, model, turns, "default",
-                ChatOptions(maxTokens = budget, includeUsage = true), { usage = it }, ::count, ::count) { enqueue ->
-                binding.admit(db, model, epoch) {
-                    checkSource()
-                    enqueue()
-                }
-            }
+                ChatOptions(maxTokens = budget, includeUsage = true), { usage = it }, ::count, ::count, ::checkSource)
             check(answer.isNotBlank()) { "模型未返回正文" }
             val summary = "输入 ${usage?.promptTokens ?: "—"} · 输出 ${usage?.completionTokens ?: "—"} Token"
             val record = "${request.entry.id} · ${provider.name} / ${model.remoteId} · $summary"
-            binding.admit(db, model, epoch) {
+            binding.admit(db, model) {
                 checkSource()
                 db.settings().upsert(AppSettingEntity("last_plugin_usage", record))
                 checkSource()

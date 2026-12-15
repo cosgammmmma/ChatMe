@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import app.chatme.data.ProviderAdapter
+
 import android.app.Activity
 import android.content.Intent
 import android.view.View
@@ -66,7 +68,7 @@ class RestorePageTest {
                     activity = it
                     vm = ViewModelProvider(it, object : ViewModelProvider.Factory {
                         override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
-                            modelClass.cast(ChatViewModel(db, app.api, { null }, { "" }, dir, { "" }))!!
+                            modelClass.cast(ChatViewModel(db, ProviderAdapter(db, app.api) { null }, { "" }, dir, { "" }))!!
                     })[ChatViewModel::class.java]
                 }
                 withTimeout(5000) { vm.state.first { it.conversationId == "a" && !it.loading } }

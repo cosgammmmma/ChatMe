@@ -74,7 +74,7 @@ class Phase2DataTest {
         keys.put(id, "old-key")
         db.chat().upsertConversation(ConversationEntity("c", "history", id, "m", 1, 1))
         db.models().upsert(listOf(ModelEntity("m", id, "remote", "Model", "UNKNOWN", "unknown", null, null, "", false, 1)))
-        val saved = saveProvider(db, keys, id, ProviderInput.parse("new", "https://other.example/v1", "new-key"))
+        val saved = saveProvider(db, keys, id, "new", "https://other.example/v1", "new-key", "openai")
         assertEquals(id, saved.id)
         assertEquals(1L, saved.revision)
         assertEquals("new-key", keys.get(id))
@@ -90,7 +90,7 @@ class Phase2DataTest {
         keys.put(id, "old-key")
         db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_provider BEFORE INSERT ON providers BEGIN SELECT RAISE(ABORT, 'test failure'); END")
         try {
-            saveProvider(db, keys, id, ProviderInput.parse("new", "https://example.com/v1", "new-key"))
+            saveProvider(db, keys, id, "new", "https://example.com/v1", "new-key", "openai")
             fail("write should fail")
         } catch (e: android.database.sqlite.SQLiteException) { assertNotNull(e.message) }
         assertEquals("old-key", keys.get(id))
@@ -171,6 +171,30 @@ class Phase2DataTest {
         keys.reset()
         keys.put(id, "after-reset")
         assertEquals("after-reset", keys.get(id))
+    }
+
+    @Test fun changingRetainingResettingAndDeletingKeysInvalidateOutstandingBindings() = runBlocking {
+        keys.put(id, "first")
+        suspend fun bind() = providerBinding(db, id, db.admission.ticket(), keys::get)
+        suspend fun rejected(old: Binding) {
+            val failure = runCatching { old.admit(db, null) { fail("stale binding") } }.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+        }
+        val first = bind()
+        saveProvider(db, keys, id, "test", first.provider.baseUrl, "second", "openai")
+        rejected(first)
+        val second = bind()
+        saveProvider(db, keys, id, "test", first.provider.baseUrl, "", "openai")
+        assertEquals("second", keys.get(id))
+        rejected(second)
+        val retained = bind()
+        resetKeys(db, keys)
+        rejected(retained)
+        assertTrue(runCatching { bind() }.isFailure)
+        saveProvider(db, keys, id, "test", first.provider.baseUrl, "third", "openai")
+        val last = bind()
+        deleteProvider(db, keys, id)
+        rejected(last)
     }
 
     @Test fun mergeModelsHandlesLargeCatalogAboveSqliteVariableLimit() = runBlocking {

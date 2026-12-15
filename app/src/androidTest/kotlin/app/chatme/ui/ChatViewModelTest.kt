@@ -1,5 +1,5 @@
 package app.chatme.ui
-import app.chatme.net.ProviderAdapter
+import app.chatme.data.ProviderAdapter
 
 import app.chatme.data.ChatDefaults
 import app.chatme.data.saveChatDefaults
@@ -72,7 +72,7 @@ class ChatViewModelTest {
     }
 
     private suspend fun createVm() = withContext(Dispatchers.Main) {
-        vm = ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" })
+        vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" })
         store.put("chat", vm)
     }
 
@@ -232,7 +232,7 @@ class ChatViewModelTest {
             store.clearAndJoin()
             store = ViewModelStore()
             withContext(Dispatchers.Main) {
-                vm = ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }, tools = app.chatme.net.ToolRegistry.empty)
+                vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = app.chatme.net.ToolRegistry.empty)
                 store.put("chat", vm)
             }
         }
@@ -277,7 +277,7 @@ class ChatViewModelTest {
             writeBytes(app.chatme.core.docxOf(listOf("first", "second", "third").map { app.chatme.core.DocBlock(it) }))
         }
         val a = withContext(Dispatchers.Main) {
-            ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }, afterDocxScan = {
+            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, afterDocxScan = {
                 scanned.complete(Unit); resume.await()
             }).also { store.put("parser", it); it.open("a") }
         }
@@ -364,7 +364,7 @@ class ChatViewModelTest {
         val entry = registry.entries.single { it.point == app.chatme.core.ExtensionPoint.MESSAGE }
         val message = app.chatme.data.MessageEntity("q", "a", null, "user", "hello", 1, true)
         val chat = kotlinx.coroutines.flow.MutableStateFlow(vm.state.value.copy(currentLeafId = "q", messages = listOf(message)))
-        val service = HostModelService(db, ProviderAdapter(api), { "test-key" }, chat)
+        val service = HostModelService(db, ProviderAdapter(db, api) { "test-key" }, chat)
         fun preview() = ActionRequest(registry, entry, chat.value, "q").render()
         val target = service.choices().first()
         val old = preview()
@@ -504,7 +504,7 @@ class ChatViewModelTest {
         val committed = kotlinx.coroutines.CompletableDeferred<Unit>()
         val release = kotlinx.coroutines.CompletableDeferred<Unit>()
         withContext(Dispatchers.Main) {
-            vm = ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }, afterReplyCommit = {
+            vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, afterReplyCommit = {
                 committed.complete(Unit)
                 release.await()
             })
@@ -580,7 +580,7 @@ class ChatViewModelTest {
     @Test fun peerCannotRelabelOldInputOrEraseAttachments() = runBlocking {
         open("a")
         val peer = withContext(Dispatchers.Main) {
-            ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("a") }
+            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("a") }
         }
         withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading && !it.recovering } }
         withContext(Dispatchers.Main) { peer.editDraft("latest") }
@@ -603,7 +603,7 @@ class ChatViewModelTest {
     @Test fun twoViewModelsShareAdmissionAndStartupFence() = runBlocking {
         open("a")
         val other = withContext(Dispatchers.Main) {
-            ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("other", it); it.open("b") }
+            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("other", it); it.open("b") }
         }
         withTimeout(5000) { other.state.first { !it.loading && !it.recovering && it.model != null } }
         server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
@@ -767,7 +767,7 @@ class ChatViewModelTest {
     fun restoreReloadsVisibleBranchWithoutOverwritingDraft() = runBlocking {
         open("a")
         val peer = withContext(Dispatchers.Main) {
-            ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("a") }
+            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("a") }
         }
         withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading } }
         withContext(Dispatchers.Main) { vm.editDraft("本机草稿") }
@@ -989,7 +989,7 @@ class ChatViewModelTest {
     @Test fun checkpointPersistsBeforeStreamCompletes() = runBlocking {
         open("a")
         val peer = withContext(Dispatchers.Main) {
-            ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("a") }
+            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("a") }
         }
         withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading } }
         val chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"检查点\"}}]}\n\n"

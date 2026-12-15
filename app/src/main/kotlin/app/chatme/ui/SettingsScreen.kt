@@ -109,7 +109,6 @@ import app.chatme.data.MAX_SYSTEM_PROMPT_CHARS
 import app.chatme.data.ManualModelInput
 import app.chatme.data.ModelEntity
 import app.chatme.data.ProviderEntity
-import app.chatme.data.ProviderInput
 import app.chatme.data.RouteCaseEntity
 import app.chatme.data.RouteCaseInput
 import app.chatme.data.RouteModeEntity
@@ -387,12 +386,9 @@ private fun ProvidersAndModelsTab(
                     scope.launch {
                         try {
                             check(epoch == app.db.admission.ticket()) { "数据已恢复，请重新操作" }
-                            val secret = if (key.isBlank() && selected != null) {
-                                withContext(Dispatchers.IO) { app.keys.get(selected.id) }
-                                    ?: if (isLocalHttpUrl(url)) "" else error("原密钥不可用，请重新填写")
-                            } else key
-                            val input = ProviderInput.parse(name, url, secret, kind)
-                            val saved = app.db.admission.write(epoch) { saveProvider(app.db, app.keys, selected?.id, input) }
+                            val saved = app.db.admission.write(epoch) {
+                                saveProvider(app.db, app.keys, selected?.id, name, url, key, kind)
+                            }
                             selectedId = saved.id
                             name = saved.name
                             url = saved.baseUrl

@@ -1,6 +1,6 @@
 package app.chatme.ui
-import app.chatme.net.ProviderAdapter
-import app.chatme.net.ModelTransport
+import app.chatme.data.ProviderAdapter
+import app.chatme.data.ModelTransport
 import app.chatme.net.ToolRegistry
 import app.chatme.data.history
 import app.chatme.data.toolLabels
@@ -88,7 +88,7 @@ class Phase4IntegrationTest {
     }
 
     private suspend fun createVm(tools: ToolRegistry = app.chatme.net.builtInTools) = withContext(Dispatchers.Main) {
-        vm = ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }, tools = tools)
+        vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = tools)
         store.put("chat", vm)
     }
 
@@ -132,7 +132,17 @@ class Phase4IntegrationTest {
         }
     }
 
-    private fun body() = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
+    private fun body(kind: String = "openai"): JSONObject {
+        val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+        when (kind) {
+            "gemini" -> assertEquals("test-key", request.getHeader("x-goog-api-key"))
+            "anthropic" -> assertEquals("test-key", request.getHeader("x-api-key"))
+            else -> assertEquals("Bearer test-key", request.getHeader("Authorization"))
+        }
+        val json = request.body.readUtf8()
+        assertFalse(json.contains("test-key"))
+        return JSONObject(json)
+    }
 
     @Test fun textOpenAi() = textReplay("openai")
     @Test fun textAnthropic() = textReplay("anthropic")
@@ -143,7 +153,7 @@ class Phase4IntegrationTest {
         val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
         assertEquals("大写 × 2：${fixture.input}", call.preview)
         assertEquals(0, fixture.calls.get())
-        val tools = body().getJSONArray("tools")
+        val tools = body(kind).getJSONArray("tools")
         val items = if (kind == "gemini") tools.getJSONObject(0).getJSONArray("functionDeclarations") else tools
         assertEquals(2, items.length())
         fun definition(index: Int) = items.getJSONObject(index).let { if (kind == "openai") it.getJSONObject("function") else it }
@@ -163,7 +173,7 @@ class Phase4IntegrationTest {
         val row = end.messages.last()
         assertEquals("continued", row.text)
         assertEquals("complete", row.status)
-        val turns = body().getJSONArray(if (kind == "gemini") "contents" else "messages")
+        val turns = body(kind).getJSONArray(if (kind == "gemini") "contents" else "messages")
         val request = turns.getJSONObject(turns.length() - 2)
         val result = turns.getJSONObject(turns.length() - 1)
         val args = when (kind) {
@@ -200,6 +210,8 @@ class Phase4IntegrationTest {
         assertEquals(fixture.output, record.result)
         assertEquals("重复大写 · ${call.preview}", record.summary)
         val backup = serializeKeylessBackup(exportKeylessBackup(db))
+        assertFalse(backup.contains("test-key"))
+        assertFalse(end.exportSnapshot().format(BuiltInFormat.JSON).content.contains("test-key"))
         store.clearAndJoin()
         fixture.tool.revoke()
         db.close()
@@ -234,6 +246,58 @@ class Phase4IntegrationTest {
     @Test fun textCancelledDuringExecution() = textBlocked("pause")
     @Test fun textExecutionFailure() = textBlocked("fail")
     @Test fun textResultTooLong() = textBlocked("large")
+
+    @Test fun modelChangeWhileApprovingPreventsExecution() = runBlocking {
+        startText()
+        val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
+        db.models().upsert(listOf(model.copy(providerId = "other")))
+        withContext(Dispatchers.Main) { vm.decideTool(call, true) }
+        assertEquals("failed", waitFor { !it.sending }.messages.last().status)
+        assertEquals(0, fixture.calls.get())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun changeDuringExecutionBlocksReplay() = runBlocking {
+        startText(text = "hold")
+        val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
+        withContext(Dispatchers.Main) { vm.decideTool(call, true) }
+        withTimeout(3000) { fixture.started.await() }
+        db.models().upsert(listOf(model.copy(remoteId = "different")))
+        fixture.release.complete(Unit)
+        val reply = waitFor { !it.sending }.messages.last()
+        assertEquals("failed", reply.status)
+        assertEquals("done", reply.history().single().result)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun staleTargetsNeverReadAnotherCredentialOrEnqueue() = runBlocking {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val transport = ProviderAdapter(db, api) { reads.incrementAndGet(); "synthetic" }
+        val binding = transport.bind("p", db.admission.ticket())
+        suspend fun rejected() {
+            val result = runCatching {
+                transport.stream(binding, model, listOf(app.chatme.net.ChatTurn("user", "test")), "default",
+                    app.chatme.net.ChatOptions(), {}, {}, {}, { fail("stale admission") })
+            }
+            assertTrue(result.exceptionOrNull() is IllegalStateException)
+            assertEquals(1, reads.get())
+            assertEquals(0, server.requestCount)
+        }
+        val provider = binding.provider
+        db.models().upsert(listOf(model.copy(remoteId = "new")))
+        rejected()
+        db.models().upsert(listOf(model))
+        db.providers().upsert(provider.copy(kind = "anthropic"))
+        rejected()
+        db.providers().upsert(provider.copy(baseUrl = server.url("/other").toString()))
+        rejected()
+        db.providers().delete(provider.id)
+        rejected()
+        db.providers().upsert(provider)
+        importKeylessBackup(db, serializeKeylessBackup(exportKeylessBackup(db)))
+        assertEquals(provider, db.providers().get(provider.id))
+        rejected()
+    }
 
     private fun textBlocked(mode: String): Unit = runBlocking {
         startText(text = mode, name = if (mode == "unknown") "missing" else "repeat_upper",
@@ -316,7 +380,7 @@ class Phase4IntegrationTest {
 
     @Test fun calculationFollowsOriginalBranchAfterRegeneration() = runBlocking {
         val peer = withContext(Dispatchers.Main) {
-            ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("c1") }
+            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("c1") }
         }
         withTimeout(5000) { peer.state.first { it.conversationId == "c1" && !it.loading } }
         requestCalculation(1)
@@ -401,18 +465,24 @@ class Phase4IntegrationTest {
         val started = kotlinx.coroutines.CompletableDeferred<Unit>()
         val release = kotlinx.coroutines.CompletableDeferred<Unit>()
         var attempt = 0
-        val transport = ModelTransport { _, _, _, _, _, usage, _, _, admit ->
-            admit { }
-            val n = ++attempt
-            if (n == 1) {
-                started.complete(Unit)
-                withContext(kotlinx.coroutines.NonCancellable) { release.await() }
+        val transport = object : ModelTransport by ProviderAdapter(db, api, { "test-key" }) {
+            override suspend fun stream(
+                binding: app.chatme.data.Binding, model: ModelEntity, messages: List<app.chatme.net.ChatTurn>,
+                effort: String, options: app.chatme.net.ChatOptions, onUsage: (app.chatme.net.ChatUsage) -> Unit,
+                onReasoningDelta: (String) -> Unit, onDelta: (String) -> Unit, beforeSend: () -> Unit,
+            ): String {
+                binding.admit(db, model) { beforeSend() }
+                val n = ++attempt
+                if (n == 1) {
+                    started.complete(Unit)
+                    withContext(kotlinx.coroutines.NonCancellable) { release.await() }
+                }
+                if (n == 3) db.models().upsert(listOf(model.copy(remoteId = "changed")))
+                onUsage(app.chatme.net.ChatUsage(n, n))
+                return "reply$n"
             }
-            if (n == 3) db.models().upsert(listOf(model.copy(remoteId = "changed")))
-            usage(app.chatme.net.ChatUsage(n, n))
-            "reply$n"
         }
-        val service = HostModelService(db, transport, { "test-key" }, state)
+        val service = HostModelService(db, transport, state)
         val choice = service.choices().single()
         val old = async { service.invoke(preview, choice, host.active) }
         val latest = try {
@@ -443,7 +513,7 @@ class Phase4IntegrationTest {
         val chat = ChatState(conversationId = "c1", sessionKey = "c1", recovering = false,
             draft = "private-draft", systemPrompt = "private-prompt", currentLeafId = "q", messages = listOf(message))
         val current = MutableStateFlow(chat)
-        val service = HostModelService(db, ProviderAdapter(api), { "test-key" }, current)
+        val service = HostModelService(db, ProviderAdapter(db, api) { "test-key" }, current)
         val preview = ActionRequest(registry, entry, chat, "q").render()
         val target = service.choices().single()
         assertEquals(0, server.requestCount)
@@ -810,7 +880,7 @@ class Phase4IntegrationTest {
 
             // Key returns null -> local HTTP works without API key
             val localVm = withContext(Dispatchers.Main) {
-                ChatViewModel(db, Api(), { null }, { "" }, pickedDir, { "" }).also { store.put("local", it) }
+                ChatViewModel(db, ProviderAdapter(db, Api()) { null }, { "" }, pickedDir, { "" }).also { store.put("local", it) }
             }
             withTimeout(5000) { localVm.state.first { !it.recovering } }
             localVm.open("c-p4")

@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import app.chatme.data.ProviderAdapter
+
 import android.graphics.Bitmap
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
@@ -66,7 +68,7 @@ class Phase5BranchIntegrationTest {
     }
 
     private suspend fun createVm() = withContext(Dispatchers.Main) {
-        vm = ChatViewModel(db, api, { "test-key" }, { "" }, pickedDir, { "" })
+        vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" })
         store.put("chat", vm)
     }
 

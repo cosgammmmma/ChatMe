@@ -42,11 +42,7 @@ class ProviderInput private constructor(
 
 private val providerWrites = Mutex()
 
-internal class Binding(val provider: ProviderEntity, val key: String, val epoch: Long, val generation: Long) {
-    operator fun component1() = provider
-    operator fun component2() = key
-
-    suspend fun checkCurrent(db: AppDb) = providerWrites.withLock { verify(db) }
+internal class Binding(val provider: ProviderEntity, val epoch: Long, val generation: Long, val ticket: Long) {
 
     private suspend fun verify(db: AppDb) {
         check(epoch == db.admission.keyEpoch && generation == (db.admission.bindings[provider.id] ?: 0L) &&
@@ -54,12 +50,12 @@ internal class Binding(val provider: ProviderEntity, val key: String, val epoch:
     }
 
     // Serialize only admission (enqueue or local commit), never the network wait.
-    suspend fun <T> admit(db: AppDb, model: ModelEntity, ticket: Long, action: suspend () -> T): T =
+    suspend fun <T> admit(db: AppDb, model: ModelEntity?, action: suspend () -> T): T =
         db.admission.write(ticket) {
             providerWrites.withLock {
                 db.withTransaction {
                     verify(db)
-                    check(model.providerId == provider.id && !model.removed && db.models().get(model.id) == model) {
+                    if (model != null) check(model.providerId == provider.id && !model.removed && db.models().get(model.id) == model) {
                         "模型配置已变化，请重新选择"
                     }
                     currentCoroutineContext().ensureActive()
@@ -69,15 +65,18 @@ internal class Binding(val provider: ProviderEntity, val key: String, val epoch:
         }
 }
 
-internal suspend fun providerCredentials(db: AppDb, id: String, keyFor: (String) -> String?): Binding =
-    providerWrites.withLock {
-        withContext(Dispatchers.IO) {
+internal suspend fun providerBinding(db: AppDb, id: String, ticket: Long, keyFor: (String) -> String?): Binding =
+    db.admission.write(ticket) {
+        providerWrites.withLock {
             val provider = db.providers().get(id) ?: error("供应商已不存在")
-            val secret = keyFor(id)
-            require(secret != null || isLocalHttpUrl(provider.baseUrl)) { "这个服务还没有密钥" }
-            Binding(provider, secret.orEmpty(), db.admission.keyEpoch, db.admission.bindings[id] ?: 0L)
+            // Fail before creating a streaming row, but never retain the credential in the plan.
+            withContext(Dispatchers.IO) { provider.credential(keyFor); Unit }
+            Binding(provider, db.admission.keyEpoch, db.admission.bindings[id] ?: 0L, ticket)
         }
     }
+
+internal fun ProviderEntity.credential(keyFor: (String) -> String?): String =
+    keyFor(id) ?: if (isLocalHttpUrl(baseUrl)) "" else error("这个服务还没有密钥")
 
 private suspend fun <T> AppDb.changeProvider(action: suspend () -> T) = admission.write {
     providerWrites.withLock { action() }
@@ -88,12 +87,16 @@ internal suspend fun resetKeys(db: AppDb, keys: Keys) = db.changeProvider {
     withContext(Dispatchers.IO + NonCancellable) { keys.reset() }
 }
 
-internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, input: ProviderInput): ProviderEntity =
+internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, name: String, url: String, key: String, kind: String) =
     db.changeProvider {
         withContext(Dispatchers.IO + NonCancellable) {
             val old = id?.let { db.providers().get(it) ?: error("供应商已删除") }
             val providerId = old?.id ?: UUID.randomUUID().toString()
             val oldKey = keys.get(providerId)
+            val secret = if (key.isBlank() && id != null) {
+                oldKey ?: if (isLocalHttpUrl(url)) "" else error("原密钥不可用，请重新填写")
+            } else key
+            val input = ProviderInput.parse(name, url, secret, kind)
             db.admission.bindings[providerId] = (db.admission.bindings[providerId] ?: 0L) + 1
             val now = System.currentTimeMillis()
             val row = ProviderEntity(providerId, input.name, input.url, input.kind, old?.createdAt ?: now, now, (old?.revision ?: 0) + 1)

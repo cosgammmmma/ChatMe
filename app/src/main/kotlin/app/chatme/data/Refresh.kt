@@ -23,16 +23,13 @@ suspend fun refreshOne(db: AppDb, keys: Keys, api: Api, provider: ProviderEntity
     epoch: Long = db.admission.restored.value): RefreshResult {
     return try {
         check(epoch == db.admission.ticket()) { "恢复后请重新刷新" }
-        val binding = providerCredentials(db, provider.id, keys::get)
-        val (current, key) = binding
-        require(current == provider) { "供应商已变更，请重新刷新" }
-        val listed = api.listModels(provider.baseUrl, key, provider.kind)
-        db.admission.write(epoch) {
-            binding.checkCurrent(db)
-            db.withTransaction {
-                if (db.providers().get(provider.id) != provider) error("供应商已变更，请重新刷新")
-                mergeRows(db, provider.id, listed, System.currentTimeMillis())
-            }
+        val binding = providerBinding(db, provider.id, epoch, keys::get)
+        require(binding.provider == provider) { "供应商已变更，请重新刷新" }
+        val listed = api.listModels(provider.baseUrl, { enqueue ->
+            binding.admit(db, null) { enqueue(provider.credential(keys::get)) }
+        }, provider.kind)
+        binding.admit(db, null) {
+            mergeRows(db, provider.id, listed, System.currentTimeMillis())
         }
         RefreshResult(provider.name, true, "已更新 ${listed.size} 个模型")
     } catch (e: CancellationException) {

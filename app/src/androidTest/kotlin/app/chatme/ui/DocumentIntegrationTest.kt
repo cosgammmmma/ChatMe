@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import app.chatme.data.ProviderAdapter
+
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -204,7 +206,7 @@ class DocumentIntegrationTest {
         try {
             for (id in listOf("a", "b")) db.chat().upsertConversation(ConversationEntity(id, id, null, null, 1, 1))
             suspend fun window(id: String) = withContext(Dispatchers.Main) {
-                ChatViewModel(db, Api(), { null }, { "" }, pickedDir, { "" }, ocr = {
+                ChatViewModel(db, ProviderAdapter(db, Api()) { null }, { "" }, pickedDir, { "" }, ocr = {
                     started.complete(Unit); resume.await(); "late"
                 }).also { store.put(id, it); it.open(id) }
             }
@@ -277,7 +279,7 @@ class DocumentIntegrationTest {
             db.chat().upsertConversation(ConversationEntity("c", "文档测试", "p", "m-no", 1, 1))
 
             suspend fun freshVm() = withContext(Dispatchers.Main) {
-                ChatViewModel(db, api, { "key" }, { "" }, pickedDir, { "" }, ocr = { "模拟OCR正文" }).also {
+                ChatViewModel(db, ProviderAdapter(db, api) { "key" }, { "" }, pickedDir, { "" }, ocr = { "模拟OCR正文" }).also {
                     store.put("chat", it)
                 }
             }

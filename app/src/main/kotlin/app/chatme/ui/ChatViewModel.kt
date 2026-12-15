@@ -1,5 +1,5 @@
 package app.chatme.ui
-import app.chatme.net.ProviderAdapter
+import app.chatme.data.ProviderAdapter
 
 import app.chatme.data.cleanupUnusedFiles
 
@@ -50,7 +50,6 @@ import app.chatme.data.refreshProviders
 import app.chatme.data.resolveBranchPath
 import app.chatme.data.subtreeIds
 import app.chatme.data.syncActiveBranch
-import app.chatme.net.Api
 import app.chatme.net.ChatTurn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -81,8 +80,7 @@ internal fun ChatState.draftWrite(id: String, text: String, files: List<PendingF
 
 class ChatViewModel internal constructor(
     private val db: AppDb,
-    api: Api,
-    keyFor: (String) -> String?,
+    adapter: app.chatme.data.ModelTransport,
     refresh: suspend () -> String,
     private val pickedDir: File,
     prepare: suspend () -> String,
@@ -91,7 +89,7 @@ class ChatViewModel internal constructor(
     afterDocxScan: suspend () -> Unit = {},
     internal val tools: app.chatme.net.ToolRegistry = app.chatme.net.builtInTools,
 ) : ViewModel() {
-    constructor(app: ChatMeApp) : this(app.db, app.api, app.keys::get, {
+    constructor(app: ChatMeApp) : this(app.db, ProviderAdapter(app.db, app.api, app.keys::get), {
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
             .joinToString("；") { "${it.providerName}：${it.detail}" }
     }, File(app.filesDir, "picked"), { app.storageReady.await() })
@@ -122,14 +120,12 @@ class ChatViewModel internal constructor(
         saveInput = { id, selection, input -> db.saveDraft(selection.draftWrite(id, input.text, input.files)) },
     )
 
-    private val adapter = ProviderAdapter(api)
-    internal val hostModels = HostModelService(db, adapter, keyFor, state)
+    internal val hostModels = HostModelService(db, adapter, state)
     private val streamer = ChatPipeline(
         tools = tools,
         afterCommit = afterReplyCommit,
         db = db,
         adapter = adapter,
-        keyFor = keyFor,
         pickedDir = pickedDir,
         scope = viewModelScope,
         writes = writes,

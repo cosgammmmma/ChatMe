@@ -14,13 +14,12 @@ import app.chatme.data.ReplyRun
 import app.chatme.data.branchAttachments
 import app.chatme.data.computeBranchInfos
 import app.chatme.data.loadChatParameters
-import app.chatme.data.providerCredentials
 import app.chatme.data.resolveBranchPath
 import app.chatme.data.syncActiveBranch
 import app.chatme.net.ChatOptions
 import app.chatme.net.ChatUsage
-import app.chatme.net.ModelTransport
-import app.chatme.net.includingRound
+import app.chatme.data.ModelTransport
+import app.chatme.data.includingRound
 import app.chatme.net.ReplyFailure
 import app.chatme.net.ToolCall
 import app.chatme.net.ToolRegistry
@@ -55,7 +54,6 @@ internal class ChatPipeline(
     private val db: AppDb,
     private val tools: ToolRegistry,
     private val adapter: ModelTransport,
-    private val keyFor: (String) -> String?,
     private val pickedDir: File,
     private val scope: CoroutineScope,
     private val writes: app.chatme.data.SessionWrites,
@@ -122,7 +120,7 @@ internal class ChatPipeline(
             }
             checkNotNull(routeCase)
             checkNotNull(currentModel)
-            val binding = providerCredentials(db, routeCase.providerId, keyFor)
+            val binding = adapter.bind(routeCase.providerId, snapshot.restoreEpoch)
             return SendTarget(
                 binding,
                 currentModel,
@@ -134,7 +132,7 @@ internal class ChatPipeline(
         }
         val model = checkNotNull(snapshot.model)
         val providerId = checkNotNull(snapshot.providerId)
-        val binding = providerCredentials(db, providerId, keyFor)
+        val binding = adapter.bind(providerId, snapshot.restoreEpoch)
         val currentModel = db.models().get(model.id)
         val currentIssue = selectionIssue(currentModel, snapshot.effort)
         if (currentIssue.isNotEmpty()) {
@@ -157,7 +155,7 @@ internal class ChatPipeline(
     }
 
     private suspend fun PendingReply.commit(reply: MessageEntity, target: SendTarget, create: suspend () -> Unit) {
-        target.binding.checkCurrent(db)
+        target.binding.admit(db, target.model) {}
         run.job.ensureActive()
         check(active === run && run.session !in deletedSessions)
         check(revision == null || revision == db.admission.revision(run.session)) { "草稿已变化，请重新发送" }
@@ -204,7 +202,7 @@ internal class ChatPipeline(
                 app.chatme.data.readingFiles(paths) {
                     val (binding, plan) = pending.prepare()
                     ensureActive()
-                    streamReply(binding, plan, snapshot.restoreEpoch, pending, full, reasoning, usage)
+                    streamReply(binding, plan, pending, full, reasoning, usage)
                 }
             } catch (e: CancellationException) {
                 status = "stopped"
@@ -514,7 +512,6 @@ internal class ChatPipeline(
     private suspend fun streamReply(
         binding: Binding,
         target: ChatPlan,
-        epoch: Long,
         pending: PendingReply,
         full: StringBuffer,
         fullReasoning: StringBuffer,
@@ -581,15 +578,12 @@ internal class ChatPipeline(
                             maxTokens = budget,
                         ),
                         onUsage = { usage -> usageRef.set(previous.includingRound(usage)) },
-                        admit = { enqueue ->
-                            binding.admit(db, target.model, epoch) {
+                        beforeSend = {
                                 pending.run.job.ensureActive()
                                 target.tools.checkActive()
                                 check(!started)
                                 started = true
                                 usageRef.set(ChatUsage())
-                                enqueue()
-                            }
                         },
                         onDelta = { piece ->
                             full.append(piece)
@@ -611,7 +605,7 @@ internal class ChatPipeline(
                     }
                     ensureActive()
                     if (!approved) throw CancellationException("已拒绝工具调用")
-                    binding.admit(db, target.model, epoch) { target.tools.checkActive() }
+                    binding.admit(db, target.model) { target.tools.checkActive() }
                     val result = call.execute(approved)
                     rounds += ToolRound(result, text, signature)
                     val trace = rounds.map { round ->

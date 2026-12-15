@@ -63,7 +63,7 @@ class ApiTest {
             val turns = listOf(ChatTurn("system", "rules"), ChatTurn("user", "test"))
             var round: ToolRound? = null
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(chunks.joinToString("") { "data: $it\n\n" }))
-            api.streamChat(server.loopback("/v1"), "test", "model", turns, kind = kind,
+            api.streamChat(server.loopback("/v1"), { it("test") }, "model", turns, kind = kind,
                 options = ChatOptions(tools = builtInTools, onTool = { call, signature ->
                     assertNull("$kind 重复请求批准", round)
                     round = ToolRound(runBlocking { call.execute(true) }, "quote: \"", signature)
@@ -72,7 +72,7 @@ class ApiTest {
             assertEquals("0.3", result.result.value)
             assertThrows(IllegalStateException::class.java) { runBlocking { result.result.call.execute(false) } }
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
-            api.streamChat(server.loopback("/v1"), "test", "model", turns, kind = kind,
+            api.streamChat(server.loopback("/v1"), { it("test") }, "model", turns, kind = kind,
                 options = ChatOptions(tools = builtInTools, rounds = listOf(result))) {}
             assertEquals(2, server.requestCount)
             val initial = when (kind) {
@@ -129,7 +129,7 @@ class ApiTest {
     fun requestContainsOneUserTurnAndSelectedEffort() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\ndata: [DONE]\n\n"))
-            val result = Api().streamChat(server.loopback("/v1"), "test-key", "model",
+            val result = Api().streamChat(server.loopback("/v1"), { it("test-key") }, "model",
                 listOf(ChatTurn("system", "identity"), ChatTurn("user", "only-once")), "high") {}
             assertEquals("你好", result)
             val request = server.takeRequest(5, TimeUnit.SECONDS)!!
@@ -151,7 +151,7 @@ class ApiTest {
             val received = CompletableDeferred<Unit>()
             val pieces = mutableListOf<String>()
             val job = launch {
-                Api(client).streamChat(url, "test", "model", listOf(ChatTurn("user", "test"))) {
+                Api(client).streamChat(url, { it("test") }, "model", listOf(ChatTurn("user", "test"))) {
                     pieces.add(it)
                     received.complete(Unit)
                 }
@@ -171,13 +171,13 @@ class ApiTest {
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
                 .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"))
             try {
-                Api().streamChat(server.loopback("/v1"), "test", "model", listOf(ChatTurn("user", "test"))) { pieces.add(it) }
+                Api().streamChat(server.loopback("/v1"), { it("test") }, "model", listOf(ChatTurn("user", "test"))) { pieces.add(it) }
                 fail("EOF must fail")
             } catch (e: IOException) { assertTrue(e.message!!.contains("中断")) }
             assertEquals(listOf("partial"), pieces)
             server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("{\"error\":{}}"))
             try {
-                Api().streamChat(server.loopback("/v1"), "test", "model", listOf(ChatTurn("user", "test"))) {}
+                Api().streamChat(server.loopback("/v1"), { it("test") }, "model", listOf(ChatTurn("user", "test"))) {}
                 fail("JSON must fail")
             } catch (e: IOException) { assertTrue(e.message!!.contains("text/event-stream")) }
         }
@@ -189,7 +189,7 @@ class ApiTest {
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream; charset=utf-8").setBody(
                 ": keepalive\n\ndata: {\"choices\":[{\"delta\":\n" +
                     "data: {\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n"))
-            assertEquals("ok", Api().streamChat(server.loopback("/v1/"), "test", "model", listOf(ChatTurn("user", "test"))) {})
+            assertEquals("ok", Api().streamChat(server.loopback("/v1/"), { it("test") }, "model", listOf(ChatTurn("user", "test"))) {})
         }
     }
 
@@ -200,7 +200,7 @@ class ApiTest {
             file.writeText("webp test bytes")
             MockWebServer().use { server ->
                 server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
-                Api().streamChat(server.loopback("/v1"), "test", "model",
+                Api().streamChat(server.loopback("/v1"), { it("test") }, "model",
                     listOf(ChatTurn("user", "test", listOf(ChatImage(file.path, "image/webp"))))) {}
                 assertTrue(server.takeRequest().body.readUtf8().contains("data:image/webp;base64,"))
             }
@@ -213,7 +213,7 @@ class ApiTest {
             server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
             server.start()
             val client = OkHttpClient()
-            val job = launch { Api(client).listModels(server.loopback("/v1"), "test") }
+            val job = launch { Api(client).listModels(server.loopback("/v1"), { it("test") }) }
             withTimeout(5000) {
                 while (client.dispatcher.runningCallsCount() == 0) kotlinx.coroutines.yield()
             }
@@ -228,7 +228,7 @@ class ApiTest {
             server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
             val client = OkHttpClient.Builder().callTimeout(200, TimeUnit.MILLISECONDS).build()
             try {
-                withTimeout(3000) { Api(client).listModels(server.loopback("/v1"), "test") }
+                withTimeout(3000) { Api(client).listModels(server.loopback("/v1"), { it("test") }) }
                 fail("unresponsive model endpoint must time out")
             } catch (e: IOException) { assertNotNull(e.message) }
         }
@@ -263,7 +263,7 @@ class ApiTest {
             val first = """data: {"choices":[{"delta":{"reasoning_content":"$reasoning"}}]}""" + "\n\n"
             suspend fun stream(end: String): String {
                 server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(first + end))
-                return Api().streamChat(server.loopback("/v1"), "test", "model", listOf(ChatTurn("user", "hi")),
+                return Api().streamChat(server.loopback("/v1"), { it("test") }, "model", listOf(ChatTurn("user", "hi")),
                     onReasoningDelta = { assertEquals(reasoning, it) }) {}
             }
             val done = "\n\ndata: [DONE]\n\n"
@@ -295,7 +295,7 @@ class ApiTest {
             val answerPieces = mutableListOf<String>()
             val result = Api().streamChat(
                 server.loopback("/v1"),
-                "test-key",
+                { it("test-key") },
                 "model",
                 listOf(ChatTurn("user", "推导一下")),
                 onReasoningDelta = { reasoningPieces.add(it) },
@@ -324,7 +324,7 @@ class ApiTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":{"message":"quota exceeded"}}"""))
             try {
-                Api().streamChat(server.loopback("/v1"), "test", "model", listOf(ChatTurn("user", "hi"))) {}
+                Api().streamChat(server.loopback("/v1"), { it("test") }, "model", listOf(ChatTurn("user", "hi"))) {}
                 fail("429 must fail")
             } catch (e: IOException) {
                 assertTrue(e.message!!.contains("429"))
@@ -333,7 +333,7 @@ class ApiTest {
 
             server.enqueue(MockResponse().setResponseCode(502).setBody("<html><body>Bad Gateway</body></html>"))
             try {
-                Api().listModels(server.loopback("/v1"), "test")
+                Api().listModels(server.loopback("/v1"), { it("test") })
                 fail("502 must fail")
             } catch (e: IOException) {
                 assertTrue(e.message!!.contains("502"))
@@ -344,7 +344,7 @@ class ApiTest {
             val shortTimeoutClient = OkHttpClient.Builder().readTimeout(200, TimeUnit.MILLISECONDS).build()
             try {
                 withTimeout(3000) {
-                    Api(shortTimeoutClient).streamChat(server.loopback("/v1"), "test", "model", listOf(ChatTurn("user", "hi"))) {}
+                    Api(shortTimeoutClient).streamChat(server.loopback("/v1"), { it("test") }, "model", listOf(ChatTurn("user", "hi"))) {}
                 }
                 fail("stalled stream must time out")
             } catch (e: IOException) {
@@ -369,7 +369,7 @@ class ApiTest {
                 )
                 val result = Api().streamChat(
                     server.loopback("/v1"),
-                    "test-key",
+                    { it("test-key") },
                     "vision-model",
                     listOf(ChatTurn("user", "看图\n\"引号\"", listOf(ChatImage(temp.path, "image/png")))),
                 ) {}
@@ -383,7 +383,7 @@ class ApiTest {
             try {
                 Api().streamChat(
                     "https://127.0.0.1/v1",
-                    "test-key",
+                    { it("test-key") },
                     "vision-model",
                     listOf(ChatTurn("user", "bad", listOf(ChatImage(temp.path, "image/svg+xml")))),
                 ) {}
@@ -409,7 +409,7 @@ class ApiTest {
             var captured: ChatUsage? = null
             val reply = Api().streamChat(
                 baseUrl = server.loopback("/v1"),
-                apiKey = "",
+                { it("") },
                 model = "llama3",
                 messages = listOf(ChatTurn("user", "hello")),
                 options = ChatOptions(temperature = 0.6f, topP = 0.9f, maxTokens = 512),
@@ -436,7 +436,7 @@ class ApiTest {
                     MockResponse().setHeader("Content-Type", "application/json")
                         .setBody("""{"data":[{"id":"claude-sonnet-4","display_name":"Claude Sonnet 4"}]}"""),
                 )
-                val models = Api().listModels(server.loopback("/v1"), "ant-key", PROVIDER_ANTHROPIC)
+                val models = Api().listModels(server.loopback("/v1"), { it("ant-key") }, PROVIDER_ANTHROPIC)
                 assertEquals(1, models.size)
                 assertEquals("claude-sonnet-4", models.single().id)
                 assertEquals("Claude Sonnet 4", models.single().displayName)
@@ -458,7 +458,7 @@ class ApiTest {
                 var usage: ChatUsage? = null
                 val text = Api().streamChat(
                     baseUrl = server.loopback("/v1"),
-                    apiKey = "ant-key",
+                    { it("ant-key") },
                     model = "claude-sonnet-4",
                     messages = listOf(
                         ChatTurn("system", "be brief"),
@@ -497,7 +497,7 @@ class ApiTest {
                         """{"models":[{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","inputTokenLimit":1000000,"outputTokenLimit":65536,"supportedGenerationMethods":["generateContent"]},{"name":"models/embedding-001","supportedGenerationMethods":["embedContent"]}]}""",
                     ),
                 )
-                val models = Api().listModels(server.loopback("/v1beta"), "gem-key", PROVIDER_GEMINI)
+                val models = Api().listModels(server.loopback("/v1beta"), { it("gem-key") }, PROVIDER_GEMINI)
                 assertEquals(1, models.size)
                 assertEquals("gemini-2.5-pro", models.single().id)
                 assertEquals(1_000_000, models.single().contextWindow)
@@ -515,7 +515,7 @@ class ApiTest {
                 var usage: ChatUsage? = null
                 val reply = Api().streamChat(
                     baseUrl = server.loopback("/v1beta"),
-                    apiKey = "gem-key",
+                    { it("gem-key") },
                     model = "gemini-2.5-pro",
                     messages = listOf(
                         ChatTurn("system", "sys"),
@@ -557,7 +557,7 @@ class ApiTest {
                 MockResponse().setResponseCode(302).addHeader("Location", "http://evil.example.com/steal"),
             )
             try {
-                Api().listModels(server.loopback("/v1"), "secret-key", PROVIDER_ANTHROPIC)
+                Api().listModels(server.loopback("/v1"), { it("secret-key") }, PROVIDER_ANTHROPIC)
                 fail("redirect must not be followed")
             } catch (e: IOException) {
                 assertTrue(e.message!!.contains("302"))

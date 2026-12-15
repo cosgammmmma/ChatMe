@@ -70,13 +70,12 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
 
     suspend fun listModels(
         baseUrl: String,
-        apiKey: String,
+        admit: suspend ((String) -> Unit) -> Unit,
         kind: String = PROVIDER_OPENAI,
     ): List<ListedModel> = withContext(Dispatchers.IO) {
         val protocol = normalizeProviderKind(kind)
         val builder = Request.Builder().url(modelsUrl(baseUrl, protocol))
-        applyAuthHeaders(builder, protocol, apiKey)
-        receive(modelsHttp, builder.build()) { response, _ ->
+        receive(modelsHttp, builder, protocol, admit) { response, _ ->
             if (!response.isSuccessful) throw IOException(formatHttpError("获取模型失败", response))
             val source = response.body?.source() ?: throw IOException("模型列表为空")
             if (source.request(2L * 1024 * 1024 + 1)) throw IOException("模型列表超过 2 MiB")
@@ -92,7 +91,7 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
 
     suspend fun streamChat(
         baseUrl: String,
-        apiKey: String,
+        admit: suspend ((String) -> Unit) -> Unit,
         model: String,
         messages: List<ChatTurn>,
         effort: String? = null,
@@ -100,7 +99,6 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
         kind: String = PROVIDER_OPENAI,
         options: ChatOptions = ChatOptions(),
         onUsage: (ChatUsage) -> Unit = {},
-        admit: suspend (() -> Unit) -> Unit = { it() },
         onDelta: (String) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         val protocol = normalizeProviderKind(kind)
@@ -127,9 +125,8 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
             else -> error("不支持的协议类型：$protocol")
         }
         val builder = Request.Builder().url(requestUrl).post(body)
-        applyAuthHeaders(builder, protocol, apiKey)
         val delivery = Any()
-        receive(client, builder.build(), delivery, admit) { response, active ->
+        receive(client, builder, protocol, admit, delivery) { response, active ->
             if (!response.isSuccessful) throw ReplyFailure("HTTP ${response.code}", formatHttpError("对话失败", response))
             if (response.body?.contentType()?.let { "${it.type}/${it.subtype}" } != "text/event-stream") {
                 throw IOException("接口没有返回 text/event-stream")
@@ -204,12 +201,10 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
     }
 
     private suspend fun <T> receive(
-        client: OkHttpClient, request: Request, delivery: Any = Any(),
-        admit: suspend (() -> Unit) -> Unit = { it() }, read: (Response, () -> Boolean) -> T,
+        client: OkHttpClient, builder: Request.Builder, protocol: String,
+        admit: suspend ((String) -> Unit) -> Unit, delivery: Any = Any(), read: (Response, () -> Boolean) -> T,
     ): T = coroutineScope {
         suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
-            continuation.invokeOnCancellation { synchronized(delivery) { call.cancel() } }
             val callback = object : Callback {
                 override fun onFailure(call: Call, e: IOException) { continuation.resumeWithException(e) }
                 override fun onResponse(call: Call, response: Response) {
@@ -217,13 +212,23 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
                         val result = response.use { read(it) { continuation.isActive } }
                         continuation.resume(result)
                     } catch (e: Exception) {
-                        continuation.resumeWithException(e)
+                        val headers = call.request().headers
+                        val secret = headers["Authorization"]?.removePrefix("Bearer ") ?: headers["x-api-key"] ?: headers["x-goog-api-key"]
+                        val failure = if (secret != null && e.message?.contains(secret) == true) {
+                            if (e is ReplyFailure) ReplyFailure(e.summary) else IOException("服务响应无效")
+                        } else e
+                        continuation.resumeWithException(failure)
                     }
                 }
             }
             launch {
                 try {
-                    admit { if (continuation.isActive) call.enqueue(callback) }
+                    admit { key ->
+                        applyAuthHeaders(builder, protocol, key)
+                        val call = client.newCall(builder.build())
+                        continuation.invokeOnCancellation { synchronized(delivery) { call.cancel() } }
+                        if (continuation.isActive) call.enqueue(callback)
+                    }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     continuation.cancel(e)
                 }
