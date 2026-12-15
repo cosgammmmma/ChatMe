@@ -40,6 +40,7 @@ class RestorePageTest {
     private val app = ChatMeApp()
     private val db get() = app.db
     private lateinit var activity: ComponentActivity
+    private lateinit var window: ActivityScenario<ComponentActivity>
     private lateinit var vm: ChatViewModel
     private val server = MockWebServer()
     private val provider = UUID.randomUUID().toString()
@@ -64,6 +65,7 @@ class RestorePageTest {
             db.chat().upsertConversation(ConversationEntity("a", "before", provider, "m", 1, 1, "low", draftText = "local draft"))
             db.settings().upsert(AppSettingEntity(KEY_LAST_CHAT, "a"))
             ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+                window = scenario
                 scenario.onActivity {
                     activity = it
                     vm = ViewModelProvider(it, object : ViewModelProvider.Factory {
@@ -323,6 +325,37 @@ class RestorePageTest {
             assertEquals("fresh", row.draftText)
             assertEquals("high", row.effort)
         }
+    }
+
+    @Test fun documentResultSurvivesActivityRecreation() = page {
+        val file = File.createTempFile("recreate", ".txt", context.cacheDir).apply { writeText("selected") }
+        try {
+            withContext(Dispatchers.Main) { vm.newChat() }
+            val source = vm.state.value.sessionKey
+            show { Root(app) }
+            val click = button("加载文件")
+            withContext(Dispatchers.Main) { assertTrue(click()) }
+            val code = picker.code
+            val old = activity
+            window.recreate()
+            window.onActivity {
+                assertNotSame(old, it)
+                assertSame(vm, ViewModelProvider(it)[ChatViewModel::class.java])
+                activity = it
+            }
+            show { Root(app) }
+            button("加载文件")
+            val data = Intent().setData(FileProvider.getUriForFile(context, "${context.packageName}.files", file))
+            withContext(Dispatchers.Main) {
+                assertTrue(picker.activityResultRegistry.dispatchResult(code, Activity.RESULT_OK, data))
+                assertTrue("successful result did not start import", vm.state.value.importing)
+            }
+            val state = withTimeout(5000) { vm.state.first { !it.importing } }
+            val row = db.chat().allAttachments().single()
+            assertEquals(source, row.conversationId)
+            assertEquals(row.localPath, state.pending.single().path)
+            assertEquals("selected", File(row.localPath).readText())
+        } finally { file.delete() }
     }
 
     @Test fun oldActivityResultCannotConsumeNewPicker() = page {
