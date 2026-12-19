@@ -5,7 +5,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.chatme.core.Cap
 import app.chatme.core.ListedModel
+import app.chatme.net.Api
 import app.chatme.secure.Keys
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -292,5 +295,36 @@ class Phase2DataTest {
         deleteRouteMode(db, mode.id)
         assertNull(db.routes().getMode(mode.id))
         assertTrue(db.routes().casesForMode(mode.id).isEmpty())
+    }
+
+    @Test fun refreshAutoSelectsRecommendedDefaultWithoutOverwritingValidOrFailed() = runBlocking {
+        MockWebServer().use { server ->
+            val api = Api()
+            val baseUrl = "http://127.0.0.1:${server.port}/v1"
+            val first = saveProvider(db, keys, null, "Ollama", baseUrl, "", "openai")
+            server.enqueue(MockResponse().setBody("""{"data":[{"id":"text-embedding-3-small"},{"id":"gpt-4o"},{"id":"deepseek-chat"}]}"""))
+            val r1 = refreshOne(db, keys, api, first, autoSelectDefault = true)
+            assertTrue(r1.ok)
+            assertEquals("deepseek-chat", r1.autoSelectedModelName)
+            assertTrue(r1.detail.contains("已自动选定默认模型：deepseek-chat"))
+            val pickedId = db.models().byRemoteId(first.id, "deepseek-chat")!!.id
+            assertEquals(ChatDefaults(pickedId, "default", ""), db.settings().all().chatDefaults())
+
+            // Adding a second provider must not clobber the existing valid default.
+            val second = saveProvider(db, keys, null, "Second", baseUrl, "", "openai")
+            server.enqueue(MockResponse().setBody("""{"data":[{"id":"gpt-4.1"}]}"""))
+            val r2 = refreshOne(db, keys, api, second, autoSelectDefault = true)
+            assertTrue(r2.ok)
+            assertNull(r2.autoSelectedModelName)
+            assertEquals(pickedId, db.settings().all().chatDefaults().modelId)
+
+            // Failed refresh returns explicit reason and keeps existing default intact.
+            server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":{"message":"Invalid key"}}"""))
+            val r3 = refreshOne(db, keys, api, second, autoSelectDefault = true)
+            assertFalse(r3.ok)
+            assertTrue(r3.detail.contains("401"))
+            assertTrue(r3.detail.contains("Invalid key"))
+            assertEquals(pickedId, db.settings().all().chatDefaults().modelId)
+        }
     }
 }

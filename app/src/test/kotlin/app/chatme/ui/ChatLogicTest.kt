@@ -164,6 +164,27 @@ class ChatLogicTest {
         assertNull(updated.model)
     }
 
+    @Test fun applyCatalogSnapshotAdoptsNewDefaultOnlyOnEmptyUnselectedChat() {
+        val provider = ProviderEntity("p", "DeepSeek", "https://api.deepseek.com", "openai", 1, 1)
+        val catalog = CatalogSnapshot(
+            providers = listOf(provider),
+            models = listOf(model),
+            modes = emptyList(),
+            cases = emptyList(),
+            defaults = app.chatme.data.ChatDefaults(modelId = model.id, effort = "low"),
+        )
+        val emptyQuick = ChatState(recovering = false)
+        assertNull(applyCatalogSnapshot(emptyQuick, catalog, adoptDefaults = false).model)
+
+        val adopted = applyCatalogSnapshot(emptyQuick, catalog, adoptDefaults = true)
+        assertEquals(provider.id, adopted.providerId)
+        assertEquals(model.id, adopted.model?.id)
+        assertEquals("low", adopted.effort)
+
+        val existingChat = ChatState(conversationId = "c1", recovering = false)
+        assertNull(applyCatalogSnapshot(existingChat, catalog, adoptDefaults = true).model)
+    }
+
     @Test fun firstSentenceTitleExtractsFirstSentenceAndTruncates() {
         assertEquals("你好，请问今天天气怎么样？", firstSentenceTitle("你好，请问今天天气怎么样？第二句话不要。"))
         assertEquals("Hello world.", firstSentenceTitle("Hello world. Second sentence."))

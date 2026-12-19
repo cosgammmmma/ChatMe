@@ -131,6 +131,7 @@ import app.chatme.data.saveProvider
 import app.chatme.data.saveRouteMode
 import app.chatme.data.serializeKeylessBackup
 import app.chatme.data.setModelHidden
+import app.chatme.core.ProviderPresets
 import app.chatme.net.PROVIDER_ANTHROPIC
 import app.chatme.net.PROVIDER_GEMINI
 import app.chatme.net.PROVIDER_OPENAI
@@ -140,28 +141,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
-
-private data class VendorPreset(val label: String, val url: String, val kind: String = PROVIDER_OPENAI)
-
-private val vendors = listOf(
-    VendorPreset("DeepSeek", "https://api.deepseek.com"),
-    VendorPreset("Kimi", "https://api.moonshot.cn/v1"),
-    VendorPreset("智谱", "https://open.bigmodel.cn/api/paas/v4"),
-    VendorPreset("阿里云百炼", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
-    VendorPreset("豆包", "https://ark.cn-beijing.volces.com/api/v3"),
-    VendorPreset("MiniMax", "https://api.minimax.cn/v1"),
-    VendorPreset("阶跃星辰", "https://api.stepfun.com/v1"),
-    VendorPreset("腾讯混元", "https://api.hunyuan.cloud.tencent.com/v1"),
-    VendorPreset("OpenAI", "https://api.openai.com/v1"),
-    VendorPreset("Claude (Anthropic)", "https://api.anthropic.com/v1", PROVIDER_ANTHROPIC),
-    VendorPreset("Gemini (原生)", "https://generativelanguage.googleapis.com/v1beta", PROVIDER_GEMINI),
-    VendorPreset("Gemini (OpenAI 兼容)", "https://generativelanguage.googleapis.com/v1beta/openai"),
-    VendorPreset("xAI", "https://api.x.ai/v1"),
-    VendorPreset("Mistral", "https://api.mistral.ai/v1"),
-    VendorPreset("Ollama (本地)", "http://127.0.0.1:11434/v1"),
-    VendorPreset("LM Studio (本地)", "http://127.0.0.1:1234/v1"),
-    VendorPreset("第三方供应商", ""),
-)
 
 private val protocolOptions = listOf(
     PROVIDER_OPENAI to "OpenAI 兼容",
@@ -237,6 +216,8 @@ private fun ProvidersAndModelsTab(
 ) {
     var selectedId by remember { mutableStateOf<String?>(null) }
     val selected = providers.firstOrNull { it.id == selectedId }
+    var selectedPresetId by remember { mutableStateOf<String?>(null) }
+    val selectedPreset = selectedPresetId?.let(ProviderPresets::byId)
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
@@ -268,7 +249,7 @@ private fun ProvidersAndModelsTab(
                 selected = selected == null,
                 onClick = {
                     if (!busy) {
-                        selectedId = null; name = ""; url = ""; key = ""; kind = PROVIDER_OPENAI; note = ""; modelSearch = ""
+                        selectedId = null; selectedPresetId = null; name = ""; url = ""; key = ""; kind = PROVIDER_OPENAI; note = ""; modelSearch = ""
                     }
                 },
                 label = { Text("+ 添加新服务") },
@@ -279,6 +260,7 @@ private fun ProvidersAndModelsTab(
                     onClick = {
                         if (!busy) {
                             selectedId = provider.id
+                            selectedPresetId = null
                             name = provider.name
                             url = provider.baseUrl
                             kind = provider.kind
@@ -298,7 +280,7 @@ private fun ProvidersAndModelsTab(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
             ) {
                 OutlinedTextField(
-                    value = "快速填入预设（可选）",
+                    value = selectedPreset?.label ?: "选择服务商预设（免配置）",
                     onValueChange = {},
                     readOnly = true,
                     enabled = !busy,
@@ -306,13 +288,15 @@ private fun ProvidersAndModelsTab(
                     modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
                 )
                 ExposedDropdownMenu(presetOpen, { presetOpen = false }) {
-                    vendors.forEach { preset ->
+                    ProviderPresets.all.forEach { preset ->
                         DropdownMenuItem(
                             text = { Text(preset.label) },
                             onClick = {
-                                name = if (preset.label == "第三方供应商") "" else preset.label
-                                url = preset.url
+                                selectedPresetId = preset.id
+                                name = preset.defaultName
+                                url = preset.baseUrl
                                 kind = preset.kind
+                                note = ""
                                 presetOpen = false
                             },
                         )
@@ -354,7 +338,12 @@ private fun ProvidersAndModelsTab(
             enabled = !busy,
             singleLine = true,
             label = { Text("接口地址") },
-            placeholder = { Text("公网 HTTPS 或本机/局域网 HTTP") },
+            placeholder = {
+                Text(
+                    if (selectedPreset?.isCustom == true) "例如 https://your-proxy.example.com/v1（OpenAI 兼容）"
+                    else "公网 HTTPS 或本机/局域网 HTTP",
+                )
+            },
         )
         val localHttp = isLocalHttpUrl(url)
         OutlinedTextField(
@@ -395,12 +384,18 @@ private fun ProvidersAndModelsTab(
                                 saveProvider(app.db, app.keys, selected?.id, name, url, key, kind)
                             }
                             selectedId = saved.id
+                            selectedPresetId = null
                             name = saved.name
                             url = saved.baseUrl
                             kind = saved.kind
                             key = ""
-                            val result = refreshOne(app.db, app.keys, app.api, saved, epoch)
-                            note = if (result.ok) result.detail else "已保存，但拉取模型失败：${result.detail}（可下方手动添加模型）"
+                            note = "已保存，正在自动拉取模型…"
+                            val result = refreshOne(app.db, app.keys, app.api, saved, epoch, autoSelectDefault = true)
+                            note = if (result.ok) {
+                                result.detail
+                            } else {
+                                "已保存，但自动拉取模型失败：${result.detail}（已有默认模型不受影响，可稍后刷新或手动添加）"
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -419,8 +414,8 @@ private fun ProvidersAndModelsTab(
                         busy = true
                         scope.launch {
                             try {
-                                val result = refreshOne(app.db, app.keys, app.api, selected, epoch)
-                                note = result.detail
+                                val result = refreshOne(app.db, app.keys, app.api, selected, epoch, autoSelectDefault = true)
+                                note = if (result.ok) result.detail else "刷新失败：${result.detail}"
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {

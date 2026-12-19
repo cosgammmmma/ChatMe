@@ -25,7 +25,7 @@
 | 操作 → 写者 | 必须保持的行为 | 回归 |
 |---|---|---|
 | 参数、默认项、模型、路由、提示 → `Phase2Settings`、`Prompts` | 按表单原票准入，批量写事务回滚。旧页面不可跨恢复保存 | `RestorePageTest`、`Phase2DataTest` |
-| 服务与密钥 → `ProviderSettings / Keys`；列表 → `Refresh` | 写准入后取服务锁。变更使旧绑定失效，库失败补偿密钥，补偿失败显式提示。列表请求与合并分别准入，合并复查绑定 | `Phase2DataTest`、`Phase4IntegrationTest` |
+| 服务与密钥 → `ProviderSettings / Keys`；列表与默认选模 → `Refresh` | 写准入后取服务锁。变更使旧绑定失效，库失败补偿密钥，补偿失败显式提示。列表请求与合并分别准入，合并复查绑定；仅在无有效默认模型时同事务自动写入推荐默认 `ChatDefaults` | `Phase2DataTest`、`Phase4IntegrationTest` |
 | 模板 AI 用量 → `HostModelService` | 有效非空结果才写 `last_plugin_usage`，事务内复查任务、票、模型、注册表与消息来源；追加草稿另验 | `ChatViewModelTest` |
 | v2 备份恢复 → `ExportBackup.applyRestore` | 预览可取消，提交排他且不可取消；事务复核本机快照、附件和 streaming，冲突按选择合并。生产 `upsertMessage` 仅此处使用。失败回滚，成功才递增代次并重读 | `BackupRecoveryTest`、`RestorePageTest` |
 | 插件目录 → `PluginManager / PluginStore` | 串行保存，未就绪或保存中无可用命令，失败恢复旧表，不重启旧工作。安全模式暂停外部模板和技能调用 | `PluginManagerTest`、`PluginRecoveryTest` |

@@ -191,8 +191,9 @@ class ChatViewModel internal constructor(
             ) { providers, models, modes, cases, defaults ->
                 CatalogSnapshot(providers, models, modes, cases, defaults.chatDefaults())
             }.collect { catalog ->
+                val prevDefaults = catalogState.value?.defaults
                 catalogState.value = catalog
-                _state.update { applyCatalogSnapshot(it, catalog) }
+                _state.update { applyCatalogSnapshot(it, catalog, adoptDefaults = prevDefaults != null && prevDefaults != catalog.defaults) }
             }
         }
         viewModelScope.launch {

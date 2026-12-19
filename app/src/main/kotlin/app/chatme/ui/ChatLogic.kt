@@ -162,6 +162,7 @@ internal fun applyCatalogSnapshot(
     resolver: ModelResolver = RouteModelResolver(
         state.routeModeId, state.routeCaseId, catalog.modes, catalog.cases, catalog.providers, catalog.models,
     ),
+    adoptDefaults: Boolean = false,
 ): ChatState {
     if (state.loading) {
         return state.copy(
@@ -169,6 +170,15 @@ internal fun applyCatalogSnapshot(
             routeModes = catalog.modes,
             allRouteCases = catalog.cases,
         )
+    }
+    if (adoptDefaults && state.conversationId == null && state.providerId == null && state.model == null &&
+        state.routeModeId == null && !state.sending && !catalog.defaults.inherit) {
+        val defaulted = state.copy(
+            providers = catalog.providers,
+            routeModes = catalog.modes,
+            allRouteCases = catalog.cases,
+        ).withDefaults(catalog)
+        if (defaulted.model != null) return defaulted
     }
     val resolution = resolver.resolve(state.modelTarget)
     val resolvedProvider = resolution.target.providerId?.let { pid -> catalog.providers.firstOrNull { it.id == pid } }
