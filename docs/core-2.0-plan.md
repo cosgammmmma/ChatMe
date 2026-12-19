@@ -9,7 +9,7 @@
 1. **保留可靠底座，不推翻已验证的并发与安全地基**
    保留单进程单 `AppDb`、`Admission`、`SessionWrites`、`ReplyRun`、`ReplyStore`、`ModelTransport`、分支父链、三协议 `Api` 及密钥隔离。
 2. **坚持「内部插件化」演进**
-   插件化不只是让用户安装外部插件，更是为了让开发者**通过独立、可插拔的模块持续完善功能**，避免核心代码膨胀。第一方内置能力默认开启、自动协作；外部/极客扩展（如自定义 Skill、路由、JSON 模板）保留扩展点，但不进入普通用户主路径。
+   插件化不只是让用户安装外部插件，更是为了让开发者**通过独立、可插拔的模块持续完善功能**，避免核心代码膨胀。第一方内置能力默认开启、自动协作；旧版 JSON v1 模板插件（`plugin-api-v1`）**直接移除**，不再背负只能拼文本的旧契约；后续若确有导出格式或快捷动作需求，再基于新能力内核重新设计。
 3. **默认开箱即用，按风险分级授权**
    - 纯本地、无副作用、不额外联网的工具（如计算、单位/日期换算、文档解析）：**默认开启、自动执行、无需弹窗**，结果卡片支持按需展开明细。
    - 涉及写文件、删除、对外发送或向未授权第三方发送私人数据的操作：必须先说明影响并取得用户确认。
@@ -39,19 +39,23 @@ L0 可靠底座（AppDb / Admission / SessionWrites / ReplyStore / ModelTranspor
 ## 三、分阶段执行路线（L0 → L4）
 
 ### 阶段 L0：底座瘦身与模块归位
-**目标**：解除核心逻辑与 UI、路由的强耦合，为插件化与自动能力铺路。
+**目标**：解除核心逻辑与 UI、路由、旧 JSON 插件的耦合，为能力内核铺路。
 
-1. **剥离路由侵入**：
+1. **移除旧 JSON v1 模板插件**：
+   - 删除 `core` 中的 `PluginApiV1.kt`、`Extensions.kt`、`TemplateRenderer.kt` 及对应测试；删除 `app` 中的 `ExtensionHost.kt`、`plugins/`（`PluginManager` / `PluginRegistry` / `PluginStore`）、`ui/PluginScreen.kt`、`ui/ExtensionActions.kt`、`ui/ExtensionDialogs.kt` 及对应测试与 `examples/*.json` 模板样例。
+   - 保留消息的基础复制、分享与 Markdown/JSON 导出能力（走原生实现，不再绕道 JSON 模板引擎）。
+   - 清理 `SkillAccess`、`ChatViewModel`、`ChatMeApp` 和 `SettingsScreen` 中对 `ExtensionHost` / `PluginState`（如旧安全模式绑定）的依赖。
+2. **剥离路由侵入**：
    - 将 `ChatState` 与 `ConversationEntity` 的默认选模收敛为单一 `ModelTarget`（providerId / modelId / effort）。
    - 定义可选接口 `ModelResolver`，默认实现直接返回 `ModelTarget`；极客路由作为独立可选模块实现该接口，不再散落于 `applyCatalogSnapshot`、`withDefaults` 和 `currentSelectionIssue`。
-2. **核心逻辑归位**：
+3. **核心逻辑归位**：
    - 将 `ContextBuilder`（当前在 `ui/HostModelService.kt`）、`ChatLogic` 中与 Compose 无关的纯规划函数、以及 `DocumentParser` 从 `ui/` 下沉至独立领域/能力包。
-3. **清理默认身份提示**：
+4. **清理默认身份提示**：
    - 替换 `ChatLogic.kt` 中硬编码的 `"你是 meme，当前模型是 ..."`，改为面向小白的清晰助手默认系统提示（支持开发者维护与用户覆盖）。
-4. **验证点**：保留并更新 `PackageBoundaryTest`、分支/恢复/并发回归测试；路由关闭状态下所有基础聊天路径零依赖路由表。
+5. **验证点**：保留并更新 `PackageBoundaryTest`、分支/恢复/并发回归测试；确认 Debug/Release 编译通过且基础聊天与导出无回归。
 
 ### 阶段 L1：统一能力内核（Capability Kernel）
-**目标**：终结「Tool / Skill / JSON 模板 / Prompt 四套概念割裂」，建立面向内部插件化的统一注册与执行契约。
+**目标**：建立面向内部插件化的统一注册与执行契约，彻底告别多套割裂系统。
 
 1. **统一能力接口**：
    - 每项能力声明：唯一 `id`、`kind`（Tool / Skill / InputProcessor / OptionalExtension）、`riskLevel`（`SAFE_LOCAL` / `READ_NETWORK` / `MUTATING_EXTERNAL`）、`defaultEnabled`、`source`（FirstParty / User）。
@@ -62,8 +66,6 @@ L0 可靠底座（AppDb / Admission / SessionWrites / ReplyStore / ModelTranspor
 3. **Skill 契约升级（替换当前「纯手动勾选 + 拼入 user 消息」）**：
    - 技能说明改走**独立的指令槽（system/developer 或前置上下文块）**，不再篡改最后一条 `user` 消息正文。
    - 增加轻量自动匹配（基于名称、描述、附件类型与用户意图）：开发者内置 Skill 默认自动按需挂载；用户仍可查看本轮挂载了哪些技能，也可显式指定、关闭或自定义 `SKILL.md`。
-4. **JSON 模板（`plugin-api-v1`）降级**：
-   - 移出内核主路径与主设计约束；后续如有需要，作为边缘可选扩展独立重构并重写文档。
 
 ### 阶段 L2：内置开箱即用能力包（按 B > D > C > A）
 **目标**：以「内部插件」方式逐包交付，让普通用户零自定义即可解决绝大多数日常问题。
@@ -107,7 +109,7 @@ L0 可靠底座（AppDb / Admission / SessionWrites / ReplyStore / ModelTranspor
 
 新开执行会话时，建议按以下顺序每次只推进一个完整切片，避免跨层失控：
 
-1. **Slice 1（L0）**：剥离路由侵入 + 抽离 `ContextBuilder` / `ChatLogic` 纯规划 + 更新默认系统提示 + 跑通 JVM 边界与回归测试。
+1. **Slice 1（L0）**：移除旧 JSON v1 模板插件 + 剥离路由侵入 + 抽离 `ContextBuilder` / `ChatLogic` 纯规划 + 更新默认系统提示 + 跑通 JVM 边界与回归测试。
 2. **Slice 2（L1）**：定义统一 Capability/Risk/Skill 契约 + 升级 `ChatPipeline` 工具循环（`SAFE_LOCAL` 自动执行、失败降级）+ Skill 独立指令槽与自动匹配框架。
 3. **Slice 3（L2-预设）**：免配置服务商预设 + 填 Key 自动拉取并选中默认模型 + OpenAI 兼容第三方入口。
 4. **Slice 4（L2-B）**：`AndroidManifest.xml` 系统分享入口 + `DocumentParser` 自动决策管线 + 截图/通知/文档内置 Skill。
