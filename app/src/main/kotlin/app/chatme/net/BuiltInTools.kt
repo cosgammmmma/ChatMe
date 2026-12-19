@@ -1,5 +1,6 @@
 package app.chatme.net
 
+import app.chatme.core.RiskLevel
 import java.math.MathContext
 
 internal val toolDecimal = Regex("-?[0-9]{1,16}(\\.[0-9]{1,12})?")
@@ -7,6 +8,7 @@ internal val toolDecimal = Regex("-?[0-9]{1,16}(\\.[0-9]{1,12})?")
 internal val calculator = LocalTool(ToolDefinition(
     "calculator", "calculator", "计算器", "Calculate a op b. Use decimal strings without exponents.",
     """{"type":"object","properties":{"a":{"type":"string"},"op":{"type":"string","enum":["+","-","*","/"]},"b":{"type":"string"}},"required":["a","op","b"]}""",
+    riskLevel = RiskLevel.SAFE_LOCAL,
 )) { args ->
     require(args.map.keys == setOf("a", "op", "b")) { "计算器参数不完整或包含未知字段" }
     fun number(key: String) = args.string(key).also {

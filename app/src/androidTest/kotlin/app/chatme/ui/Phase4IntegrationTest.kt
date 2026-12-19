@@ -113,8 +113,7 @@ class Phase4IntegrationTest {
         name: String = "repeat_upper", enabled: Boolean = true, copies: Int = 2) {
         startTool(kind, fixture.registry, name, JSONObject().put("text", text).put("copies", copies).toString())
         withContext(Dispatchers.Main) {
-            vm.toggleTool("test.upper")
-            if (enabled) vm.toggleTool("calculator") else vm.toggleTool("test.upper")
+            if (enabled) vm.toggleTool("test.upper") else vm.toggleTool("calculator")
             vm.editDraft("转换")
             vm.send()
         }
@@ -125,7 +124,7 @@ class Phase4IntegrationTest {
         db.providers().upsert(checkNotNull(db.providers().get("p")).copy(kind = kind))
         createVm(registry)
         withContext(Dispatchers.Main) { vm.open("c1") }
-        assertTrue(waitFor { it.conversationId == "c1" && !it.loading }.enabledTools.isEmpty())
+        assertEquals(registry.defaultEnabledIds, waitFor { it.conversationId == "c1" && !it.loading }.enabledTools)
         when (kind) {
             "openai" -> events("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t1","function":{"name":"$name","arguments":${JSONObject.quote(args)}}}]},"finish_reason":"tool_calls"}]}""", "[DONE]")
             "anthropic" -> events("""{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"$name","id":"t1","input":$args}}""",
@@ -158,18 +157,19 @@ class Phase4IntegrationTest {
     private fun unitsReplay(kind: String): Unit = runBlocking {
         startTool(kind, app.chatme.net.builtInTools, "convert_units",
             """{"value":"-40.00","from":"摄氏度","to":"华氏度"}""")
+        when (kind) {
+            "openai" -> events("""{"choices":[{"delta":{"content":"continued"}}]}""", "[DONE]")
+            "anthropic" -> events("""{"type":"content_block_delta","delta":{"type":"text_delta","text":"continued"}}""", """{"type":"message_stop"}""")
+            "gemini" -> events("""{"candidates":[{"content":{"parts":[{"text":"continued"}]},"finishReason":"STOP"}]}""")
+        }
         withContext(Dispatchers.Main) {
-            vm.toggleTool("calculator")
-            vm.toggleTool("local.units")
             vm.toggleTool("calculator")
             vm.editDraft("换算温度")
             vm.send()
         }
-        val pending = waitFor { it.toolRequest != null }
-        val call = checkNotNull(pending.toolRequest)
-        assertEquals(setOf("local.units"), pending.enabledTools)
-        assertEquals("-40.00 摄氏度 → 华氏度", call.preview)
-        assertEquals("[]", pending.messages.last().toolTrace)
+        val end = waitFor { !it.sending }
+        assertNull(end.toolRequest)
+        assertEquals(setOf("local.units"), end.enabledTools)
         val tools = body(kind).getJSONArray("tools")
         val items = if (kind == "gemini") tools.getJSONObject(0).getJSONArray("functionDeclarations") else tools
         assertEquals(1, items.length())
@@ -178,8 +178,8 @@ class Phase4IntegrationTest {
         val fields = definition.getJSONObject(if (kind == "anthropic") "input_schema" else "parameters").getJSONObject("properties")
         assertEquals("string", fields.getJSONObject("value").getString("type"))
         for (field in listOf("from", "to")) assertEquals(25, fields.getJSONObject(field).getJSONArray("enum").length())
-        assertEquals(1, server.requestCount)
-        verifyReplay(kind, call, "convert_units", "local.units", "单位换算", "-40 华氏度") { args ->
+        assertEquals(2, server.requestCount)
+        verifyReplay(kind, null, "-40.00 摄氏度 → 华氏度", "convert_units", "local.units", "单位换算", "-40 华氏度") { args ->
             assertEquals("-40.00", args.getString("value"))
             assertEquals("摄氏度", args.getString("from"))
             assertEquals("华氏度", args.getString("to"))
@@ -201,21 +201,23 @@ class Phase4IntegrationTest {
         assertEquals("repeat_upper", definition(1).getString("name"))
         assertEquals(fixture.definition.description, definition(1).getString("description"))
         assertEquals("integer", fields(1).getJSONObject("copies").getString("type"))
-        verifyReplay(kind, call, "repeat_upper", "test.upper", "重复大写", fixture.output) { args ->
+        verifyReplay(kind, call, call.preview, "repeat_upper", "test.upper", "重复大写", fixture.output) { args ->
             assertEquals(fixture.input, args.getString("text"))
             assertEquals(2.0, (args.get("copies") as Number).toDouble(), 0.0)
         }
         assertEquals(1, fixture.calls.get())
     }
 
-    private suspend fun verifyReplay(kind: String, call: app.chatme.net.ToolCall, name: String, id: String,
+    private suspend fun verifyReplay(kind: String, call: app.chatme.net.ToolCall?, preview: String, name: String, id: String,
         label: String, output: String, checkArgs: (JSONObject) -> Unit) {
-        when (kind) {
-            "openai" -> events("""{"choices":[{"delta":{"content":"continued"}}]}""", "[DONE]")
-            "anthropic" -> events("""{"type":"content_block_delta","delta":{"type":"text_delta","text":"continued"}}""", """{"type":"message_stop"}""")
-            "gemini" -> events("""{"candidates":[{"content":{"parts":[{"text":"continued"}]},"finishReason":"STOP"}]}""")
+        if (call != null) {
+            when (kind) {
+                "openai" -> events("""{"choices":[{"delta":{"content":"continued"}}]}""", "[DONE]")
+                "anthropic" -> events("""{"type":"content_block_delta","delta":{"type":"text_delta","text":"continued"}}""", """{"type":"message_stop"}""")
+                "gemini" -> events("""{"candidates":[{"content":{"parts":[{"text":"continued"}]},"finishReason":"STOP"}]}""")
+            }
+            withContext(Dispatchers.Main) { vm.decideTool(call, true); vm.decideTool(call, true) }
         }
-        withContext(Dispatchers.Main) { vm.decideTool(call, true); vm.decideTool(call, true) }
         val end = waitFor { !it.sending }
         val row = end.messages.last()
         assertEquals("continued", row.text)
@@ -254,7 +256,7 @@ class Phase4IntegrationTest {
         val record = row.history().single()
         assertEquals(id, record.tool)
         assertEquals(output, record.result)
-        assertEquals("$label · ${call.preview}", record.summary)
+        assertEquals("$label · $preview", record.summary)
         val backup = serializeKeylessBackup(exportKeylessBackup(db))
         assertFalse(backup.contains("test-key"))
         assertFalse(end.exportSnapshot().format(BuiltInFormat.JSON).content.contains("test-key"))
@@ -347,7 +349,16 @@ class Phase4IntegrationTest {
     private fun textBlocked(mode: String): Unit = runBlocking {
         startText(text = mode, name = if (mode == "unknown") "missing" else "repeat_upper",
             enabled = mode != "disabled", copies = if (mode == "invalid") 0 else 2)
+        val structuredErrorCode = when (mode) {
+            "refuse" -> "user_denied"
+            "fail" -> "execution_failed"
+            "large" -> "result_too_long"
+            else -> null
+        }
         val execute = mode in setOf("pause", "fail", "large")
+        if (structuredErrorCode != null) {
+            events("""{"choices":[{"delta":{"content":"fallback"}}]}""", "[DONE]")
+        }
         if (execute || mode == "refuse" || mode == "revoke") {
             val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
             withContext(Dispatchers.Main) {
@@ -361,11 +372,21 @@ class Phase4IntegrationTest {
         }
         val end = waitFor { !it.sending }
         assertNull(end.toolRequest)
-        assertEquals(if (mode in setOf("refuse", "pause", "revoke")) "stopped" else "failed", end.messages.last().status)
-        assertEquals("[]", end.messages.last().toolTrace)
-        assertEquals(if (execute) 1 else 0, fixture.calls.get())
-        assertEquals(1, server.requestCount)
-        assertEquals(mode != "disabled", body().has("tools"))
+        if (structuredErrorCode != null) {
+            assertEquals("complete", end.messages.last().status)
+            assertEquals("fallback", end.messages.last().text)
+            assertTrue(end.messages.last().toolTrace.contains(structuredErrorCode))
+            assertEquals(if (execute) 1 else 0, fixture.calls.get())
+            assertEquals(2, server.requestCount)
+            assertTrue(body().has("tools"))
+            assertTrue(body().toString().contains(structuredErrorCode))
+        } else {
+            assertEquals(if (mode in setOf("pause", "revoke")) "stopped" else "failed", end.messages.last().status)
+            assertEquals("[]", end.messages.last().toolTrace)
+            assertEquals(if (execute) 1 else 0, fixture.calls.get())
+            assertEquals(1, server.requestCount)
+            assertEquals(mode != "disabled", body().has("tools"))
+        }
     }
 
     private fun requestCalculation(id: Int, usage: String = "") {
@@ -379,8 +400,6 @@ class Phase4IntegrationTest {
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
             "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":25}}\n\ndata: [DONE]\n\n"))
         startCalculation()
-        val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
-        withContext(Dispatchers.Main) { vm.decideTool(call, true) }
         val done = waitFor { !it.sending }.messages.last()
         assertEquals(39, done.promptTokens)
         assertNull(done.completionTokens)
@@ -394,8 +413,6 @@ class Phase4IntegrationTest {
         db.models().upsert(listOf(model.copy(contextWindow = 237)))
         requestCalculation(1)
         startCalculation()
-        val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
-        withContext(Dispatchers.Main) { vm.decideTool(call, true) }
         val end = waitFor { !it.sending }
         assertTrue(end.notice.contains("上下文"))
         assertTrue(end.messages.last().toolTrace.contains("42"))
@@ -405,8 +422,6 @@ class Phase4IntegrationTest {
     @Test fun repeatedCallIdNeverGetsSecondApproval() = runBlocking {
         repeat(2) { requestCalculation(1) }
         startCalculation()
-        val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
-        withContext(Dispatchers.Main) { vm.decideTool(call, true) }
         val end = waitFor { !it.sending }
         assertTrue(end.notice.contains("ID 重复"))
         assertNull(end.toolRequest)
@@ -415,23 +430,23 @@ class Phase4IntegrationTest {
 
     private suspend fun startCalculation() {
         withContext(Dispatchers.Main) { vm.open("c1") }
-        waitFor { it.conversationId == "c1" && !it.loading }
+        val opened = waitFor { it.conversationId == "c1" && !it.loading }
         withContext(Dispatchers.Main) {
-            vm.toggleTool("calculator")
+            if ("local.units" in opened.enabledTools) vm.toggleTool("local.units")
             vm.editDraft("6 * 7")
             vm.send()
         }
     }
 
     @Test fun calculationFollowsOriginalBranchAfterRegeneration() = runBlocking {
+        startText()
         val peer = withContext(Dispatchers.Main) {
-            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("c1") }
+            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = fixture.registry)
+                .also { store.put("peer", it); it.open("c1") }
         }
         withTimeout(5000) { peer.state.first { it.conversationId == "c1" && !it.loading } }
-        requestCalculation(1)
         repeat(2) { server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
             .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"answer$it\"}}]}\n\ndata: [DONE]\n\n")) }
-        startCalculation()
         val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
         assertEquals(1, server.requestCount)
         withTimeout(5000) { peer.state.first { it.toolRequest === call } }
@@ -440,7 +455,7 @@ class Phase4IntegrationTest {
         assertEquals(2, server.requestCount)
         assertEquals(original, peer.state.value.messages.last())
         assertEquals("answer0", original.text)
-        assertTrue(original.toolTrace.contains("\"result\":\"42\""))
+        assertTrue(original.toolTrace.contains("repeat_upper") || original.toolTrace.contains("重复大写"))
         withContext(Dispatchers.Main) { vm.regenerate(original.id) }
         val second = waitFor { !it.sending && it.messages.last().text == "answer1" }
         assertEquals("[]", second.messages.last().toolTrace)
@@ -449,8 +464,7 @@ class Phase4IntegrationTest {
     }
 
     @Test fun approvalStaysWithOwnerAndInvalidBindingStopsNextRound() = runBlocking {
-        requestCalculation(1)
-        startCalculation()
+        startText()
         val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
         withContext(Dispatchers.Main) {
             vm.newChat()
@@ -464,35 +478,46 @@ class Phase4IntegrationTest {
             vm.decideTool(call, true)
         }
         assertEquals("failed", waitFor { !it.sending }.messages.last().status)
+        assertEquals(0, fixture.calls.get())
         assertEquals(1, server.requestCount)
     }
 
     @Test fun refusalAndStopNeverSendResults() = runBlocking {
-        repeat(2) { requestCalculation(it) }
-        startCalculation()
+        startText()
+        events("""{"choices":[{"delta":{"content":"after_deny"}}]}""", "[DONE]")
         val first = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
         withContext(Dispatchers.Main) { vm.decideTool(first, false) }
-        val stopped = waitFor { !it.sending }.messages.last()
-        assertEquals("stopped", stopped.status)
-        assertEquals(1, server.requestCount)
-        withContext(Dispatchers.Main) { vm.regenerate(stopped.id) }
+        val denied = waitFor { !it.sending }.messages.last()
+        assertEquals("complete", denied.status)
+        assertEquals("after_deny", denied.text)
+        assertEquals(0, fixture.calls.get())
+        assertTrue(denied.toolTrace.contains("user_denied"))
+        assertEquals(2, server.requestCount)
+
+        // Enqueue a second tool call for regenerate, then stop while awaiting confirmation.
+        events("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t2","function":{"name":"repeat_upper","arguments":${JSONObject.quote(JSONObject().put("text", fixture.input).put("copies", 2).toString())}}}]},"finish_reason":"tool_calls"}]}""", "[DONE]")
+        withContext(Dispatchers.Main) { vm.regenerate(denied.id) }
         waitFor { it.toolRequest != null }
         withContext(Dispatchers.Main) { vm.stop() }
         assertEquals("[]", waitFor { !it.sending && it.toolRequest == null }.messages.last().toolTrace)
-        assertEquals(2, server.requestCount)
+        assertEquals(0, fixture.calls.get())
+        assertEquals(3, server.requestCount)
     }
 
     @Test fun fourthCalculationIsBlocked() = runBlocking {
-        repeat(4) { requestCalculation(it) }
+        store.clearAndJoin()
+        val tightRegistry = ToolRegistry(
+            listOf(app.chatme.net.calculator),
+            app.chatme.core.CapabilityBudget(softStepBudget = 2, maxSteps = 3),
+        )
+        createVm(tightRegistry)
+        repeat(5) { requestCalculation(it) }
         startCalculation()
-        repeat(3) { i ->
-            val call = checkNotNull(waitFor { it.toolRequest?.id == "calc$i" }.toolRequest)
-            withContext(Dispatchers.Main) { vm.decideTool(call, true) }
-        }
         val end = waitFor { !it.sending }
-        assertTrue(end.notice.contains("上限"))
-        assertEquals(3, Regex("calculator").findAll(end.messages.last().toolTrace).count())
-        assertEquals(4, server.requestCount)
+        assertTrue(end.messages.last().text.contains("上限"))
+        assertEquals(3, Regex("\"result\":\"42\"").findAll(end.messages.last().toolTrace).count())
+        assertTrue(end.messages.last().toolTrace.contains("max_steps_reached"))
+        assertEquals(5, server.requestCount)
     }
 
     @Test
@@ -654,9 +679,10 @@ class Phase4IntegrationTest {
         assertEquals("先检查边界条件", restored.messages.first { it.text == "最终结论是 42" }.reasoning)
 
         // 4. Streaming stop preserves checkpointed reasoning & partial answer
+        // MockWebServer applies throttleBody to the request body too, so chunk1 must exceed the tool-enabled request size.
         val chunk1 = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"正在推理中\"}}]}\n\n" +
             "data: {\"choices\":[{\"delta\":{\"content\":\"部分正文\"}}]}\n\n" +
-            ":".padEnd(512, ' ') + "\n\n"
+            ":".padEnd(4096, ' ') + "\n\n"
         val chunk2 = "data: {\"choices\":[{\"delta\":{\"content\":\"后续内容\"}}]}\n\ndata: [DONE]\n\n"
         server.enqueue(
             MockResponse()

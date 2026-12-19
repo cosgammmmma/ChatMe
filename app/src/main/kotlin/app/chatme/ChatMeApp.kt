@@ -20,7 +20,26 @@ class ChatMeApp : Application() {
     lateinit var keys: Keys
     lateinit var appearance: Appearance
     val api = Api()
-    internal val skills by lazy { app.chatme.skills.SkillManager(File(noBackupFilesDir, "skills")) }
+    internal val skills by lazy {
+        app.chatme.skills.SkillManager(File(noBackupFilesDir, "skills"), loadBuiltInSkills())
+    }
+
+    private fun loadBuiltInSkills(): List<app.chatme.skills.SkillEntry> {
+        val specs = listOf(
+            "travels-design" to setOf("众生行迹", "纸飞机", "星轨", "航空信笺", "票根", "travels-design"),
+            "rhine-design" to setOf("莱茵生命", "科研终端", "奶油白", "石墨黑", "rhine-design"),
+        )
+        return specs.map { (id, keywords) ->
+            val bytes = assets.open("skills/$id/SKILL.md").use { it.readBytes() }
+            app.chatme.skills.SkillEntry(
+                skill = app.chatme.core.SkillFormat.decode(bytes),
+                enabled = true,
+                source = app.chatme.core.CapabilitySource.FIRST_PARTY,
+                autoMatch = true,
+                keywords = keywords,
+            )
+        }
+    }
     lateinit var storageReady: Deferred<String>
 
     override fun onCreate() {

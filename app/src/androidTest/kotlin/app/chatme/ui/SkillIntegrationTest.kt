@@ -103,11 +103,11 @@ class SkillIntegrationTest {
         val turns = checkNotNull(sent.tryReceive().getOrNull()) { vm.state.value.notice }
         if (vm.state.value.conversationId == "a") assertEquals(ChatTurn("system", "我的会话提示词"), turns.first())
         assertEquals("user", turns.last().role)
-        assertTrue(turns.last().text.contains(text))
-        assertEquals(selected, turns.last().text.contains(instruction))
-        assertTrue(turns.dropLast(1).none { instruction in it.text })
+        assertEquals(text, turns.last().text)
+        assertFalse(turns.last().text.contains(instruction))
+        val systemTurns = turns.filter { it.role == "system" }
+        assertEquals(selected, systemTurns.any { instruction in it.text })
         assertTrue(turns.none { "META_ONLY" in it.text })
-        if (!selected) assertEquals(text, turns.last().text)
         assertEquals("complete", vm.state.value.messages.last().status)
     }
 
@@ -172,11 +172,12 @@ class SkillIntegrationTest {
         assertEquals("收到", result.first)
         val turns = sent.tryReceive().getOrThrow()
         assertEquals(preview.turns, turns)
-        val turn = turns.single()
-        assertEquals("user", turn.role)
-        assertTrue(turn.text.endsWith("测试新问题"))
-        assertTrue(instruction in turn.text)
-        assertFalse("旧对话" in turn.text || "META_ONLY" in turn.text || "我的会话提示词" in turn.text)
+        assertEquals(2, turns.size)
+        assertEquals("system", turns[0].role)
+        assertTrue(instruction in turns[0].text)
+        assertEquals("user", turns[1].role)
+        assertEquals("测试新问题", turns[1].text)
+        assertFalse(turns.any { "旧对话" in it.text || "META_ONLY" in it.text || "我的会话提示词" in it.text })
         assertEquals(dbBefore, db.chat().messages("a"))
         manager.setEnabled(entry, false)
         assertTrue(runCatching { vm.hostModels.trial(preview, choice) }.isFailure)

@@ -99,7 +99,7 @@ internal fun SkillCenterScreen(
     var testing by remember { mutableStateOf<SkillEntry?>(null) }
     var deleting by remember { mutableStateOf<SkillEntry?>(null) }
     val available = state.ready && !busy
-    val detail = state.entries.firstOrNull { it.skill.name == selected }
+    val detail = state.allEntries.firstOrNull { it.skill.name == selected }
 
     fun launchAction(action: suspend () -> Unit) {
         if (busy) return

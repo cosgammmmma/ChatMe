@@ -1,6 +1,7 @@
 package app.chatme.net
 
 import app.chatme.core.Json
+import app.chatme.core.RiskLevel
 import java.math.MathContext
 
 // 基准量 = (读数 - 零点) × 分子 / 分母。市亩与华氏度不预先舍入。
@@ -36,6 +37,7 @@ internal val unitConverter = LocalTool(ToolDefinition(
     "local.units", "convert_units", "单位换算",
     "在同一类别内换算长度、面积、质量（常衡磅和盎司）或温度（非温差）。value 为十进制字符串，整数最多 16 位，小数最多 12 位，不用指数。",
     """{"type":"object","properties":{"value":{"type":"string"},"from":$unitField,"to":$unitField},"required":["value","from","to"]}""",
+    riskLevel = RiskLevel.SAFE_LOCAL,
 )) { args ->
     require(args.map.keys == setOf("value", "from", "to")) { "单位换算需要且仅接受 value、from 和 to" }
     val raw = args.string("value")

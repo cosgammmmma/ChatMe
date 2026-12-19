@@ -86,7 +86,9 @@ internal fun SkillTrialDialog(entry: SkillEntry, models: HostModelService, epoch
                                 if (running != null) LinearProgressIndicator(Modifier.fillMaxWidth())
                                 Text(if (running != null) "测试中…" else "只发送以下内容，可能产生费用。关闭窗口后不保留结果。",
                                     color = MaterialTheme.colorScheme.primary)
-                                Text(prompt.turns.single().text, style = MaterialTheme.typography.bodyMedium)
+                                Text(prompt.turns.joinToString("\n\n") { turn ->
+                                    if (turn.role == "system") "【技能指令槽】\n${turn.text}" else "【测试问题】\n${turn.text}"
+                                }, style = MaterialTheme.typography.bodyMedium)
                             }
                             else -> {
                                 if (choices.orEmpty().size > 1) TextButton(onClick = { target = null }) { Text("更换模型") }

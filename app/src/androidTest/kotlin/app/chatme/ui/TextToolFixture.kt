@@ -16,8 +16,12 @@ internal class TextToolFixture {
     val calls = AtomicInteger()
     val started = CompletableDeferred<Unit>()
     val release = CompletableDeferred<Unit>()
-    val definition = ToolDefinition("test.upper", "repeat_upper", "重复大写", "Repeat \"text\"\n大写",
-        """{"type":"object","properties":{"text":{"type":"string"},"copies":{"type":"integer"}},"required":["text","copies"]}""")
+    val definition = ToolDefinition(
+        "test.upper", "repeat_upper", "重复大写", "Repeat \"text\"\n大写",
+        """{"type":"object","properties":{"text":{"type":"string"},"copies":{"type":"integer"}},"required":["text","copies"]}""",
+        riskLevel = app.chatme.core.RiskLevel.READ_NETWORK,
+        defaultEnabled = false,
+    )
     val tool = LocalTool(definition) { args ->
         require(args.map.keys == setOf("text", "copies"))
         val text = args.string("text")

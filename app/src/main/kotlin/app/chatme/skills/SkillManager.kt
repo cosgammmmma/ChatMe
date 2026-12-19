@@ -1,6 +1,11 @@
 package app.chatme.skills
 
+import app.chatme.core.CapabilityDescriptor
+import app.chatme.core.CapabilityKind
+import app.chatme.core.CapabilitySource
+import app.chatme.core.RiskLevel
 import app.chatme.core.Skill
+import app.chatme.core.SkillCandidate
 import app.chatme.core.SkillFormat
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -23,37 +28,99 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal data class SkillEntry(val skill: Skill, val enabled: Boolean)
+internal data class SkillEntry(
+    val skill: Skill,
+    val enabled: Boolean,
+    val source: CapabilitySource = CapabilitySource.USER,
+    val autoMatch: Boolean = source == CapabilitySource.FIRST_PARTY,
+    val attachmentTypes: Set<String> = emptySet(),
+    val keywords: Set<String> = emptySet(),
+) {
+    val defaultEnabled: Boolean get() = source == CapabilitySource.FIRST_PARTY
+
+    val descriptor: CapabilityDescriptor
+        get() = CapabilityDescriptor(
+            id = "skill.${skill.name}",
+            kind = CapabilityKind.SKILL,
+            riskLevel = RiskLevel.SAFE_LOCAL,
+            defaultEnabled = defaultEnabled,
+            source = source,
+            label = skill.name,
+            description = skill.description,
+            readOnly = true,
+        )
+
+    fun toCandidate(): SkillCandidate = SkillCandidate(
+        name = skill.name,
+        description = skill.description,
+        bodyBytes = skill.body.encodeToByteArray().size,
+        source = source,
+        enabled = enabled,
+        autoMatch = autoMatch,
+        attachmentTypes = attachmentTypes,
+        keywords = keywords,
+    )
+}
 
 internal data class SkillState(
     val ready: Boolean = false,
     val active: Boolean = true,
     val entries: List<SkillEntry> = emptyList(),
     val error: String? = null,
-)
+    val builtInEntries: List<SkillEntry> = emptyList(),
+) {
+    val allEntries: List<SkillEntry> get() = builtInEntries + entries
+}
 
 /** One app-private catalog per application. Changes become visible only after the atomic rename. */
-internal class SkillManager(private val root: File) {
+internal class SkillManager(
+    private val root: File,
+    private val builtIn: List<SkillEntry> = emptyList(),
+) {
     private val gate = Mutex()
     private val catalog = File(root, "catalog")
-    private val current = MutableStateFlow(SkillState())
+    private val builtInDisabledFile = File(root, "builtin-disabled.txt")
+    private val current = MutableStateFlow(SkillState(builtInEntries = Collections.unmodifiableList(builtIn)))
     val state: StateFlow<SkillState> = current.asStateFlow()
 
     suspend fun start() = withContext(Dispatchers.IO + NonCancellable) {
         gate.withLock {
             if (current.value.ready) return@withLock
+            val disabled = readDisabledBuiltIns()
+            val initializedBuiltIns = Collections.unmodifiableList(
+                current.value.builtInEntries.map { it.copy(enabled = it.skill.name !in disabled) },
+            )
             current.value = try {
-                read()
+                read().copy(builtInEntries = initializedBuiltIns)
             } catch (_: Exception) {
                 // Never overwrite or discard a damaged or temporarily unreadable catalog.
-                SkillState(active = false, error = "无法读取技能库，已暂停使用。请检查存储空间或文件完整性后重试。")
+                SkillState(
+                    active = false,
+                    error = "无法读取技能库，已暂停使用。请检查存储空间或文件完整性后重试。",
+                    builtInEntries = initializedBuiltIns,
+                )
             }
+        }
+    }
+
+    suspend fun setBuiltInEnabled(name: String, enabled: Boolean) = withContext(Dispatchers.IO + NonCancellable) {
+        gate.withLock {
+            val old = current.value
+            val index = old.builtInEntries.indexOfFirst { it.skill.name == name }
+            check(index >= 0) { "内置技能不存在：$name" }
+            val updated = old.builtInEntries.toMutableList().apply {
+                set(index, old.builtInEntries[index].copy(enabled = enabled))
+            }
+            val disabledNames = updated.filterNot { it.enabled }.map { it.skill.name }.sorted()
+            writeDisabledBuiltIns(disabledNames)
+            current.value = old.copy(builtInEntries = Collections.unmodifiableList(updated))
         }
     }
 
     suspend fun save(skill: Skill, previous: SkillEntry? = null) = change { old ->
         val index = if (previous == null) -1 else old.indexOf(previous)
         require(SkillFormat.parse(skill.source) == skill) { "技能内容和原文不一致，请重新预览" }
+        require(old.builtInEntries.none { it.skill.name == skill.name }) { "与内置技能重名，请修改 name" }
         require(old.entries.getOrNull(index)?.skill?.name == skill.name || old.entries.none { it.skill.name == skill.name }) {
             "已有同名技能，请修改 name 或从列表编辑原技能"
         }
@@ -66,9 +133,15 @@ internal class SkillManager(private val root: File) {
 
     suspend fun setActive(active: Boolean) = change { it.copy(active = active) }
 
-    suspend fun setEnabled(entry: SkillEntry, enabled: Boolean) = change { old ->
-        val index = old.indexOf(entry)
-        old.copy(entries = old.entries.toMutableList().apply { set(index, entry.copy(enabled = enabled)) })
+    suspend fun setEnabled(entry: SkillEntry, enabled: Boolean) {
+        if (entry.source == CapabilitySource.FIRST_PARTY) {
+            setBuiltInEnabled(entry.skill.name, enabled)
+            return
+        }
+        change { old ->
+            val index = old.indexOf(entry)
+            old.copy(entries = old.entries.toMutableList().apply { set(index, entry.copy(enabled = enabled)) })
+        }
     }
 
     suspend fun delete(entry: SkillEntry) = change { old ->
@@ -145,6 +218,29 @@ internal class SkillManager(private val root: File) {
                 stream.fd.sync()
             }
             Files.move(pending, catalog.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally {
+            pending.toFile().delete()
+        }
+    }
+
+    private fun readDisabledBuiltIns(): Set<String> {
+        if (builtIn.isEmpty() || Files.notExists(builtInDisabledFile.toPath(), NOFOLLOW_LINKS)) return emptySet()
+        require(Files.isRegularFile(builtInDisabledFile.toPath(), NOFOLLOW_LINKS))
+        return builtInDisabledFile.readLines(Charsets.UTF_8).map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    private fun writeDisabledBuiltIns(names: List<String>) {
+        val directory = root.toPath()
+        Files.createDirectories(directory)
+        if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) throw IOException()
+        if (names.isEmpty()) {
+            Files.deleteIfExists(builtInDisabledFile.toPath())
+            return
+        }
+        val pending = Files.createTempFile(directory, "builtin-skills-", ".tmp")
+        try {
+            pending.toFile().writeText(names.joinToString("\n"), Charsets.UTF_8)
+            Files.move(pending, builtInDisabledFile.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
         } finally {
             pending.toFile().delete()
         }

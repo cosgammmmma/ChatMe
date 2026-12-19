@@ -62,7 +62,7 @@ internal fun SkillLibrary(
     onCreate: () -> Unit, onImport: () -> Unit, onSample: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val entries = state.entries
+    val entries = state.allEntries
     val results = remember(entries, search, filter) {
         entries.filter {
             (filter == 0 || it.enabled == (filter == 1)) && it.matchesSearch(search)
@@ -140,6 +140,9 @@ internal fun SkillLibrary(
                             maxLines = 2, overflow = TextOverflow.Ellipsis,
                         )
                         if ((!state.active || safeMode) && entry.enabled) SkillNote("已暂停")
+                        else if (entry.source == app.chatme.core.CapabilitySource.FIRST_PARTY) {
+                            SkillNote(if (entry.enabled) "内置 · 按需自动挂载" else "内置 · 已关闭")
+                        }
                     }
                     SkillSwitch(entry, enabled) { onToggle(entry, it) }
                 }
@@ -206,17 +209,20 @@ internal fun SkillDetails(
             Text(entry.skill.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             SkillSwitch(entry, enabled, onToggle)
         }
+        val isBuiltIn = entry.source == app.chatme.core.CapabilitySource.FIRST_PARTY
         SkillNote(when {
             safeMode -> "安全模式下已暂停使用技能。"
             !active -> "技能中心已暂停。打开总开关后可选用已启用的技能。"
-            entry.enabled -> "已启用。请在聊天输入框附近选择此技能。"
+            isBuiltIn && entry.enabled -> "内置技能已启用：按关键词/描述自动挂载，放入独立技能指令槽，不修改原提问。"
+            isBuiltIn -> "内置技能已关闭。打开右侧开关后恢复自动挂载与手动选择。"
+            entry.enabled -> "已启用。选用后放入独立技能指令槽，不修改原提问。"
             else -> "已关闭。打开右侧开关后可在聊天中选择。"
         })
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Button(onClick = { onEdit(false) }, enabled = enabled) { Text("编辑") }
+            if (!isBuiltIn) Button(onClick = { onEdit(false) }, enabled = enabled) { Text("编辑") }
             OutlinedButton(onClick = { onEdit(true) }, enabled = enabled) { Text("复制") }
             OutlinedButton(onClick = onExport, enabled = enabled) { Text("导出") }
-            TextButton(onClick = onDelete, enabled = enabled) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            if (!isBuiltIn) TextButton(onClick = onDelete, enabled = enabled) { Text("删除", color = MaterialTheme.colorScheme.error) }
         }
         if (entry.enabled && active && !safeMode) {
             OutlinedButton(onClick = onTest, enabled = enabled, modifier = Modifier.fillMaxWidth()) {

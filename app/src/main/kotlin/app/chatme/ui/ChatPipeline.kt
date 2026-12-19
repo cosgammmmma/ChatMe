@@ -1,5 +1,8 @@
 package app.chatme.ui
 
+import app.chatme.core.CapabilityBudget
+import app.chatme.core.ExecutionDecision
+import app.chatme.core.RiskPolicy
 import app.chatme.data.MessageEntity
 import app.chatme.data.Binding
 import app.chatme.data.ReplyRun
@@ -9,7 +12,9 @@ import app.chatme.data.ModelTransport
 import app.chatme.data.includingRound
 import app.chatme.net.ReplyFailure
 import app.chatme.net.ToolCall
+import app.chatme.net.ToolCallEntry
 import app.chatme.net.ToolRegistry
+import app.chatme.net.ToolResult
 import app.chatme.net.ToolRound
 import app.chatme.data.ToolRecord
 import app.chatme.data.traceJson
@@ -20,12 +25,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -38,6 +47,96 @@ internal class PreparedReply(
 )
 
 internal const val STREAM_UI_THROTTLE_MS = 64L
+
+internal data class ToolBatchOutcome(
+    val entries: List<ToolCallEntry>,
+    val allBudgetBlocked: Boolean,
+    val softBudgetReached: Boolean,
+)
+
+/**
+ * Evaluates risk policy per call, enforces soft/hard step budgets, runs read-only batches
+ * concurrently up to [CapabilityBudget.maxConcurrentReadOnly], and converts denials or
+ * tool runtime failures into structured error results so the model can finish with text.
+ */
+internal suspend fun executeToolBatch(
+    calls: List<Pair<ToolCall, String?>>,
+    tools: ToolRegistry,
+    completedSteps: Int,
+    budget: CapabilityBudget = tools.budget,
+    requestApproval: suspend (ToolCall) -> Boolean,
+    beforeExecute: suspend () -> Unit = {},
+): ToolBatchOutcome {
+    val results = arrayOfNulls<ToolResult>(calls.size)
+    val toExecute = mutableListOf<Pair<Int, ToolCall>>()
+    var plannedSteps = 0
+    var budgetBlockedCount = 0
+
+    for ((index, pair) in calls.withIndex()) {
+        val (call, _) = pair
+        check(call.registry === tools)
+        tools.checkActive()
+        if (budget.hardLimitReached(completedSteps + plannedSteps)) {
+            results[index] = ToolResult.failure(
+                call,
+                ToolResult.STATUS_BUDGET_REACHED,
+                "max_steps_reached",
+                "已达到本次回复总步数上限（${budget.maxSteps}），请直接用已有结果回答用户。",
+            )
+            budgetBlockedCount++
+            continue
+        }
+        plannedSteps++
+        when (RiskPolicy.evaluate(call.definition.descriptor, enabled = true)) {
+            ExecutionDecision.AUTO_ALLOW -> toExecute += index to call
+            ExecutionDecision.REQUIRE_CONFIRM -> {
+                val approved = requestApproval(call)
+                if (approved) {
+                    toExecute += index to call
+                } else {
+                    results[index] = ToolResult.failure(
+                        call,
+                        ToolResult.STATUS_DENIED,
+                        "user_denied",
+                        "用户拒绝了本次工具调用，请勿重复请求该工具，请直接用已有信息回答。",
+                    )
+                }
+            }
+            ExecutionDecision.DENY -> {
+                results[index] = ToolResult.failure(
+                    call,
+                    ToolResult.STATUS_DENIED,
+                    "policy_denied",
+                    "当前策略不允许执行该工具。",
+                )
+            }
+        }
+    }
+
+    if (toExecute.isNotEmpty()) {
+        beforeExecute()
+        if (RiskPolicy.canRunConcurrently(toExecute.map { it.second.definition.descriptor })) {
+            val semaphore = Semaphore(budget.maxConcurrentReadOnly)
+            coroutineScope {
+                toExecute.map { (idx, call) ->
+                    async { semaphore.withPermit { idx to call.executeOrError(approved = true) } }
+                }.awaitAll()
+            }.forEach { (idx, res) -> results[idx] = res }
+        } else {
+            for ((idx, call) in toExecute) {
+                results[idx] = call.executeOrError(approved = true)
+            }
+        }
+    }
+
+    val entries = calls.mapIndexed { idx, (_, sig) -> ToolCallEntry(checkNotNull(results[idx]), sig) }
+    val nextCompleted = completedSteps + plannedSteps
+    return ToolBatchOutcome(
+        entries = entries,
+        allBudgetBlocked = calls.isNotEmpty() && budgetBlockedCount == calls.size,
+        softBudgetReached = budget.softBudgetReached(nextCompleted),
+    )
+}
 
 internal class ChatPipeline(
     private val store: ReplyStore,
@@ -176,9 +275,10 @@ internal class ChatPipeline(
                 }
             }
             try {
+                var completedSteps = 0
+                var budgetWarned = false
                 while (true) {
-                    var requested: ToolCall? = null
-                    var signature: String? = null
+                    var requestedCalls: List<Pair<ToolCall, String?>> = emptyList()
                     val budget = if (rounds.isEmpty()) target.params.maxTokens else withContext(Dispatchers.Default) {
                         target.roundBudget(binding.provider.kind, rounds)
                     }
@@ -193,7 +293,7 @@ internal class ChatPipeline(
                         options = ChatOptions(
                             tools = target.tools,
                             rounds = rounds.toList(),
-                            onTool = { call, token -> requested = call; signature = token },
+                            onTools = { batch -> requestedCalls = batch },
                             temperature = target.params.temperature,
                             topP = target.params.topP,
                             maxTokens = budget,
@@ -212,35 +312,54 @@ internal class ChatPipeline(
                             if (firstToken.compareAndSet(true, false)) launch { flushUi() } else uiDirty.set(true)
                         },
                     )
-                    val call = requested ?: break
-                    check(rounds.size < ToolRegistry.MAX_ROUNDS) { "已达到每条回复 3 次工具调用上限" }
-                    check(rounds.none { it.result.call.id == call.id }) { "工具调用 ID 重复" }
-                    ensureActive()
-                    check(call.registry === target.tools)
-                    target.tools.checkActive()
-                    val prompt = Approval(pending.run, call)
-                    approval.value = prompt
-                    val approved = try {
-                        prompt.decision.await()
-                    } finally {
-                        approval.compareAndSet(prompt, null)
+                    if (requestedCalls.isEmpty()) break
+                    val existingIds = rounds.flatMapTo(hashSetOf()) { round -> round.entries.map { it.result.call.id } }
+                    val batchIds = HashSet<String>()
+                    for ((call, _) in requestedCalls) {
+                        check(call.id !in existingIds && batchIds.add(call.id)) { "工具调用 ID 重复" }
                     }
                     ensureActive()
-                    if (!approved) throw CancellationException("已拒绝工具调用")
-                    adapter.checkCurrent(binding, target.model)
-                    target.tools.checkActive()
-                    val result = call.execute(approved)
-                    rounds += ToolRound(result, text, signature)
-                    val trace = rounds.map { round ->
-                        val completed = round.result
-                        val tool = completed.call.definition
-                        ToolRecord("chatme", tool.id, completed.call.id,
-                            "${tool.label} · ${completed.call.preview}", completed.value)
+                    val outcome = executeToolBatch(
+                        calls = requestedCalls,
+                        tools = target.tools,
+                        completedSteps = completedSteps,
+                        requestApproval = { call ->
+                            val prompt = Approval(pending.run, call)
+                            approval.value = prompt
+                            try {
+                                prompt.decision.await()
+                            } finally {
+                                approval.compareAndSet(prompt, null)
+                            }
+                        },
+                        beforeExecute = {
+                            adapter.checkCurrent(binding, target.model)
+                            target.tools.checkActive()
+                        },
+                    )
+                    ensureActive()
+                    if (outcome.allBudgetBlocked && budgetWarned) {
+                        full.append("\n\n（已达到本次回复工具调用上限，已停止继续调用。）")
+                        break
+                    }
+                    if (outcome.allBudgetBlocked) budgetWarned = true
+                    completedSteps += outcome.entries.count { it.result.status != ToolResult.STATUS_BUDGET_REACHED }
+                    rounds += ToolRound(outcome.entries, text)
+                    val trace = rounds.flatMap { round ->
+                        round.entries.map { entry ->
+                            val completed = entry.result
+                            val tool = completed.call.definition
+                            ToolRecord("chatme", tool.id, completed.call.id,
+                                "${tool.label} · ${completed.call.preview}", completed.value)
+                        }
                     }.traceJson()
                     pending.assistant = reply.copy(toolTrace = trace)
                     pending.run.visible = (pending.run.visible ?: reply).copy(toolTrace = trace)
                     if (text.isNotBlank()) full.append("\n\n")
-                    publish(sessionKey, pending.run.visible, null)
+                    val softNotice = if (outcome.softBudgetReached && !outcome.allBudgetBlocked) {
+                        "已接近工具步数预算（$completedSteps/${target.tools.budget.maxSteps}）"
+                    } else null
+                    publish(sessionKey, pending.run.visible, softNotice)
                     saveCheckpoint()
                 }
             } finally {

@@ -326,7 +326,8 @@ class Phase5BranchIntegrationTest {
         assertEquals(3, vm.state.value.branches[r3Id]?.count)
 
         // Edit Q1 with throttled stream and stop mid-way -> stopped branch saved without affecting R1/R3
-        val part1 = "data: {\"choices\":[{\"delta\":{\"content\":\"半截编辑回复\"}}]}\n\n" + ":".padEnd(512, ' ') + "\n\n"
+        // MockWebServer applies throttleBody to the request body too, so part1 must exceed the tool-enabled request size.
+        val part1 = "data: {\"choices\":[{\"delta\":{\"content\":\"半截编辑回复\"}}]}\n\n" + ":".padEnd(4096, ' ') + "\n\n"
         val part2 = "data: {\"choices\":[{\"delta\":{\"content\":\"尾巴\"}}]}\n\ndata: [DONE]\n\n"
         server.enqueue(
             MockResponse()

@@ -105,11 +105,24 @@ internal fun planChat(
         require(model.vision != "NO") { "当前模型仅支持文字，不能发送图片" }
         require(model.vision != "UNKNOWN" || confirmed) { "看图能力已变化，请确认后重新发送" }
     }
-    // Keep the database transcript unexpanded. Budget the actual outgoing user turn.
-    val plan = if (skills == null) ChatPlan(model, effort, turns, params, tools) else {
-        val access = checkNotNull(skillAccess) { "技能中心不可用，请重新选择" }
-        access.validate(skills)
-        ChatPlan(model, effort, skills.applyTo(turns), params, tools) { access.validate(skills) }
+    // Keep the database transcript unexpanded. Resolve manual + auto-matched skills into an independent slot.
+    val queryText = newText ?: path.lastOrNull { it.role == "user" }?.text.orEmpty()
+    val mimeList = if (newText != null) {
+        files.map { it.mime }
+    } else {
+        val lastUserId = path.lastOrNull { it.role == "user" }?.id
+        attachments.filter { it.messageId == lastUserId }.map { it.mime }
+    }
+    val plan = if (skillAccess == null) {
+        check(skills == null) { "技能中心不可用，请重新选择" }
+        ChatPlan(model, effort, turns, params, tools)
+    } else {
+        val resolvedSkills = skillAccess.resolveForRequest(skills, queryText, mimeList)
+        if (resolvedSkills == null) {
+            ChatPlan(model, effort, turns, params, tools)
+        } else {
+            ChatPlan(model, effort, resolvedSkills.applyTo(turns), params, tools) { skillAccess.validate(resolvedSkills) }
+        }
     }
     return plan.copy(params = params.copy(maxTokens = plan.roundBudget(kind, emptyList())))
 }

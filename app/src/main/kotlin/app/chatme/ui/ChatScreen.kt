@@ -261,7 +261,7 @@ internal fun ChatScreen(
             title = { Text("允许本次调用「${call.definition.label}」？") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(call.preview, style = MaterialTheme.typography.titleMedium)
-                Text("在本机执行，结果会发回当前模型继续回答，可能产生额外费用。每条回复最多调用 ${app.chatme.net.ToolRegistry.MAX_ROUNDS} 次。")
+                Text("该工具涉及外部或高风险操作，允许后会在本机执行并将结果发回当前模型继续回答。单次回复软预算 ${app.chatme.core.CapabilityBudget.DEFAULT_SOFT_STEPS} 步，上限 ${app.chatme.core.CapabilityBudget.DEFAULT_MAX_STEPS} 步。")
                 TextButton(onClick = onStop) { Text("停止回复") }
             } },
             confirmButton = { TextButton(onClick = { onToolDecision(call, true) }) { Text("允许一次") } },

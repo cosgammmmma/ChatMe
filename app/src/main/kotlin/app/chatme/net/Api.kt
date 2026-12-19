@@ -46,6 +46,7 @@ data class ChatOptions(
     val tools: ToolRegistry = ToolRegistry.empty,
     val rounds: List<ToolRound> = emptyList(),
     val onTool: ((ToolCall, String?) -> Unit)? = null,
+    val onTools: ((List<Pair<ToolCall, String?>>) -> Unit)? = null,
 )
 data class ChatUsage(
     val promptTokens: Int? = null,
@@ -103,7 +104,7 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
     ): String = withContext(Dispatchers.IO) {
         val protocol = normalizeProviderKind(kind)
         options.tools.checkActive()
-        require(options.rounds.all { it.result.call.registry === options.tools }) { "工具回传来源不匹配" }
+        require(options.rounds.all { round -> round.entries.all { it.result.call.registry === options.tools } }) { "工具回传来源不匹配" }
         val images = messages.flatMap { it.images }
         require(images.size <= MAX_IMAGES_PER_REQUEST) { "每次请求最多 4 张图片" }
         var totalImageBytes = 0L
@@ -188,10 +189,18 @@ class Api(http: OkHttpClient = OkHttpClient.Builder()
             }
             failure?.let { throw ReplyFailure(it) }
             if (!completed || event.isNotEmpty()) throw ReplyFailure("回复意外中断，已保留收到的片段")
-            val call = tools.complete(options.tools)
-            if (call != null) {
+            val calls = tools.completeBatch(options.tools)
+            if (calls.isNotEmpty()) {
                 synchronized(delivery) {
-                    if (active()) checkNotNull(options.onTool)(call, tools.signature)
+                    if (active()) {
+                        val batchHandler = options.onTools
+                        if (batchHandler != null) {
+                            batchHandler(calls)
+                        } else {
+                            val (firstCall, firstSig) = calls.first()
+                            checkNotNull(options.onTool)(firstCall, firstSig)
+                        }
+                    }
                 }
             } else if (full.isBlank() && fullReasoning.isNotBlank()) {
                 throw ReplyFailure("仅收到思考过程，没有正文。可降低思考强度后重试")

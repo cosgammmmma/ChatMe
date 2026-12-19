@@ -1,16 +1,42 @@
 package app.chatme.net
 
+import app.chatme.core.Capability
+import app.chatme.core.CapabilityBudget
+import app.chatme.core.CapabilityDescriptor
+import app.chatme.core.CapabilityKind
+import app.chatme.core.CapabilitySource
 import app.chatme.core.Json
+import app.chatme.core.RiskLevel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal data class ToolDefinition(
-    val id: String, val name: String, val label: String, val description: String, val schema: String,
-) {
+    val id: String,
+    val name: String,
+    val label: String,
+    val description: String,
+    val schema: String,
+    val riskLevel: RiskLevel = RiskLevel.SAFE_LOCAL,
+    val defaultEnabled: Boolean = riskLevel == RiskLevel.SAFE_LOCAL,
+    val source: CapabilitySource = CapabilitySource.FIRST_PARTY,
+    val readOnly: Boolean = riskLevel != RiskLevel.MUTATING_EXTERNAL,
+) : Capability {
+    override val descriptor: CapabilityDescriptor = CapabilityDescriptor(
+        id = id,
+        kind = CapabilityKind.TOOL,
+        riskLevel = riskLevel,
+        defaultEnabled = defaultEnabled,
+        source = source,
+        label = label,
+        description = description,
+        readOnly = readOnly,
+    )
+
     init {
-        require(id.matches(Regex("[a-zA-Z0-9_.:-]{1,128}")) && name.matches(Regex("[a-zA-Z_][a-zA-Z0-9_]{0,63}")))
+        require(name.matches(Regex("[a-zA-Z_][a-zA-Z0-9_]{0,63}")))
         require(label.isNotBlank() && description.isNotBlank())
         val obj = Json.parse(schema, uniqueKeys = true) as Json.Obj
         require(obj.map["type"] == Json.Str("object") && obj.map["properties"] is Json.Obj)
@@ -27,9 +53,19 @@ internal class LocalTool(val definition: ToolDefinition, val prepare: (Json.Obj)
 }
 
 /** A run keeps its exact registrations even while its conversation is off screen. */
-class ToolRegistry internal constructor(entries: List<LocalTool>) {
+class ToolRegistry internal constructor(
+    entries: List<LocalTool>,
+    val budget: CapabilityBudget = CapabilityBudget(),
+) {
     private val byName = entries.associateBy { it.definition.name }
     internal val definitions = java.util.Collections.unmodifiableList(entries.map { it.definition })
+    val defaultEnabledIds: Set<String>
+        get() = byName.values
+            .filter { it.definition.defaultEnabled && !it.revoked }
+            .mapTo(linkedSetOf()) { it.definition.id }
+    internal val isRevoked: Boolean
+        get() = byName.values.any { it.revoked }
+
     init {
         require(entries.size == byName.size) { "工具名称重复" }
         require(entries.size == definitions.distinctBy { it.id }.size) { "工具 ID 重复" }
@@ -38,10 +74,10 @@ class ToolRegistry internal constructor(entries: List<LocalTool>) {
     internal fun select(ids: Set<String>): ToolRegistry {
         val selected = byName.values.filter { it.definition.id in ids }
         require(selected.size == ids.size) { "工具未注册" }
-        return ToolRegistry(selected).also { it.checkActive() }
+        return ToolRegistry(selected, budget).also { it.checkActive() }
     }
 
-    internal fun checkActive() = check(byName.values.none { it.revoked }) { "工具已失效" }
+    internal fun checkActive() = check(!isRevoked) { "工具已失效" }
 
     internal fun available(id: String) = byName.values.any { it.definition.id == id && !it.revoked }
 
@@ -67,12 +103,14 @@ class ToolRegistry internal constructor(entries: List<LocalTool>) {
     }
 
     companion object {
-        const val MAX_ROUNDS = 3
+        const val DEFAULT_SOFT_STEPS = CapabilityBudget.DEFAULT_SOFT_STEPS
+        const val DEFAULT_MAX_STEPS = CapabilityBudget.DEFAULT_MAX_STEPS
+        const val DEFAULT_MAX_CALLS_PER_ROUND = CapabilityBudget.DEFAULT_MAX_CALLS_PER_ROUND
         val empty = ToolRegistry(emptyList())
     }
 }
 
-internal fun Json.Obj.string(key: String) = (map[key] as? Json.Str)?.value ?: error("工具字段 $key 无效")
+internal fun Json.Obj.string(fieldName: String) = (map[fieldName] as? Json.Str)?.value ?: error("工具字段 $fieldName 无效")
 
 class ToolCall internal constructor(
     internal val registry: ToolRegistry, internal val definition: ToolDefinition,
@@ -89,10 +127,60 @@ class ToolCall internal constructor(
         val value = prepared.execute()
         ensureActive()
         registry.checkActive()
-        require(value.length <= 8192) { "工具结果过长" }
+        require(value.length <= MAX_RESULT_CHARS) { "工具结果过长" }
         value.encodeToByteArray(throwOnInvalidSequence = true)
         ToolResult(this@ToolCall, value)
     }
+
+    /** Executes an approved call and converts non-cancellation, non-revocation errors to structured JSON. */
+    internal suspend fun executeOrError(approved: Boolean): ToolResult = try {
+        execute(approved)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        registry.checkActive()
+        val code = if (e is IllegalArgumentException && e.message?.contains("过长") == true) {
+            "result_too_long"
+        } else {
+            "execution_failed"
+        }
+        ToolResult.failure(this, ToolResult.STATUS_ERROR, code, e.message ?: "工具执行失败")
+    }
+
+    private companion object {
+        const val MAX_RESULT_CHARS = 8192
+    }
 }
 
-class ToolResult internal constructor(val call: ToolCall, val value: String)
+class ToolResult internal constructor(
+    val call: ToolCall,
+    val value: String,
+    val status: String = STATUS_OK,
+    val errorCode: String? = null,
+) {
+    val isError: Boolean get() = status != STATUS_OK
+
+    companion object {
+        const val STATUS_OK = "ok"
+        const val STATUS_DENIED = "denied"
+        const val STATUS_ERROR = "error"
+        const val STATUS_BUDGET_REACHED = "budget_reached"
+
+        internal fun failure(call: ToolCall, status: String, code: String, reason: String): ToolResult {
+            val safeReason = reason.take(512).ifBlank { "工具执行未完成" }
+            val payload = Json.Obj(
+                linkedMapOf(
+                    "ok" to Json.Bool(false),
+                    "error" to Json.Obj(
+                        linkedMapOf(
+                            "code" to Json.Str(code),
+                            "tool" to Json.Str(call.definition.name),
+                            "message" to Json.Str(safeReason),
+                        ),
+                    ),
+                ),
+            ).encoded()
+            return ToolResult(call, payload, status, code)
+        }
+    }
+}

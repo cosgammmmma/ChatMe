@@ -91,7 +91,7 @@ class ChatViewModel internal constructor(
     }, File(app.filesDir, "picked"), { app.storageReady.await() },
         skillAccess = SkillAccess(app.skills.state))
 
-    private val _state = MutableStateFlow(ChatState(restoreEpoch = db.admission.restored.value))
+    private val _state = MutableStateFlow(ChatState(enabledTools = tools.defaultEnabledIds, restoreEpoch = db.admission.restored.value))
     private val catalogState = MutableStateFlow<CatalogSnapshot?>(null)
     val state: StateFlow<ChatState> = _state
     internal val pendingExport = PendingExport()
@@ -261,6 +261,7 @@ class ChatViewModel internal constructor(
         _state.update {
             val inheritedIssue = if (it.routeModeId != null || it.model != null) currentSelectionIssue(it) else ""
             ChatState(
+                enabledTools = tools.defaultEnabledIds,
                 restoreEpoch = it.restoreEpoch,
                 conversations = it.conversations, providers = it.providers,
                 providerId = it.providerId, providerName = it.providerName,
@@ -336,6 +337,7 @@ class ChatViewModel internal constructor(
         val input = inputs[id] ?: SessionInput("", emptyList())
         _state.update {
             ChatState(
+                enabledTools = tools.defaultEnabledIds,
                 restoreEpoch = it.restoreEpoch,
                 conversations = it.conversations, providers = it.providers,
                 conversationId = id, sessionKey = id, loading = true,

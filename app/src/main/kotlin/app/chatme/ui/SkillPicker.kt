@@ -31,8 +31,8 @@ internal fun SkillCenterLink(library: SkillState, safe: Boolean, onOpen: () -> U
         !library.ready -> "正在加载…"
         safe -> "安全模式下暂停使用"
         !library.active -> "已关闭 · 仍可管理技能"
-        library.entries.isEmpty() -> "导入 SKILL.md 或编写自己的技能"
-        else -> "已启用 ${library.entries.count { it.enabled }} / ${library.entries.size} · 聊天时按需选择"
+        library.allEntries.isEmpty() -> "导入 SKILL.md 或编写自己的技能"
+        else -> "已启用 ${library.allEntries.count { it.enabled }} / ${library.allEntries.size} · 内置按需自动挂载"
     }
     Surface(onClick = onOpen, color = MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer, shape = MaterialTheme.shapes.large) {
@@ -106,7 +106,7 @@ private fun SkillChooser(
     library: SkillState, current: SkillSelection?, canChange: Boolean,
     manage: () -> Unit, apply: (List<SkillEntry>, Boolean) -> Unit,
 ) {
-    val options = remember(library) { library.entries.filter { it.enabled } }
+    val options = remember(library) { library.allEntries.filter { it.enabled } }
     var chosen by remember(library, current) { mutableStateOf(current?.entries.orEmpty().filter { it in options }) }
     var keep by remember(current) { mutableStateOf(current?.keep == true) }
     var preview by remember(library) { mutableStateOf<SkillEntry?>(null) }
@@ -128,7 +128,7 @@ private fun SkillChooser(
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
             item {
-                Text("发送、编辑提问或重新生成时，选中的技能正文会随本轮提问发给模型，不写入原消息。",
+                Text("选中的技能将放入独立指令槽随请求发给模型，不修改原提问内容。",
                     style = typography.bodySmall, color = colors.onSurfaceVariant)
                 if (options.size > 5) OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 10.dp),
                     singleLine = true, placeholder = { Text("搜索名称或描述") })
