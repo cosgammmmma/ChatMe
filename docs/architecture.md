@@ -37,4 +37,4 @@
 
 ## 11. 迁移路线与验收
 
-历史报告引用的 §11 见[原始验收门禁](architecture-history.md#11-迁移路线与验收)。当前发布步骤见[设备验收](device-checks.md)。
+历史报告引用的 §11 见[原始验收门禁](architecture-history.md#11-迁移路线与验收)。当前发布步骤见[设备验收](development-guide.md#设备回归性能对照与发布验收)。

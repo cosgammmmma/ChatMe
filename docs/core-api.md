@@ -6,7 +6,7 @@
 
 | 要优化的行为 | 先看这里 | 如何判断改对了 |
 |---|---|---|
-| 流式跟随、滚动卡顿 | `ui/ChatScreen.kt` 的 `LazyColumn`、`scrollToItem` → `MessageBubble.kt`、`MessageContent.kt` | 同一长对话，分别测停在底部和上翻阅读；正文、推理、公式增高时记录跳动和[帧数据](device-checks.md#性能对照) |
+| 流式跟随、滚动卡顿 | `ui/ChatScreen.kt` 的 `LazyColumn`、`scrollToItem` → `MessageBubble.kt`、`MessageContent.kt` | 同一长对话，分别测停在底部和上翻阅读；正文、推理、公式增高时记录跳动和[帧数据](development-guide.md#性能对照) |
 | Markdown、代码、公式 | `ui/MarkdownParser.kt` 管解析，`MessageContent.kt` 管展示 | `MarkdownParserTest` 固定输入；深浅色、字体放大和 R8 下检查实际绘制 |
 | 主题、壁纸、字体 | `ui/Appearance.kt`、`Theme.kt`、`ChatStyleLayer.kt`；导入看 `StyleImports.kt` | 切回自定义后偏好保留；`TravelsAppearanceTest` + 设备截图 |
 | 历史、分支、导出 | `ui/HistoryDrawer.kt`、`data/BranchTree.kt`、`ui/ConversationExport.kt` | 搜索能找到旁支，切叶后重开一致，导出只含当前根到叶。`BranchTreeTest`、`Phase5BranchIntegrationTest` |

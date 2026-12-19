@@ -30,12 +30,12 @@ Android 直连模型聊天客户端。手机直接访问你配置的服务，无
 
 | 目标 | 直接使用 |
 |---|---|
-| 优化现有功能、修复问题 | [任务模板与现状](docs/core-1.0-handoff.md) → [功能与源码对照](docs/core-api.md) → [验证矩阵](docs/development-guide.md#验证矩阵) |
+| 优化现有功能、修复问题 | [任务模板与现状](AGENTS.md) → [功能与源码对照](docs/core-api.md) → [验证矩阵](docs/development-guide.md#验证矩阵) |
 | 增加消息操作或导出格式 | [复制 JSON 教程](docs/plugin-api-v1.md) · [五个可导入示例](examples/) |
 | 给模型增加本地工具 | [实现、注册与测试](docs/internal-plugin-guide.md) |
 | 修改共享规则或数据 | [架构边界](docs/architecture.md) · [写入清单](docs/core-write-sites.md) |
-| 编译、测性能或发布 | [Windows 构建](docs/development-guide.md) · [设备与性能验收](docs/device-checks.md) |
+| 编译、测性能或发布 | [Windows 构建](docs/development-guide.md) · [设备与性能验收](docs/development-guide.md#设备回归性能对照与发布验收) |
 
-[开发约定](AGENTS.md) · [历史实施、评审与验收索引](docs/core-1.0-handoff.md#历史实施)
+[开发约定](AGENTS.md) · [历史实施、评审与验收索引](AGENTS.md#历史实施)
 
 主题设计参考 [众生行记](https://github.com/Funkierry/the-masses-travels) 与 [Rhine Lab Codex](https://github.com/Galaxy-2001/Rhine-Lab-Codex-Theme/releases/tag/v1.2.0)。[厂商图标许可](app/src/main/assets/licenses/lobe-icons.txt)
