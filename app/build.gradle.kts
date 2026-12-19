@@ -50,6 +50,7 @@ ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 tasks.withType<Test>().configureEach {
     inputs.files(rootProject.fileTree("app/src/main") { include("**/*.kt", "**/*.java") },
         rootProject.fileTree("core/src/main") { include("**/*.kt", "**/*.java") })
+    inputs.dir("src/main/assets/skills")
     systemProperty("chatme.root", rootProject.projectDir)
 }
 

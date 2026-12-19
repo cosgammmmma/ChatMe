@@ -175,6 +175,7 @@ fun SettingsScreen(
     app: ChatMeApp,
     restore: suspend (RestorePreview, ConflictChoice?) -> BackupSummary,
     initialTab: Int = 0,
+    onSkills: () -> Unit = {},
     onCustomStyle: () -> Unit = {},
     onOpenPrompts: () -> Unit = {},
     onClose: () -> Unit,
@@ -215,7 +216,7 @@ fun SettingsScreen(
             0 -> AppearanceTab(app.appearance, onCustomStyle = onCustomStyle, onOpenPrompts = onOpenPrompts)
             1 -> ProvidersAndModelsTab(app, providers, allModels)
             2 -> RouteModesTab(app, providers, allModels, routeModes, allRouteCases)
-            4 -> PluginScreen(app.plugins)
+            4 -> PluginScreen(app.plugins, app.skills, onSkills)
             else -> ParamsAndDataTab(app, savedGlobalPrompt.orEmpty(), restore) {
                 NewChatDefaults(app, providers, allModels, routeModes, allRouteCases)
             }

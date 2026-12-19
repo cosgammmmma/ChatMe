@@ -48,7 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.chatme.ChatMeApp
 
-private enum class SettingsPage { HOME, CUSTOM_STYLE }
+private enum class SettingsPage { HOME, CUSTOM_STYLE, SKILLS }
 
 @Composable
 fun Root(app: ChatMeApp) {
@@ -70,6 +70,8 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
         return
     }
     val extensions by app.extensions.active.collectAsState()
+    val skills = vm.skillLibrary?.collectAsState()?.value
+    var skillsFromChat by rememberSaveable { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
     var prompts by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
@@ -87,6 +89,7 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
             settings = when (page) {
                 SettingsPage.HOME -> null
                 SettingsPage.CUSTOM_STYLE -> SettingsPage.HOME
+                SettingsPage.SKILLS -> if (skillsFromChat) null else SettingsPage.HOME
             }
         }
         BackHandler(onBack = back)
@@ -97,9 +100,17 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                     app = app,
                     initialTab = settingsInitialTab,
                     restore = vm::restoreBackup,
+                    onSkills = {
+                        skillsFromChat = false
+                        settingsInitialTab = 4
+                        settings = SettingsPage.SKILLS
+                    },
                     onCustomStyle = { settings = SettingsPage.CUSTOM_STYLE },
                     onOpenPrompts = { prompts = true },
                     onClose = back,
+                )
+                SettingsPage.SKILLS -> SkillCenterScreen(
+                    app.skills, vm.hostModels, epoch, onBack = back, safeMode = extensions.safeMode,
                 )
                 SettingsPage.CUSTOM_STYLE -> CustomStyleScreen(app.appearance, onBack = back)
             }
@@ -226,6 +237,12 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                     onDraft = { dispatch { vm.editDraft(it) } },
                     onStop = { vm.stop(run) },
                     tools = vm.tools.definitions,
+                    skillState = skills?.takeIf { extensions.ready && !extensions.safeMode },
+                    onChooseSkills = { owner, entries, keep -> dispatch { vm.chooseSkills(owner, entries, keep) } },
+                    onSkillCenter = {
+                        skillsFromChat = true
+                        settings = SettingsPage.SKILLS
+                    },
                     onToggleTool = { id -> dispatch { vm.toggleTool(id) } },
                     onToolDecision = { call, approved -> dispatch { vm.decideTool(call, approved) } },
                     onPickModel = { picking = true },

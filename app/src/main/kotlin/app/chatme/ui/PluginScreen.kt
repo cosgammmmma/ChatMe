@@ -79,7 +79,8 @@ private suspend fun readPlugin(resolver: ContentResolver, uri: Uri): String = wi
 }
 
 @Composable
-internal fun PluginScreen(manager: PluginManager) {
+internal fun PluginScreen(manager: PluginManager, skills: app.chatme.skills.SkillManager, onSkills: () -> Unit) {
+    val library by skills.state.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by manager.state.collectAsState()
@@ -151,6 +152,9 @@ internal fun PluginScreen(manager: PluginManager) {
             }
             PluginHint("从本地导入 JSON 模板。点击插件可查看作者、模板与数据使用范围。")
         }
+        item {
+            SkillCenterLink(library, state.safeMode, onSkills)
+        }
         if (busy || (!state.ready && state.warning.isBlank())) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (state.warning.isNotBlank()) item { Text(state.warning, color = MaterialTheme.colorScheme.error) }
         if (!state.ready && state.warning.isNotBlank()) item {
@@ -170,7 +174,7 @@ internal fun PluginScreen(manager: PluginManager) {
                     Column(Modifier.weight(1f)) {
                         Text("安全模式", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            if (state.safeMode) "外部插件已暂停，退出后按开关状态恢复。" else "临时暂停全部外部插件，保留各自的开关状态。",
+                            if (state.safeMode) "外部模板与 Skill 已暂停，退出后按开关状态恢复。" else "暂停外部模板与 Skill，保留各自的开关状态。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -215,11 +219,11 @@ internal fun PluginScreen(manager: PluginManager) {
                 TextButton(
                     enabled = enabled && state.plugins.any { !it.builtIn && it.enabled },
                     onClick = { runAction { manager.disableExternal() } },
-                ) { Text("禁用全部外部插件") }
+                ) { Text("禁用外部模板") }
                 TextButton(
                     enabled = enabled && state.plugins.any { it.enabled },
                     onClick = { runAction { manager.disableAll() } },
-                ) { Text("禁用所有插件") }
+                ) { Text("禁用全部模板") }
                 TextButton(onClick = { guide = true }) { Text("插件开发说明") }
             }
         }

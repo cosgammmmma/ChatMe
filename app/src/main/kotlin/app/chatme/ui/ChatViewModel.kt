@@ -81,11 +81,13 @@ class ChatViewModel internal constructor(
     afterReplyCommit: suspend () -> Unit = {},
     afterDocxScan: suspend () -> Unit = {},
     internal val tools: app.chatme.net.ToolRegistry = app.chatme.net.builtInTools,
+    private val skillAccess: SkillAccess? = null,
 ) : ViewModel() {
     constructor(app: ChatMeApp) : this(app.db, ProviderAdapter(app.db, app.api, app.keys::get), {
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
             .joinToString("；") { "${it.providerName}：${it.detail}" }
-    }, File(app.filesDir, "picked"), { app.storageReady.await() })
+    }, File(app.filesDir, "picked"), { app.storageReady.await() },
+        skillAccess = SkillAccess(app.skills.state, app.extensions.active))
 
     private val _state = MutableStateFlow(ChatState(restoreEpoch = db.admission.restored.value))
     private val catalogState = MutableStateFlow<CatalogSnapshot?>(null)
@@ -113,13 +115,23 @@ class ChatViewModel internal constructor(
         saveInput = { id, selection, input -> db.saveDraft(selection.draftWrite(id, input.text, input.files)) },
     )
 
-    internal val hostModels = HostModelService(db, adapter, state)
+    internal val skillLibrary = skillAccess?.library
+    internal val hostModels = HostModelService(db, adapter, state, skillAccess)
     private val streamer = ChatPipeline(app.chatme.data.RoomReplyStore(db), adapter, viewModelScope,
         replyProjection(db.admission), afterReplyCommit)
-    private val requests = ChatRequests(streamer, db, tools, adapter, pickedDir, _state, sessionProjection(db.admission))
+    private val requests = ChatRequests(streamer, db, tools, adapter, pickedDir, _state, skillAccess, sessionProjection(db.admission))
 
     init {
         windows.add(this)
+        if (skillAccess != null) viewModelScope.launch {
+            skillAccess.availability.collect {
+                _state.update { current ->
+                    val selected = current.skillSelection
+                    if (selected == null || skillAccess.valid(selected)) current
+                    else current.copy(skillSelection = null, notice = "技能已停用或变更，已清除本次选择")
+                }
+            }
+        }
         var epoch = db.admission.restored.value
         viewModelScope.launch {
             db.admission.restored.collect { current ->
@@ -128,7 +140,7 @@ class ChatViewModel internal constructor(
                     inputs.clear()
                     try {
                         val visible = _state.value.sessionKey
-                        _state.update { it.copy(loading = true, restoreEpoch = current) }
+                        _state.update { it.copy(loading = true, restoreEpoch = current, skillSelection = null) }
                         val ids = db.chat().allConversations().mapTo(hashSetOf()) { it.id }
                         deletedSessions.removeAll(ids)
                         if (_state.value.sessionKey == visible) {
@@ -742,6 +754,18 @@ class ChatViewModel internal constructor(
     fun stop() = streamer.stop(activeRun.value)
     internal fun stop(expected: app.chatme.data.ReplyRun?) = streamer.stop(expected)
     internal fun retrySave(row: MessageEntity) = streamer.retrySave(row)
+
+    internal fun chooseSkills(owner: Any, entries: List<app.chatme.skills.SkillEntry>, keep: Boolean) {
+        val selected = entries.takeIf { it.isNotEmpty() }?.let { SkillSelection(it.toList(), keep) }
+        _state.update {
+            when {
+                owner !== it.sessionInstance || it.loading || it.recovering || it.sending || streamer.isSending -> it
+                selected == null -> it.copy(skillSelection = null)
+                skillAccess?.valid(selected) != true -> it.copy(notice = "技能不可用或超出上限，请重新选择")
+                else -> it.copy(skillSelection = selected, notice = "")
+            }
+        }
+    }
 
     internal fun toggleTool(id: String) = _state.update {
         val enabled = it.enabledTools
