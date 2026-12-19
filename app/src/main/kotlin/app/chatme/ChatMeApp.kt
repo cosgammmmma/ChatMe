@@ -2,26 +2,24 @@ package app.chatme
 
 import android.app.Application
 import app.chatme.data.AppDb
+import app.chatme.data.recoverStorage
+import app.chatme.documents.ensurePdfBoxInit
 import app.chatme.net.Api
 import app.chatme.secure.Keys
-import app.chatme.data.recoverStorage
 import app.chatme.ui.Appearance
-import app.chatme.ui.ensurePdfBoxInit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.Deferred
 import java.io.File
-import kotlinx.coroutines.CancellationException
 
 class ChatMeApp : Application() {
     lateinit var db: AppDb
     lateinit var keys: Keys
     lateinit var appearance: Appearance
     val api = Api()
-    val extensions by lazy { ExtensionHost() }
-    val plugins by lazy { app.chatme.plugins.PluginManager(File(filesDir, "plugins"), extensions) }
     internal val skills by lazy { app.chatme.skills.SkillManager(File(noBackupFilesDir, "skills")) }
     lateinit var storageReady: Deferred<String>
 

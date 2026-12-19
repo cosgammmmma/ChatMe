@@ -1,4 +1,4 @@
-package app.chatme.ui
+package app.chatme.documents
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -39,6 +39,7 @@ internal const val DOCX_MIME = "application/vnd.openxmlformats-officedocument.wo
 internal const val MAX_DOC_CHARS = 128 * 1024
 internal const val MAX_PDF_PAGES = 100
 internal const val MAX_OCR_PAGES = 8
+internal const val MAX_PDF_IMAGE_PAGES = 4
 internal const val MAX_DOCX_ENTRIES = 512
 internal const val MAX_DOCX_ENTRY_BYTES = 8L * 1024 * 1024
 internal const val MAX_DOCX_UNCOMPRESSED_BYTES = 20L * 1024 * 1024
@@ -679,7 +680,7 @@ internal suspend fun inspectPdf(
             )
         }
         PdfMode.IMAGES -> {
-            require(selected.size <= MAX_FILES) { "图片发模型每次最多 $MAX_FILES 页，请缩小页码范围" }
+            require(selected.size <= MAX_PDF_IMAGE_PAGES) { "图片发模型每次最多 $MAX_PDF_IMAGE_PAGES 页，请缩小页码范围" }
             val dir = requireNotNull(pickedDir) { "缺少私有附件目录，无法导出页面图片" }
             check(dir.isDirectory || dir.mkdirs()) { "无法创建附件目录" }
             val created = mutableListOf<String>()

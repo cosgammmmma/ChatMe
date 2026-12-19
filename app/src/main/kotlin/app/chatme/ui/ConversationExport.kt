@@ -18,25 +18,21 @@ internal data class ExportDocument(val fileName: String, val content: String, va
 // Retain only while the picker is open. Never put chat content into saved instance state.
 internal class PendingExport {
     private var document by androidx.compose.runtime.mutableStateOf<ExportDocument?>(null)
-    var owner: ActionRequest? = null
-        private set
     val busy get() = document != null
 
-    fun begin(value: ExportDocument, request: ActionRequest?) {
+    fun begin(value: ExportDocument) {
         check(!busy) { "已有导出任务" }
         document = value
-        owner = request
     }
 
-    fun take(state: ChatState, registry: app.chatme.core.ExtensionRegistry): ExportDocument? {
-        val result = document?.takeIf { owner?.valid(state, registry) != false }
+    fun take(): ExportDocument? {
+        val result = document
         clear()
         return result
     }
 
     fun clear() {
         document = null
-        owner = null
     }
 }
 
@@ -47,9 +43,7 @@ internal class ExportSnapshot(
     private val prompt: String,
     private val branch: BranchExport,
 ) {
-    fun visibleBranch() = app.chatme.core.ConversationSnapshot(
-        title, branch.messages.map { app.chatme.core.MessageSnapshot(it.role, it.text) },
-    )
+    fun visibleBranch(): BranchExport = branch
 
     fun format(format: BuiltInFormat, exportedAt: Long = System.currentTimeMillis()): ExportDocument {
         val content = when (format) {

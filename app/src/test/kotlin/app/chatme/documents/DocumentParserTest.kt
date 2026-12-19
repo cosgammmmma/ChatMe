@@ -1,4 +1,4 @@
-package app.chatme.ui
+package app.chatme.documents
 
 import app.chatme.data.MAX_FILE_BYTES
 

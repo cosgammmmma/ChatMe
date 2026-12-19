@@ -17,9 +17,6 @@ class MainActivity : ComponentActivity() {
         val app = application as ChatMeApp
         setContent {
             LaunchedEffect(Unit) {
-                val safe = intent.action == "$packageName.action.SAFE_MODE"
-                if (safe) intent.action = android.content.Intent.ACTION_MAIN
-                app.plugins.start(safe)
                 app.skills.start()
             }
             val dark = app.appearance.mode.isDark(isSystemInDarkTheme())

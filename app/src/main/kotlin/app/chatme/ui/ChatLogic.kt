@@ -1,19 +1,28 @@
 package app.chatme.ui
 
+import app.chatme.core.ModelResolver
+import app.chatme.core.ModelTarget
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.BranchInfo
-import app.chatme.data.ConversationEntity
 import app.chatme.data.ChatDefaults
 import app.chatme.data.ChatParameters
-import app.chatme.data.MODEL_NAME_TOKEN
+import app.chatme.data.ConversationEntity
 import app.chatme.data.MessageEntity
 import app.chatme.data.ModelEntity
 import app.chatme.data.PromptEntity
 import app.chatme.data.ProviderEntity
 import app.chatme.data.RouteCaseEntity
 import app.chatme.data.RouteModeEntity
-import app.chatme.data.compilePrompts
 import app.chatme.data.gearsOf as dataGearsOf
+import app.chatme.domain.ContextBuilder
+import app.chatme.domain.RouteModelResolver
+import app.chatme.domain.defaultSystemPromptFor
+import app.chatme.domain.includedHistory as domainIncludedHistory
+import app.chatme.domain.includedHistoryIdsForContext as domainIncludedHistoryIdsForContext
+import app.chatme.domain.resolveSelectionIssue as domainResolveSelectionIssue
+import app.chatme.domain.resolveSystemPrompt as domainResolveSystemPrompt
+import app.chatme.domain.selectionIssue as domainSelectionIssue
+import app.chatme.domain.trimHistoryForContext as domainTrimHistoryForContext
 import app.chatme.net.ChatImage
 import app.chatme.net.ChatTurn
 import java.util.UUID
@@ -54,6 +63,10 @@ data class ChatState(
     val sessionInstance: Any = Any(),
     val skillSelection: SkillSelection? = null,
 ) {
+    /** Unified single-target view of the current model selection. */
+    val modelTarget: ModelTarget
+        get() = ModelTarget(providerId = providerId, modelId = model?.id, effort = effort)
+
     val routeMode: RouteModeEntity?
         get() = routeModeId?.let { id -> routeModes.firstOrNull { it.id == id } }
     val routeCases: List<RouteCaseEntity>
@@ -118,79 +131,71 @@ internal fun ChatState.withDefaults(catalog: CatalogSnapshot): ChatState {
     val effort = route?.effort ?: defaults.effort
     if (model == null || provider == null || effort !in dataGearsOf(model) ||
         (route != null && (route.providerId != provider.id || catalog.modes.none { it.id == route.modeId }))) {
-        return copy(providerId = null, providerName = "", model = null, models = emptyList(), effort = "default",
-            routeModeId = null, routeCaseId = null, notice = "默认模型或档位已不可用，请重新选择")
+        return copy(
+            providerId = null, providerName = "", model = null, models = emptyList(), effort = "default",
+            routeModeId = null, routeCaseId = null, notice = "默认模型或档位已不可用，请重新选择",
+        )
     }
-    return copy(providerId = provider.id, providerName = provider.name, model = model, effort = effort,
+    return copy(
+        providerId = provider.id, providerName = provider.name, model = model, effort = effort,
         models = catalog.models.filter { it.providerId == provider.id }, routeModeId = route?.modeId,
-        routeCaseId = route?.id, routeModes = catalog.modes, allRouteCases = catalog.cases, notice = "")
+        routeCaseId = route?.id, routeModes = catalog.modes, allRouteCases = catalog.cases, notice = "",
+    )
 }
 
-internal fun applyCatalogSnapshot(state: ChatState, catalog: CatalogSnapshot): ChatState = when {
-    state.loading -> state.copy(
+internal fun applyCatalogSnapshot(
+    state: ChatState,
+    catalog: CatalogSnapshot,
+    resolver: ModelResolver = RouteModelResolver(
+        state.routeModeId, state.routeCaseId, catalog.modes, catalog.cases, catalog.providers, catalog.models,
+    ),
+): ChatState {
+    if (state.loading) {
+        return state.copy(
+            providers = catalog.providers,
+            routeModes = catalog.modes,
+            allRouteCases = catalog.cases,
+        )
+    }
+    val resolution = resolver.resolve(state.modelTarget)
+    val resolvedProvider = resolution.target.providerId?.let { pid -> catalog.providers.firstOrNull { it.id == pid } }
+    val resolvedModel = resolution.target.modelId?.let { mid -> catalog.models.firstOrNull { it.id == mid } }
+    val resolvedEffort = resolution.target.effort
+    val issue = if (state.routeModeId != null) resolution.issue else selectionIssue(resolvedModel, resolvedEffort)
+    val changed = state.model != resolvedModel ||
+        state.providerId != resolution.target.providerId ||
+        state.effort != resolvedEffort ||
+        state.providerName != resolvedProvider?.name.orEmpty() ||
+        (state.routeModeId != null && (
+            state.routeMode != catalog.modes.firstOrNull { it.id == state.routeModeId } ||
+                state.routeCase != state.routeCaseId?.let { cid -> catalog.cases.firstOrNull { it.modeId == state.routeModeId && it.id == cid } }
+            ))
+    return state.copy(
         providers = catalog.providers,
         routeModes = catalog.modes,
         allRouteCases = catalog.cases,
+        providerId = resolution.target.providerId,
+        providerName = resolvedProvider?.name.orEmpty(),
+        model = resolvedModel,
+        models = catalog.models.filter { it.providerId == resolution.target.providerId },
+        effort = resolvedEffort,
+        notice = if (changed) issue else state.notice,
     )
-    state.routeModeId != null -> {
-        val mode = catalog.modes.firstOrNull { it.id == state.routeModeId }
-        val routeCase = state.routeCaseId?.let { cid ->
-            catalog.cases.firstOrNull { it.modeId == state.routeModeId && it.id == cid }
-        }
-        val resolvedProvider = routeCase?.let { rc -> catalog.providers.firstOrNull { it.id == rc.providerId } }
-        val resolvedModel = routeCase?.let { rc -> catalog.models.firstOrNull { it.id == rc.modelId } }
-        val resolvedEffort = routeCase?.effort ?: state.effort
-        val issue = resolveSelectionIssue(
-            state.routeModeId, state.routeCaseId, mode, routeCase, resolvedProvider, resolvedModel, resolvedEffort,
-        )
-        val changed = state.model != resolvedModel ||
-            state.providerId != routeCase?.providerId ||
-            state.effort != resolvedEffort ||
-            state.routeMode != mode ||
-            state.routeCase != routeCase ||
-            (state.providerName != resolvedProvider?.name.orEmpty())
-        state.copy(
-            providers = catalog.providers,
-            routeModes = catalog.modes,
-            allRouteCases = catalog.cases,
-            providerId = routeCase?.providerId,
-            providerName = resolvedProvider?.name.orEmpty(),
-            model = resolvedModel,
-            models = catalog.models.filter { it.providerId == routeCase?.providerId },
-            effort = resolvedEffort,
-            notice = if (changed) issue else state.notice,
-        )
-    }
-    else -> {
-        val selected = state.model?.let { old -> catalog.models.firstOrNull { it.id == old.id } }
-        val provider = state.providerId?.let { pid -> catalog.providers.firstOrNull { it.id == pid } }
-        state.copy(
-            providers = catalog.providers,
-            routeModes = catalog.modes,
-            allRouteCases = catalog.cases,
-            providerName = provider?.name.orEmpty(),
-            model = selected,
-            models = catalog.models.filter { it.providerId == state.providerId },
-            notice = if (state.model != selected) selectionIssue(selected, state.effort) else state.notice,
-        )
-    }
 }
 
-internal fun currentSelectionIssue(state: ChatState): String = if (state.routeModeId != null) {
-    val provider = state.providerId?.let { pid -> state.providers.firstOrNull { it.id == pid } }
-    resolveSelectionIssue(
-        state.routeModeId, state.routeCaseId, state.routeMode, state.routeCase, provider, state.model, state.effort,
-    )
+internal fun currentSelectionIssue(
+    state: ChatState,
+    resolver: ModelResolver = RouteModelResolver(
+        state.routeModeId, state.routeCaseId, state.routeModes, state.allRouteCases, state.providers, state.models,
+    ),
+): String = if (state.routeModeId != null) {
+    resolver.resolve(state.modelTarget).issue
 } else {
     selectionIssue(state.model, state.effort)
 }
 
-internal fun selectionIssue(model: ModelEntity?, effort: String): String = when {
-    model == null -> "原模型不可用或尚未选择，请选择模型"
-    model.removed -> "供应商已不再列出 ${model.displayName}，请重新选择模型"
-    effort !in dataGearsOf(model) -> "保存的档位 $effort 已不可用，请重新选择档位"
-    else -> ""
-}
+internal fun selectionIssue(model: ModelEntity?, effort: String): String =
+    domainSelectionIssue(model, effort)
 
 internal fun resolveSelectionIssue(
     routeModeId: String?,
@@ -200,57 +205,26 @@ internal fun resolveSelectionIssue(
     provider: ProviderEntity?,
     model: ModelEntity?,
     effort: String,
-): String {
-    if (routeModeId == null) return selectionIssue(model, effort)
-    if (routeMode == null) return "保存的自定义模式已删除，请重新选择模型或模式"
-    if (routeCaseId == null || routeCase == null) return "保存的路由情况已不存在，请切换情况或重新选择模型"
-    if (provider == null) return "路由情况「${routeCase.caseName}」对应的供应商已删除，请修改模式或重新选择模型"
-    val base = selectionIssue(model, effort)
-    return if (base.isEmpty()) "" else "路由情况「${routeCase.caseName}」：$base"
-}
+): String = domainResolveSelectionIssue(routeModeId, routeCaseId, routeMode, routeCase, provider, model, effort)
 
 internal fun resolveSystemPrompt(
     model: ModelEntity,
     conversationPrompt: String,
     globalPrompt: String,
     prompts: List<PromptEntity> = emptyList(),
-): String {
-    val conv = conversationPrompt.trim()
-    if (conv.isNotEmpty()) return conv.replace(MODEL_NAME_TOKEN, model.displayName)
-    val global = globalPrompt.trim()
-    if (global.isNotEmpty()) return global.replace(MODEL_NAME_TOKEN, model.displayName)
-    if (prompts.isNotEmpty()) return compilePrompts(prompts, model.displayName)
-    return "你是 meme，当前模型是 ${model.displayName}。"
-}
+): String = domainResolveSystemPrompt(model, conversationPrompt, globalPrompt, prompts)
 
-internal fun includedHistory(path: List<MessageEntity>): List<MessageEntity> {
-    val failed = path.filter {
-        it.role == "assistant" && (
-            it.status in setOf("failed", "interrupted", "streaming") ||
-                (it.status == "stopped" && it.text.isEmpty())
-            )
-    }
-    val excluded = failed.flatMap { listOfNotNull(it.id, it.parentId) }.toSet()
-    return path.filter { (it.text.isNotEmpty() || it.role == "user") && it.id !in excluded }
-}
+internal fun includedHistory(path: List<MessageEntity>): List<MessageEntity> =
+    domainIncludedHistory(path)
 
-internal fun trimHistoryForContext(included: List<MessageEntity>, maxMessages: Int?): List<MessageEntity> {
-    if (maxMessages == null || maxMessages <= 0) return included
-    if (included.size <= maxMessages) return included
-    val sliced = included.takeLast(maxMessages)
-    // Drop leading assistant messages so protocols requiring a user-first turn (Anthropic/Gemini) stay valid.
-    return sliced.dropWhile { it.role != "user" }
-}
+internal fun trimHistoryForContext(included: List<MessageEntity>, maxMessages: Int?): List<MessageEntity> =
+    domainTrimHistoryForContext(included, maxMessages)
 
 internal fun includedHistoryIdsForContext(
     path: List<MessageEntity>,
     maxContextMessages: Int?,
     reserveForNewUser: Boolean = false,
-): Set<String> {
-    val limit = if (reserveForNewUser) maxContextMessages?.let { (it - 1).coerceAtLeast(0) } else maxContextMessages
-    if (limit == 0) return emptySet()
-    return trimHistoryForContext(includedHistory(path), limit).map { it.id }.toSet()
-}
+): Set<String> = domainIncludedHistoryIdsForContext(path, maxContextMessages, reserveForNewUser)
 
 internal fun requestHistoryForPath(
     model: ModelEntity,
@@ -259,7 +233,7 @@ internal fun requestHistoryForPath(
     systemPrompt: String? = null,
     maxContextMessages: Int? = null,
 ): List<ChatTurn> {
-    val prompt = if (systemPrompt == null) "你是 meme，当前模型是 ${model.displayName}。" else systemPrompt.trim()
+    val prompt = if (systemPrompt == null) defaultSystemPromptFor(model) else systemPrompt.trim()
     val selected = trimHistoryForContext(includedHistory(path), maxContextMessages)
     val head = if (prompt.isEmpty()) emptyList() else listOf(ChatTurn("system", prompt))
     return head +
@@ -285,7 +259,7 @@ internal fun requestHistory(
 ): List<ChatTurn> {
     val priorLimit = maxContextMessages?.let { (it - 1).coerceAtLeast(0) }
     val priorTurns = if (priorLimit == 0) {
-        val prompt = if (systemPrompt == null) "你是 meme，当前模型是 ${model.displayName}。" else systemPrompt.trim()
+        val prompt = if (systemPrompt == null) defaultSystemPromptFor(model) else systemPrompt.trim()
         if (prompt.isEmpty()) emptyList() else listOf(ChatTurn("system", prompt))
     } else {
         requestHistoryForPath(model, messages, attachments, systemPrompt, priorLimit)

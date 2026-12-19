@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import app.chatme.documents.*
+
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject

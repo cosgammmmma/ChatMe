@@ -8,8 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.MoreHoriz
-import app.chatme.core.ExtensionRegistry
-import app.chatme.core.ExtensionPoint
+import app.chatme.documents.PdfMode
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -128,11 +127,7 @@ private fun isImageUri(context: Context, uri: Uri): Boolean {
 
 @Composable
 internal fun ChatScreen(
-    hostModels: HostModelService,
-    activeRegistry: kotlinx.coroutines.flow.StateFlow<app.chatme.plugins.PluginState>,
     pendingExport: PendingExport,
-    extensions: ExtensionRegistry,
-    onInsert: (ActionPreview) -> Unit,
     state: ChatState,
     modifier: Modifier = Modifier,
     onSend: () -> Unit,
@@ -175,11 +170,7 @@ internal fun ChatScreen(
     var deletingMessage by remember { mutableStateOf<MessageEntity?>(null) }
     var editingPrompt by remember { mutableStateOf(false) }
     var promptDraft by remember { mutableStateOf("") }
-    val actions = remember(extensions) { extensions.entries.filter { it.point == ExtensionPoint.MESSAGE } }
-    val formats = remember(extensions) { extensions.entries.filter { it.point == ExtensionPoint.EXPORT } }
-    var exportingDialog by remember(state.sessionKey, extensions) { mutableStateOf(false) }
-    var selectedMessage by remember(state.sessionKey, extensions, state.currentLeafId) { mutableStateOf<String?>(null) }
-    var request by remember(state.sessionKey, extensions, state.currentLeafId) { mutableStateOf<ActionRequest?>(null) }
+    var exportingDialog by remember(state.sessionKey) { mutableStateOf(false) }
 
     val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
         val source = imageSession ?: return@rememberLauncherForActivityResult
@@ -209,23 +200,20 @@ internal fun ChatScreen(
     }
     var formatting by remember { mutableStateOf(false) }
     val saveDocument = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val owner = pendingExport.owner
-        val document = pendingExport.take(state, activeRegistry.value.registry)
+        val document = pendingExport.take()
         if (result.resultCode != android.app.Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val uri = result.data?.data ?: return@rememberLauncherForActivityResult
         if (document == null) {
             Toast.makeText(context, "导出已中断，请重新选择格式", Toast.LENGTH_SHORT).show()
         } else {
             scope.launch {
-                val message = writeUtf8ToUri(context, uri, document.content) {
-                    owner == null || hostModels.valid(owner, activeRegistry.value)
-                }
+                val message = writeUtf8ToUri(context, uri, document.content) { true }
                 Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             }
         }
     }
-    fun save(document: ExportDocument, owner: ActionRequest? = null) {
-        pendingExport.begin(document, owner)
+    fun save(document: ExportDocument) {
+        pendingExport.begin(document)
         saveDocument.launch(android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(android.content.Intent.CATEGORY_OPENABLE)
             type = document.mime
@@ -482,14 +470,6 @@ internal fun ChatScreen(
                                             },
                                         ) {
                                             Icon(Icons.Default.Refresh, retryLabel, Modifier.size(18.dp))
-                                        }
-                                    }
-                                    if (actions.isNotEmpty()) {
-                                        IconButton(
-                                            enabled = canMutateHistory,
-                                            onClick = { selectedMessage = message.id },
-                                        ) {
-                                            Icon(Icons.Default.MoreHoriz, "消息操作", Modifier.size(18.dp))
                                         }
                                     }
                                     IconButton(
@@ -855,31 +835,6 @@ internal fun ChatScreen(
             dismissButton = { TextButton(onClick = { editingPrompt = false }) { Text("取消") } },
         )
     }
-    selectedMessage?.let { messageId ->
-        MessageActionPicker(actions, onChoose = {
-            selectedMessage = null
-            request = ActionRequest(extensions, it, state, messageId)
-        }, dismiss = { selectedMessage = null })
-    }
-    request?.let { action ->
-        if (action.valid(state, extensions)) {
-            ActionDialog(action, hostModels, activeRegistry, confirm = { preview ->
-                request = null
-                if (action.entry.point == ExtensionPoint.MESSAGE) {
-                    onInsert(preview)
-                } else {
-                    try {
-                        save(preview.document(), action)
-                    } catch (e: Exception) {
-                        pendingExport.clear()
-                        Toast.makeText(context, "无法选择文件：${e.message}", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }, dismiss = { request = null })
-        } else {
-            LaunchedEffect(action) { request = null }
-        }
-    }
     if (exportingDialog) {
         AlertDialog(
             onDismissRequest = { exportingDialog = false },
@@ -907,17 +862,6 @@ internal fun ChatScreen(
                                 }
                             }
                         }) { Text(format.label) }
-                    }
-                    formats.forEach { format ->
-                        TextButton(onClick = {
-                            exportingDialog = false
-                            request = ActionRequest(extensions, format, state)
-                        }) {
-                            Column {
-                                Text("${format.name} (.${format.extension})")
-                                Text(format.id, style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
                     }
                 }
             },

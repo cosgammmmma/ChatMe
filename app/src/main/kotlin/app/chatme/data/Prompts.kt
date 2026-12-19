@@ -10,7 +10,8 @@ import kotlinx.coroutines.flow.Flow
 
 const val SYSTEM_PROMPT_ID = 1L
 const val MODEL_NAME_TOKEN = "{模型显示名称}"
-const val DEFAULT_SYSTEM_TEXT = "你是 meme，当前模型是 $MODEL_NAME_TOKEN。"
+const val DEFAULT_SYSTEM_TEXT =
+    "你是恰米（ChatMe），一个可靠、直白、乐于帮忙的手机 AI 助手，当前使用的模型是 $MODEL_NAME_TOKEN。请优先用清晰易懂的语言直接回答用户问题；不确定时如实说明，不编造事实。"
 
 @Entity(tableName = "prompts")
 data class PromptEntity(

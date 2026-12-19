@@ -1,12 +1,10 @@
 package app.chatme.ui
 
 import app.chatme.net.ChatTurn
-import app.chatme.plugins.PluginState
 import app.chatme.skills.SkillEntry
 import app.chatme.skills.SkillState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 
 private fun estimatedTokensForBytes(bytes: Int) = (bytes + 2) / 3
@@ -61,18 +59,16 @@ internal fun ChatState.afterSkillUse(snapshot: ChatState): SkillSelection? =
 // Check the live state also at transport admission, including a tool continuation.
 internal class SkillAccess(
     val library: StateFlow<SkillState>,
-    private val plugins: StateFlow<PluginState>? = null,
 ) {
-    val availability: Flow<Unit> =
-        if (plugins == null) library.map { Unit } else library.combine(plugins) { _, _ -> Unit }
+    val availability: Flow<Unit> = library.map { Unit }
 
     fun valid(selected: SkillSelection): Boolean {
         val current = library.value
-        if (!current.ready || !current.active || !selected.withinLimit || plugins?.value?.safeMode == true) return false
+        if (!current.ready || !current.active || !selected.withinLimit) return false
         return selected.entries.all { wanted -> wanted.enabled && current.entries.any { it === wanted } }
     }
 
     fun validate(selected: SkillSelection) {
-        check(valid(selected) && plugins?.value?.ready != false) { "技能已变化或已暂停，请重新选择后发送" }
+        check(valid(selected)) { "技能已变化或已暂停，请重新选择后发送" }
     }
 }

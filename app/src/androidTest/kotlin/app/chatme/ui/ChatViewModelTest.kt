@@ -17,6 +17,8 @@ import app.chatme.data.RouteModeInput
 import app.chatme.data.deleteRouteMode
 import app.chatme.data.saveGlobalSystemPrompt
 import app.chatme.data.saveRouteMode
+import app.chatme.documents.DOCX_MIME
+import app.chatme.documents.PdfMode
 import app.chatme.net.Api
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -351,51 +353,6 @@ class ChatViewModelTest {
                 }
             }
         } finally { resume.complete(Unit) }
-    }
-
-    @Test fun pluginPreviewAndLateUsageCannotCrossRestore(): Unit = runBlocking {
-        open("a")
-        val host = app.chatme.ExtensionHost()
-        check(!host.active.value.ready && host.active.value.registry.entries.isEmpty())
-        val manager = app.chatme.plugins.PluginManager(pickedDir, host)
-        manager.start()
-        check(host.active.value.ready)
-        val registry = host.active.value.registry
-        val entry = registry.entries.single { it.point == app.chatme.core.ExtensionPoint.MESSAGE }
-        val message = app.chatme.data.MessageEntity("q", "a", null, "user", "hello", 1, true)
-        val chat = kotlinx.coroutines.flow.MutableStateFlow(vm.state.value.copy(currentLeafId = "q", messages = listOf(message)))
-        val service = HostModelService(db, ProviderAdapter(db, api) { "test-key" }, chat)
-        fun preview() = ActionRequest(registry, entry, chat.value, "q").render()
-        val target = service.choices().first()
-        val old = preview()
-        val received = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val release = java.util.concurrent.CountDownLatch(1)
-        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
-                received.complete(Unit)
-                check(release.await(10, TimeUnit.SECONDS))
-                return MockResponse().setHeader("Content-Type", "text/event-stream")
-                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
-            }
-        }
-        val flight = kotlinx.coroutines.coroutineScope {
-            val task = async(Dispatchers.IO) { runCatching { service.invoke(old, target, host.active) } }
-            try {
-                withTimeout(5000) { received.await() }
-                vm.restoreBackup(app.chatme.data.serializeKeylessBackup(app.chatme.data.exportKeylessBackup(db)))
-            } finally { release.countDown() }
-            task.await()
-        }
-        assertTrue(flight.exceptionOrNull() is IllegalStateException)
-        assertNull(service.lastUsage())
-        assertTrue(runCatching { service.invoke(old, target, host.active) }.isFailure)
-        assertEquals(1, server.requestCount)
-        assertNull(service.lastUsage())
-        withTimeout(5000) { vm.state.first { it.restoreEpoch == 1L && !it.loading } }
-        chat.value = chat.value.copy(restoreEpoch = vm.state.value.restoreEpoch)
-        assertNull(old.appendTo(chat.value, registry))
-        assertEquals(service.invoke(preview(), target, host.active).usage, service.lastUsage())
-        assertEquals(2, server.requestCount)
     }
 
     @Test fun startupRestoresLastOpenedBeforeDraftAndNewChatUsesDefaults() = runBlocking {
@@ -1226,7 +1183,7 @@ class ChatViewModelTest {
         withContext(Dispatchers.Main) { vm.editDraft("一"); vm.send() }
         waitFor { !it.sending && it.messages.size == 2 }
         val req1 = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
-        assertEquals("你是 meme，当前模型是 模型一。", req1.getJSONArray("messages").getJSONObject(0).getString("content"))
+        assertEquals(app.chatme.data.DEFAULT_SYSTEM_TEXT.replace(app.chatme.data.MODEL_NAME_TOKEN, "模型一"), req1.getJSONArray("messages").getJSONObject(0).getString("content"))
 
         // 2. Global prompt applies when conversation prompt is empty
         saveGlobalSystemPrompt(db, "全局助手指令")

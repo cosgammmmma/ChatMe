@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import app.chatme.documents.*
+
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri

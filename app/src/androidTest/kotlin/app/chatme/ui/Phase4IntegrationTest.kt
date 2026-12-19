@@ -391,7 +391,7 @@ class Phase4IntegrationTest {
     }
 
     @Test fun exhaustedReplayBudgetStopsBeforeSecondRequest() = runBlocking {
-        db.models().upsert(listOf(model.copy(contextWindow = 175)))
+        db.models().upsert(listOf(model.copy(contextWindow = 237)))
         requestCalculation(1)
         startCalculation()
         val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
@@ -493,112 +493,6 @@ class Phase4IntegrationTest {
         assertTrue(end.notice.contains("上限"))
         assertEquals(3, Regex("calculator").findAll(end.messages.last().toolTrace).count())
         assertEquals(4, server.requestCount)
-    }
-
-    @Test fun pluginRetryDiscardsLateReplyAndConfigurationChanges() = runBlocking {
-        val host = app.chatme.ExtensionHost()
-        check(!host.active.value.ready && host.active.value.registry.entries.isEmpty())
-        val manager = app.chatme.plugins.PluginManager(File(context.cacheDir, "plugins-${UUID.randomUUID()}"), host)
-        manager.start()
-        check(host.active.value.ready)
-        val registry = host.active.value.registry
-        val entry = registry.entries.single { it.point == app.chatme.core.ExtensionPoint.MESSAGE }
-        val chat = ChatState(conversationId = "c1", sessionKey = "c1", recovering = false,
-            messages = listOf(MessageEntity("q", "c1", null, "user", "hello", 1, true)))
-        val state = MutableStateFlow(chat)
-        val preview = ActionRequest(registry, entry, chat, "q").render()
-        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
-        var attempt = 0
-        val transport = object : ModelTransport by ProviderAdapter(db, api, { "test-key" }) {
-            override suspend fun stream(
-                binding: app.chatme.data.Binding, model: ModelEntity, messages: List<app.chatme.net.ChatTurn>,
-                effort: String, options: app.chatme.net.ChatOptions, onUsage: (app.chatme.net.ChatUsage) -> Unit,
-                onReasoningDelta: (String) -> Unit, onDelta: (String) -> Unit, beforeSend: () -> Unit,
-            ): String {
-                binding.admit(db, model) { beforeSend() }
-                val n = ++attempt
-                if (n == 1) {
-                    started.complete(Unit)
-                    withContext(kotlinx.coroutines.NonCancellable) { release.await() }
-                }
-                if (n == 3) db.models().upsert(listOf(model.copy(remoteId = "changed")))
-                onUsage(app.chatme.net.ChatUsage(n, n))
-                return "reply$n"
-            }
-        }
-        val service = HostModelService(db, transport, state)
-        val choice = service.choices().single()
-        val old = async { service.invoke(preview, choice, host.active) }
-        val latest = try {
-            withTimeout(5000) { started.await() }
-            service.invoke(preview, choice, host.active)
-        } finally { release.complete(Unit) }
-        old.join()
-        assertTrue(old.isCancelled)
-        assertEquals("reply2", latest.preview.content)
-        assertEquals(latest.usage, service.lastUsage())
-        assertTrue(runCatching { service.invoke(preview, choice, host.active) }.isFailure)
-        assertEquals(latest.usage, service.lastUsage())
-        state.value = chat.copy(sessionInstance = Any())
-        assertNull(latest.preview.appendTo(state.value, registry))
-        assertTrue(runCatching { service.invoke(preview, choice, host.active) }.isFailure)
-        assertEquals(3, attempt)
-    }
-
-    @Test fun pluginUsesOnlyConfirmedTextAndCancelsWhenBindingChanges() = runBlocking {
-        val host = app.chatme.ExtensionHost()
-        check(!host.active.value.ready && host.active.value.registry.entries.isEmpty())
-        val manager = app.chatme.plugins.PluginManager(File(context.cacheDir, "plugins-${UUID.randomUUID()}"), host)
-        manager.start()
-        check(host.active.value.ready)
-        val registry = host.active.value.registry
-        val entry = registry.entries.single { it.point == app.chatme.core.ExtensionPoint.MESSAGE }
-        val message = MessageEntity("q", "c1", null, "user", "hello", 1, true)
-        val chat = ChatState(conversationId = "c1", sessionKey = "c1", recovering = false,
-            draft = "private-draft", systemPrompt = "private-prompt", currentLeafId = "q", messages = listOf(message))
-        val current = MutableStateFlow(chat)
-        val service = HostModelService(db, ProviderAdapter(db, api) { "test-key" }, current)
-        val preview = ActionRequest(registry, entry, chat, "q").render()
-        val target = service.choices().single()
-        assertEquals(0, server.requestCount)
-        val response = "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n" +
-            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":21,\"completion_tokens\":14}}\n\ndata: [DONE]\n\n"
-        fun reply() = MockResponse().setHeader("Content-Type", "text/event-stream").setBody(response)
-        server.enqueue(MockResponse().setResponseCode(500))
-        assertTrue(runCatching { service.invoke(preview, target, host.active) }.isFailure)
-        server.takeRequest(5, TimeUnit.SECONDS)
-        assertNull(service.lastUsage())
-        server.enqueue(reply())
-        val result = service.invoke(preview, target, host.active)
-        val body = org.json.JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
-        assertEquals("reasoner", body.getString("model"))
-        assertEquals(1, body.getJSONArray("messages").length())
-        assertEquals(preview.content, body.getJSONArray("messages").getJSONObject(0).getString("content"))
-        assertFalse(body.toString().contains("private-"))
-        assertFalse(body.toString().contains("test-key"))
-        assertFalse(body.has("tools"))
-        assertEquals(2048, body.getInt("max_tokens"))
-        assertTrue(result.usage.contains("输入 21 · 输出 14"))
-        assertEquals(result.usage, service.lastUsage())
-        assertEquals("changed\n\nanswer", result.preview.appendTo(chat.copy(draft = "changed"), registry))
-        assertNull(result.preview.appendTo(chat.copy(currentLeafId = "other"), registry))
-        assertEquals(chat, current.value)
-        assertTrue(db.chat().messages("c1").isEmpty())
-        for (change in listOf<suspend () -> Unit>(
-            { current.value = chat.copy(sessionKey = "other") },
-            { current.value = chat.copy(currentLeafId = "other") },
-            { manager.disableAll() },
-        )) {
-            current.value = chat
-            server.enqueue(reply().setBodyDelay(3, TimeUnit.SECONDS))
-            val task = async(Dispatchers.Default) { service.invoke(preview, target, host.active) }
-            assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
-            change()
-            withTimeout(2000) { task.join() }
-            assertTrue(task.isCancelled)
-        }
-        assertNull(result.preview.appendTo(chat, host.active.value.registry))
     }
 
     @Test

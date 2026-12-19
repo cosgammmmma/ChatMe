@@ -1,4 +1,6 @@
 package app.chatme.ui
+
+import app.chatme.documents.*
 import app.chatme.data.ProviderAdapter
 
 import app.chatme.data.cleanupUnusedFiles
@@ -87,7 +89,7 @@ class ChatViewModel internal constructor(
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
             .joinToString("；") { "${it.providerName}：${it.detail}" }
     }, File(app.filesDir, "picked"), { app.storageReady.await() },
-        skillAccess = SkillAccess(app.skills.state, app.extensions.active))
+        skillAccess = SkillAccess(app.skills.state))
 
     private val _state = MutableStateFlow(ChatState(restoreEpoch = db.admission.restored.value))
     private val catalogState = MutableStateFlow<CatalogSnapshot?>(null)
@@ -644,16 +646,6 @@ class ChatViewModel internal constructor(
                 notice(session, "保存背景提示词失败：${e.message}")
             }
         }
-    }
-
-    internal fun insertPreview(preview: ActionPreview, registry: app.chatme.core.ExtensionRegistry) {
-        val current = _state.value
-        val next = preview.appendTo(current, registry)
-        if (next == null) {
-            notice(current.sessionKey, "对话或操作已变化，请重新预览")
-            return
-        }
-        editDraft(next)
     }
 
     fun editDraft(text: String) {

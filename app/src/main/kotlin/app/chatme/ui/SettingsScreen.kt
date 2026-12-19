@@ -210,13 +210,17 @@ fun SettingsScreen(
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("服务", maxLines = 1) })
             Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("路由", maxLines = 1) })
             Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("参数", maxLines = 1) })
-            Tab(selected = tab == 4, onClick = { tab = 4 }, text = { Text("插件", maxLines = 1) })
+            Tab(selected = tab == 4, onClick = { tab = 4 }, text = { Text("技能", maxLines = 1) })
         }
         when (tab) {
             0 -> AppearanceTab(app.appearance, onCustomStyle = onCustomStyle, onOpenPrompts = onOpenPrompts)
             1 -> ProvidersAndModelsTab(app, providers, allModels)
             2 -> RouteModesTab(app, providers, allModels, routeModes, allRouteCases)
-            4 -> PluginScreen(app.plugins, app.skills, onSkills)
+            4 -> Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("技能中心", style = MaterialTheme.typography.titleMedium)
+                Text("管理内置与自定义 SKILL.md 技能。旧版 JSON v1 模板插件已移除，保留原生复制、分享与 Markdown/JSON 导出。", style = MaterialTheme.typography.bodyMedium)
+                Button(onClick = onSkills) { Text("打开技能中心") }
+            }
             else -> ParamsAndDataTab(app, savedGlobalPrompt.orEmpty(), restore) {
                 NewChatDefaults(app, providers, allModels, routeModes, allRouteCases)
             }

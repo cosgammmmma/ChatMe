@@ -3,7 +3,6 @@ package app.chatme.ui
 import app.chatme.core.SkillFormat
 import app.chatme.data.ChatParameters
 import app.chatme.data.ModelEntity
-import app.chatme.plugins.PluginState
 import app.chatme.skills.SkillEntry
 import app.chatme.skills.SkillState
 import java.io.File
@@ -16,8 +15,7 @@ class SkillSelectionTest {
     private val a = item("first", "FIRST-BODY")
     private val b = item("second", "SECOND-BODY")
     private val library = MutableStateFlow(SkillState(true, true, listOf(a, b)))
-    private val plugins = MutableStateFlow(PluginState(emptyList(), ready = true))
-    private val access = SkillAccess(library, plugins)
+    private val access = SkillAccess(library)
     private val model = ModelEntity("m", "p", "model", "model", "UNKNOWN", "unknown",
         null, null, "low,high", false, 1)
     private val use = SkillSelection(listOf(b, a), false)
@@ -43,11 +41,8 @@ class SkillSelectionTest {
         assertEquals("hello", plan(18, null).turns.last().text)
     }
 
-    @Test fun staleSnapshotsAndSafeModeCannotAuthorizeTheNextRound() {
+    @Test fun staleSnapshotsCannotAuthorizeTheNextRound() {
         access.validate(use)
-        plugins.value = PluginState(emptyList(), ready = true, safeMode = true)
-        assertFalse(access.valid(use))
-        plugins.value = PluginState(emptyList(), ready = true)
         library.value = SkillState(true, true, listOf(a, b, item("third", "new")))
         assertTrue(access.valid(use))
         library.value = library.value.copy(entries = listOf(a, b.copy(enabled = false)))

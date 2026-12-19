@@ -69,7 +69,6 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
         Text(state.notice.ifBlank { "正在恢复本地数据…" })
         return
     }
-    val extensions by app.extensions.active.collectAsState()
     val skills = vm.skillLibrary?.collectAsState()?.value
     var skillsFromChat by rememberSaveable { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
@@ -110,7 +109,7 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                     onClose = back,
                 )
                 SettingsPage.SKILLS -> SkillCenterScreen(
-                    app.skills, vm.hostModels, epoch, onBack = back, safeMode = extensions.safeMode,
+                    app.skills, vm.hostModels, epoch, onBack = back, safeMode = false,
                 )
                 SettingsPage.CUSTOM_STYLE -> CustomStyleScreen(app.appearance, onBack = back)
             }
@@ -226,18 +225,14 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                 },
             ) { padding ->
                 ChatScreen(
-                    hostModels = vm.hostModels,
-                    activeRegistry = app.extensions.active,
                     pendingExport = vm.pendingExport,
-                    extensions = extensions.registry,
-                    onInsert = { dispatch { vm.insertPreview(it, app.extensions.active.value.registry) } },
                     state = state,
                     modifier = Modifier.padding(padding).consumeWindowInsets(padding),
                     onSend = { dispatch { vm.send() } },
                     onDraft = { dispatch { vm.editDraft(it) } },
                     onStop = { vm.stop(run) },
                     tools = vm.tools.definitions,
-                    skillState = skills?.takeIf { extensions.ready && !extensions.safeMode },
+                    skillState = skills,
                     onChooseSkills = { owner, entries, keep -> dispatch { vm.chooseSkills(owner, entries, keep) } },
                     onSkillCenter = {
                         skillsFromChat = true

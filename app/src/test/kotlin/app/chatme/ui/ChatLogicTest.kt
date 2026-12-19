@@ -9,7 +9,12 @@ import app.chatme.data.ProviderEntity
 import app.chatme.data.RouteCaseEntity
 import app.chatme.data.RouteModeEntity
 import app.chatme.data.SYSTEM_PROMPT_ID
+import app.chatme.core.DefaultModelResolver
+import app.chatme.core.ModelTarget
 import app.chatme.data.compilePrompts
+import app.chatme.domain.ContextBuilder
+import app.chatme.domain.RouteModelResolver
+import app.chatme.net.ChatTurn
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -37,13 +42,27 @@ class ChatLogicTest {
             assertEquals("calculator", plan.tools.definitions.single().id)
         }
     }
-    @Test fun pluginBudgetReservesInputAndNeverTruncatesIt() {
-        val turns = ContextBuilder.plugin("你好")
+    @Test fun contextBudgetReservesInputAndNeverTruncatesIt() {
+        val turns = listOf(ChatTurn("user", "你好"))
         assertEquals(14, ContextBuilder.outputBudget(model.copy(contextWindow = 20), turns, 100))
         assertEquals(8, ContextBuilder.outputBudget(model.copy(maxOutput = 8), turns, 100))
         assertNull(ContextBuilder.outputBudget(model, turns, null))
         assertTrue(runCatching { ContextBuilder.outputBudget(model.copy(contextWindow = 6), turns, 4) }.isFailure)
-        assertTrue(runCatching { ContextBuilder.plugin("中".repeat(5500)) }.isFailure)
+    }
+
+    @Test fun modelTargetDefaultsAndRouteResolverSeamWorkCleanly() {
+        val direct = ModelTarget(providerId = "p", modelId = "m", effort = "high")
+        assertEquals(direct, DefaultModelResolver.resolve(direct).target)
+        assertEquals("", DefaultModelResolver.resolve(direct).issue)
+
+        val provider = ProviderEntity("p", "DeepSeek", "https://api.deepseek.com", "openai", 1, 1)
+        val mode = RouteModeEntity("mode1", "实验", 1, 1)
+        val rc = RouteCaseEntity("case1", "mode1", 0, "快速", "p", "m", "low")
+        val resolver = RouteModelResolver("mode1", "case1", listOf(mode), listOf(rc), listOf(provider), listOf(model))
+        val resolved = resolver.resolve(ModelTarget(effort = "default"))
+        assertEquals(ModelTarget("p", "m", "low"), resolved.target)
+        assertEquals("Model · 快速", resolved.label)
+        assertEquals("", resolved.issue)
     }
 
     private val model = ModelEntity("m", "p", "model", "Model", "UNKNOWN", "unknown",
@@ -99,7 +118,7 @@ class ChatLogicTest {
             resolveSystemPrompt(model, "   ", " 全局设定 "),
         )
         assertEquals(
-            "你是 meme，当前模型是 Model。",
+            DEFAULT_SYSTEM_TEXT.replace(app.chatme.data.MODEL_NAME_TOKEN, "Model"),
             resolveSystemPrompt(model, "", " "),
         )
         val turns = requestHistory(model, emptyList(), "hi", emptyList(), systemPrompt = "自定义系统词")
@@ -159,8 +178,9 @@ class ChatLogicTest {
             PromptEntity(2, "风格", "请简明回答。", enabled = true),
             PromptEntity(3, "停用", "不应出现", enabled = false),
         )
-        assertEquals("你是 meme，当前模型是 Model。\n\n请简明回答。", compilePrompts(prompts, "Model"))
-        assertEquals("你是 meme，当前模型是 Model。\n\n请简明回答。", resolveSystemPrompt(model, "", "", prompts))
+        val expected = "${DEFAULT_SYSTEM_TEXT.replace(app.chatme.data.MODEL_NAME_TOKEN, "Model")}\n\n请简明回答。"
+        assertEquals(expected, compilePrompts(prompts, "Model"))
+        assertEquals(expected, resolveSystemPrompt(model, "", "", prompts))
         assertEquals("全局覆盖", resolveSystemPrompt(model, "", "全局覆盖", prompts))
         assertEquals("对话覆盖 Model", resolveSystemPrompt(model, "对话覆盖 {模型显示名称}", "全局覆盖", prompts))
 

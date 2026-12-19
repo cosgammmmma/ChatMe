@@ -165,7 +165,6 @@ class SkillIntegrationTest {
     @Test fun independentTrialSendsOnlyPreviewAndKeepsChatAndUsageUntouched(): Unit = runBlocking {
         send("旧对话", selected = false)
         val dbBefore = db.chat().messages("a")
-        val before = vm.hostModels.lastUsage()
         val entry = manager.state.value.entries.single()
         val preview = SkillTrial(entry, "测试新问题", vm.state.value.restoreEpoch)
         val choice = vm.hostModels.choices().single()
@@ -179,7 +178,6 @@ class SkillIntegrationTest {
         assertTrue(instruction in turn.text)
         assertFalse("旧对话" in turn.text || "META_ONLY" in turn.text || "我的会话提示词" in turn.text)
         assertEquals(dbBefore, db.chat().messages("a"))
-        assertEquals(before, vm.hostModels.lastUsage())
         manager.setEnabled(entry, false)
         assertTrue(runCatching { vm.hostModels.trial(preview, choice) }.isFailure)
         assertTrue(sent.tryReceive().isFailure)

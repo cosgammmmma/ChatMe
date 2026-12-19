@@ -18,6 +18,10 @@ class PackageBoundaryTest {
             "data", "net", "secure" -> area == "ui" || area in features || target.startsWith("androidx.compose.") ||
                 (from.first() == "net" && area in setOf("data", "secure", "ChatMeApp")) ||
                 (from.first() == "secure" && area in setOf("net", "data"))
+            "domain" -> area == "ui" || area in features || area in setOf("secure", "ChatMeApp", "MainActivity", "*") ||
+                target.startsWith("android.") || target.startsWith("androidx.")
+            "documents" -> area == "ui" || area in features || area in setOf("secure", "net", "ChatMeApp", "MainActivity", "*") ||
+                target.startsWith("androidx.compose.")
             "runtime" -> area in features || area in setOf("ui", "data", "secure", "net", "ChatMeApp", "MainActivity", "*") ||
                 target.startsWith("android.app.") || target.startsWith("androidx.compose.")
             in features -> area in setOf("data", "secure", "ChatMeApp", "*") ||
@@ -40,8 +44,10 @@ class PackageBoundaryTest {
         if (coreModule) check(source == "app.chatme.core" || source.startsWith("app.chatme.core.")) { source }
         val controller = file == "ChatPipeline" || Regex("""\bclass\s+ChatPipeline\b""").containsMatchIn(text)
         val tools = file in setOf("Tools", "BuiltInTools", "ToolProtocol") || Regex("""\bLocalTool\s*\(""").containsMatchIn(text)
-        val runtime = controller || file in setOf("ChatLogic", "ChatRequests", "HostModelService", "Admission", "ReplyStore") ||
-            Regex("""\bclass\s+(ChatPlan|ReplyRun|HostModelService)\b""").containsMatchIn(text)
+        val runtime = controller || file in setOf(
+            "ChatLogic", "ChatPlanning", "ContextBuilder", "RouteModelResolver",
+            "ChatRequests", "HostModelService", "Admission", "ReplyStore",
+        ) || Regex("""\bclass\s+(ChatPlan|ReplyRun|HostModelService)\b""").containsMatchIn(text)
         val bad = reference.findAll(text).map { it.value }.filter { target ->
             target != source && (forbidden(source, target) ||
                 ((source == "app.chatme.data" || source.startsWith("app.chatme.data.")) && target.startsWith("app.chatme.net.") &&
@@ -86,6 +92,9 @@ class PackageBoundaryTest {
         blocked("ChatPipeline", "ui", "val state: ChatState")
         blocked("ChatPipeline", "ui", "import app.chatme.net.builtInTools as tools")
         blocked("ChatLogic", "ui", "class ChatPlan(val key: String)")
+        blocked("ChatPlanning", "domain", "val ui: app.chatme.ui.ChatState")
+        blocked("ContextBuilder", "domain", "import android.content.Context")
+        blocked("DocumentParser", "documents", "import app.chatme.ui.PendingFile")
         blocked("Moved", "other", "class ReplyRun(val keyReader: (String) -> String?)")
         blocked("Moved", "other", "class ChatPipeline(val db: AppDb)")
         blocked("Tools", "net", "val read = keys::get")
@@ -100,16 +109,18 @@ class PackageBoundaryTest {
     }
 
     @Test fun catchesImportsAndQualifiedReferencesWithoutBlockingContracts() {
-        val cases = mapOf(
+        val cases = listOf(
             "data" to "app.chatme.ui.Screen",
+            "domain" to "app.chatme.ui.ChatScreen",
+            "domain" to "app.chatme.secure.Keys",
+            "documents" to "app.chatme.ui.ChatScreen",
+            "documents" to "app.chatme.net.Api",
             "runtime" to "app.chatme.features.translate.Engine",
             "runtime.chat" to "app.chatme.ui.Screen",
             "features.translate" to "app.chatme.features.quote.Action",
             "plugins.example" to "app.chatme.data.ChatDao",
             "plugins" to "app.chatme.secure.Keys",
             "skills" to "app.chatme.data.ChatDao",
-            "skills" to "app.chatme.plugins.PluginManager",
-            "data" to "app.chatme.skills.SkillManager",
             "builtin.example" to "app.chatme.ui.ChatViewModel",
             "core" to "androidx.room.Room",
         )
@@ -118,6 +129,5 @@ class PackageBoundaryTest {
             assertEquals(listOf(target), violations(header + "import $target as Alias"))
             assertEquals(listOf(target), violations(header + "val value: $target"))
         }
-        assertTrue(violations("package app.chatme.plugins\nimport app.chatme.plugins.PluginStore").isEmpty())
     }
 }
