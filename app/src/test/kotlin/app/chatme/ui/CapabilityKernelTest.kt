@@ -57,10 +57,15 @@ class CapabilityKernelTest {
     }
 
     @Test fun builtInToolsDefaultEnabledWithRiskLevels() {
-        assertEquals(setOf("calculator", "local.units", "web.fetch"), builtInTools.defaultEnabledIds)
+        assertEquals(
+            setOf("calculator", "local.units", "local.datetime", "local.checklist", "web.fetch"),
+            builtInTools.defaultEnabledIds,
+        )
         val byId = builtInTools.definitions.associateBy { it.id }
         assertEquals(RiskLevel.SAFE_LOCAL, byId.getValue("calculator").riskLevel)
         assertEquals(RiskLevel.SAFE_LOCAL, byId.getValue("local.units").riskLevel)
+        assertEquals(RiskLevel.SAFE_LOCAL, byId.getValue("local.datetime").riskLevel)
+        assertEquals(RiskLevel.SAFE_LOCAL, byId.getValue("local.checklist").riskLevel)
         assertEquals(RiskLevel.READ_NETWORK, byId.getValue("web.fetch").riskLevel)
     }
 

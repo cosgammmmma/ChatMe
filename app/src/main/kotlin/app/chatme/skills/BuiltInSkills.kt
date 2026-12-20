@@ -9,6 +9,7 @@ internal data class BuiltInSkillSpec(
     val attachmentTypes: Set<String> = emptySet(),
 )
 
+/** First-party everyday skills enabled and auto-mounted on demand by default. */
 internal val builtInSkillSpecs: List<BuiltInSkillSpec> = listOf(
     BuiltInSkillSpec(
         id = "screenshot-notice",
@@ -25,13 +26,23 @@ internal val builtInSkillSpecs: List<BuiltInSkillSpec> = listOf(
         keywords = setOf("https://", "总结网页", "网页总结", "总结链接", "看下这个链接", "帮我读网页", "联网搜索", "查一下最新", "搜一下"),
     ),
     BuiltInSkillSpec(
-        id = "travels-design",
-        keywords = setOf("众生行迹", "纸飞机", "星轨", "航空信笺", "票根", "travels-design"),
+        id = "daily-writing",
+        keywords = setOf("帮我写", "写一封", "写一段", "润色", "改写", "扩写", "缩写", "文案", "邮件草稿", "请假条", "通知文案", "回复话术", "朋友圈文案", "道歉信", "感谢信", "polish", "rewrite"),
     ),
     BuiltInSkillSpec(
-        id = "rhine-design",
-        keywords = setOf("莱茵生命", "科研终端", "奶油白", "石墨黑", "rhine-design"),
+        id = "daily-translate",
+        keywords = setOf("翻译", "译成", "翻成", "英译中", "中译英", "translate", "translation", "英文怎么说", "中文是什么意思"),
     ),
+    BuiltInSkillSpec(
+        id = "daily-summary",
+        keywords = setOf("总结一下", "帮我总结", "概括一下", "会议纪要", "重点整理", "总结这段", "划重点", "tldr", "tl;dr", "summarize"),
+    ),
+)
+
+/** Optional showcase/design sample skills kept in assets for manual import, not auto-mounted by default. */
+internal val optionalSampleSkillIds: List<String> = listOf(
+    "travels-design",
+    "rhine-design",
 )
 
 internal fun loadBuiltInSkills(readAsset: (String) -> ByteArray): List<SkillEntry> =

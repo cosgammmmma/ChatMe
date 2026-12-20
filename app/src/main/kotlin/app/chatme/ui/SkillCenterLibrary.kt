@@ -153,7 +153,8 @@ internal fun SkillLibrary(
             SkillNote("导入单个 UTF-8 编码的 SKILL.md 文件，最大 64 KiB。也可以从下方示例开始。")
         }
         item {
-            Text("设计示例", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium)
+            Text("可选示例库", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium)
+            SkillNote("以下为可选设计风格示例，不会默认自动挂载；点击可预览并按需导入。")
             SampleRow(Icons.AutoMirrored.Outlined.Send, "众生行迹", "航空信件、纸张与星轨的编辑排版", enabled) {
                 onSample("travels-design")
             }

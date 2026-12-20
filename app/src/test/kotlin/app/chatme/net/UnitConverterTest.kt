@@ -13,7 +13,7 @@ class UnitConverterTest {
         parse("""{"value":"$value","from":"$from","to":"$to"}""")
 
     @Test fun independentSelectionAndApproval(): Unit = runBlocking {
-        assertEquals(listOf("calculator", "local.units", "web.fetch"), builtInTools.definitions.map { it.id })
+        assertEquals(listOf("calculator", "local.units", "local.datetime", "local.checklist", "web.fetch"), builtInTools.definitions.map { it.id })
         assertEquals("convert_units", units.definitions.single().name)
         val args = Json.parse("""{"value":"1","from":"米","to":"厘米"}""") as Json.Obj
         for (ids in listOf(emptySet(), setOf("calculator"))) {

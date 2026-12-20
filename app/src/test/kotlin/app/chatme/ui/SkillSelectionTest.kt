@@ -114,13 +114,21 @@ class SkillSelectionTest {
         val assetsRoot = File(System.getProperty("chatme.root")!!, "app/src/main/assets")
         val loaded = app.chatme.skills.loadBuiltInSkills { path -> File(assetsRoot, path).readBytes() }
         assertEquals(
-            setOf("screenshot-notice", "document-summary", "web-summary", "travels-design", "rhine-design"),
+            setOf("screenshot-notice", "document-summary", "web-summary", "daily-writing", "daily-translate", "daily-summary"),
             loaded.map { it.skill.name }.toSet(),
         )
         for (entry in loaded) {
             assertTrue(entry.enabled)
             assertTrue(entry.autoMatch)
-            assertTrue(estimateSkillTokens(entry.skill.body) in 80..2000)
+            assertTrue("${entry.skill.name} tokens=${estimateSkillTokens(entry.skill.body)}", estimateSkillTokens(entry.skill.body) in 80..2000)
+        }
+        // Optional showcase design samples remain valid SKILL.md assets but are NOT default built-ins.
+        assertEquals(listOf("travels-design", "rhine-design"), app.chatme.skills.optionalSampleSkillIds)
+        for (sampleId in app.chatme.skills.optionalSampleSkillIds) {
+            assertTrue(loaded.none { it.skill.name == sampleId })
+            val parsed = SkillFormat.decode(File(assetsRoot, "skills/$sampleId/SKILL.md").readBytes())
+            assertEquals(sampleId, parsed.name)
+            assertTrue(estimateSkillTokens(parsed.body) in 80..2000)
         }
     }
 
@@ -172,11 +180,29 @@ class SkillSelectionTest {
         assertEquals("system", docxPlan.turns[1].role)
         assertTrue(docxPlan.turns[1].text.contains("【技能 document-summary】"))
 
-        // 4. Unrelated plain chat mounts nothing
+        // 5. Everyday writing, translation, and summary auto-mount in system slot
+        val writingPlan = planWith("帮我写一封礼貌的请假条，明天上午去看牙")
+        assertEquals("system", writingPlan.turns[1].role)
+        assertTrue(writingPlan.turns[1].text.contains("【技能 daily-writing】"))
+        assertEquals("帮我写一封礼貌的请假条，明天上午去看牙", writingPlan.turns.last().text)
+
+        val translatePlan = planWith("请帮我把这句话翻译成英文：今天下午三点开会")
+        assertEquals("system", translatePlan.turns[1].role)
+        assertTrue(translatePlan.turns[1].text.contains("【技能 daily-translate】"))
+
+        val summaryPlan = planWith("帮我总结一下这段会议纪要的重点")
+        assertEquals("system", summaryPlan.turns[1].role)
+        assertTrue(summaryPlan.turns[1].text.contains("【技能 daily-summary】"))
+
+        // 6. Optional design samples (travels-design / rhine-design) do NOT auto-mount by default
+        val sampleKeywordPlan = planWith("聊聊众生行迹和莱茵生命的设计")
+        assertEquals(2, sampleKeywordPlan.turns.size)
+
+        // 7. Unrelated plain chat mounts nothing
         val plainPlan = planWith("今天北京天气怎么样")
         assertEquals(2, plainPlan.turns.size)
 
-        // 5. Manual user custom skill coexists cleanly with auto-mounted built-in skill
+        // 8. Manual user custom skill coexists cleanly with auto-mounted built-in skill
         val combinedPlan = planWith(
             "帮我总结这份文档",
             listOf(PendingFile("a.pdf", "application/pdf", "/a.pdf")),
@@ -185,7 +211,7 @@ class SkillSelectionTest {
         assertTrue(combinedPlan.turns[1].text.contains("CUSTOM-TONE-RULE"))
         assertTrue(combinedPlan.turns[1].text.contains("【技能 document-summary】"))
 
-        // 6. Disabling a built-in skill suppresses auto-mounting
+        // 9. Disabling a built-in skill suppresses auto-mounting
         lib.value = lib.value.copy(builtInEntries = builtIns.map {
             if (it.skill.name == "screenshot-notice") it.copy(enabled = false) else it
         })

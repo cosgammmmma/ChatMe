@@ -407,8 +407,9 @@ class ChatViewModelTest {
     @Test
     fun switchingKeepsOriginalReplyUntilExplicitStop() = runBlocking {
         open("a")
+        // MockWebServer applies throttleBody to the request body too, so first must exceed the tool-enabled request size.
         val chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"保留片段\"}}]}\n\n"
-        val first = chunk + ":".padEnd(1024, ' ') + "\n\n"
+        val first = chunk + ":".padEnd(8192, ' ') + "\n\n"
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(first + chunk).throttleBody(first.toByteArray().size.toLong(), 3, TimeUnit.SECONDS))
         withContext(Dispatchers.Main) { vm.editDraft("只出现一次"); vm.send() }
         waitFor { it.messages.lastOrNull()?.text == "保留片段" }
@@ -709,8 +710,9 @@ class ChatViewModelTest {
     @Test
     fun deletingStreamingConversationWaitsForFinalSave() = runBlocking {
         open("a")
+        // MockWebServer applies throttleBody to the request body too, so first must exceed the tool-enabled request size.
         val chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"片段\"}}]}\n\n"
-        val first = chunk + ":".padEnd(1024, ' ') + "\n\n"
+        val first = chunk + ":".padEnd(8192, ' ') + "\n\n"
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(first + chunk).throttleBody(first.toByteArray().size.toLong(), 3, TimeUnit.SECONDS))
         withContext(Dispatchers.Main) { vm.editDraft("即将删除"); vm.send() }
         waitFor { it.messages.lastOrNull()?.text == "片段" }
@@ -950,8 +952,9 @@ class ChatViewModelTest {
             ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("a") }
         }
         withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading } }
+        // MockWebServer applies throttleBody to the request body too, so first must exceed the tool-enabled request size.
         val chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"检查点\"}}]}\n\n"
-        val first = chunk + ":".padEnd(1024, ' ') + "\n\n"
+        val first = chunk + ":".padEnd(8192, ' ') + "\n\n"
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(first + chunk).throttleBody(first.toByteArray().size.toLong(), 3, TimeUnit.SECONDS))
         withContext(Dispatchers.Main) { vm.editDraft("慢回复"); vm.send() }
         waitFor { it.messages.lastOrNull()?.text == "检查点" }

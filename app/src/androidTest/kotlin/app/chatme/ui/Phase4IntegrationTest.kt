@@ -163,8 +163,7 @@ class Phase4IntegrationTest {
             "gemini" -> events("""{"candidates":[{"content":{"parts":[{"text":"continued"}]},"finishReason":"STOP"}]}""")
         }
         withContext(Dispatchers.Main) {
-            vm.toggleTool("calculator")
-            vm.toggleTool("web.fetch")
+            vm.state.value.enabledTools.filter { it != "local.units" }.forEach { vm.toggleTool(it) }
             vm.editDraft("换算温度")
             vm.send()
         }
@@ -178,7 +177,8 @@ class Phase4IntegrationTest {
         assertEquals("convert_units", definition.getString("name"))
         val fields = definition.getJSONObject(if (kind == "anthropic") "input_schema" else "parameters").getJSONObject("properties")
         assertEquals("string", fields.getJSONObject("value").getString("type"))
-        for (field in listOf("from", "to")) assertEquals(25, fields.getJSONObject(field).getJSONArray("enum").length())
+        val expectedUnits = app.chatme.core.LocalUnitConverter.canonicalUnits.size
+        for (field in listOf("from", "to")) assertEquals(expectedUnits, fields.getJSONObject(field).getJSONArray("enum").length())
         assertEquals(2, server.requestCount)
         verifyReplay(kind, null, "-40.00 摄氏度 → 华氏度", "convert_units", "local.units", "单位换算", "-40 华氏度") { args ->
             assertEquals("-40.00", args.getString("value"))
@@ -421,7 +421,20 @@ class Phase4IntegrationTest {
     }
 
     @Test fun exhaustedReplayBudgetStopsBeforeSecondRequest() = runBlocking {
-        db.models().upsert(listOf(model.copy(contextWindow = 237)))
+        val round1Plan = planChat(
+            model.copy(contextWindow = 1000),
+            "high",
+            app.chatme.domain.defaultSystemPromptFor(model),
+            ChatParameters(null, null, null, null),
+            app.chatme.net.builtInTools.select(setOf("calculator")),
+            true,
+            emptyList(),
+            emptyList(),
+            "openai",
+            "6 * 7",
+        )
+        val round1Used = 1000 - checkNotNull(round1Plan.params.maxTokens)
+        db.models().upsert(listOf(model.copy(contextWindow = round1Used + 20)))
         requestCalculation(1)
         startCalculation()
         val end = waitFor { !it.sending }
@@ -443,8 +456,7 @@ class Phase4IntegrationTest {
         withContext(Dispatchers.Main) { vm.open("c1") }
         val opened = waitFor { it.conversationId == "c1" && !it.loading }
         withContext(Dispatchers.Main) {
-            if ("local.units" in opened.enabledTools) vm.toggleTool("local.units")
-            if ("web.fetch" in opened.enabledTools) vm.toggleTool("web.fetch")
+            opened.enabledTools.filter { it != "calculator" }.forEach { vm.toggleTool(it) }
             vm.editDraft("6 * 7")
             vm.send()
         }
