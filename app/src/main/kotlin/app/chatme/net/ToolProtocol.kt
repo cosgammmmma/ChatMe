@@ -1,6 +1,7 @@
 package app.chatme.net
 
 import app.chatme.core.Json
+import app.chatme.core.NativeWebSearchWire
 import okio.BufferedSink
 
 // One collector per HTTP response. Only a completed stream may yield calls.
@@ -132,10 +133,15 @@ data class ToolRound(val entries: List<ToolCallEntry>, val text: String) {
     val signature: String? get() = entries.first().signature
 }
 
-internal fun toolTokens(kind: String, tools: ToolRegistry, rounds: List<ToolRound>): Long {
+internal fun toolTokens(
+    kind: String,
+    tools: ToolRegistry,
+    rounds: List<ToolRound>,
+    nativeWebSearch: NativeWebSearchWire = NativeWebSearchWire.NONE,
+): Long {
     val protocol = normalizeProviderKind(kind)
     val bytes = okio.Buffer().apply {
-        writeDefinition(protocol, tools)
+        writeDefinition(protocol, tools, nativeWebSearch)
         writeRounds(protocol, rounds)
     }.size
     return (bytes + 2) / 3
@@ -155,22 +161,57 @@ internal fun Json.encoded(): String = when (this) {
     is Json.Obj -> map.entries.joinToString(",", "{", "}") { (fieldName, item) -> fieldName.quoted() + ":" + item.encoded() }
 }
 
-internal fun BufferedSink.writeDefinition(protocol: String, tools: ToolRegistry) {
-    if (tools.definitions.isEmpty()) return
-    val functions = tools.definitions.joinToString(",") { tool ->
-        val head = """"name":${tool.name.quoted()},"description":${tool.description.quoted()}"""
-        when (protocol) {
-            PROVIDER_OPENAI -> """{"type":"function","function":{$head,"parameters":${tool.schema}}}"""
-            PROVIDER_ANTHROPIC -> """{$head,"input_schema":${tool.schema}}"""
-            else -> """{$head,"parameters":${tool.schema}}"""
+internal fun BufferedSink.writeDefinition(
+    protocol: String,
+    tools: ToolRegistry,
+    nativeWebSearch: NativeWebSearchWire = NativeWebSearchWire.NONE,
+) {
+    val hasFunctions = tools.definitions.isNotEmpty()
+    val functions = if (hasFunctions) {
+        tools.definitions.joinToString(",") { tool ->
+            val head = """"name":${tool.name.quoted()},"description":${tool.description.quoted()}"""
+            when (protocol) {
+                PROVIDER_OPENAI -> """{"type":"function","function":{$head,"parameters":${tool.schema}}}"""
+                PROVIDER_ANTHROPIC -> """{$head,"input_schema":${tool.schema}}"""
+                else -> """{$head,"parameters":${tool.schema}}"""
+            }
+        }
+    } else ""
+    when (protocol) {
+        PROVIDER_OPENAI -> {
+            if (hasFunctions) {
+                val parallel = tools.budget.maxCallsPerRound > 1
+                writeUtf8(""""tools":[$functions],"parallel_tool_calls":$parallel,""")
+            }
+            when (nativeWebSearch) {
+                NativeWebSearchWire.OPENAI_WEB_SEARCH_OPTIONS -> writeUtf8(""""web_search_options":{},""")
+                NativeWebSearchWire.OPENROUTER_WEB_PLUGIN -> writeUtf8(""""plugins":[{"id":"web"}],""")
+                else -> Unit
+            }
+        }
+        PROVIDER_ANTHROPIC -> {
+            val entries = buildList {
+                if (hasFunctions) add(functions)
+                if (nativeWebSearch == NativeWebSearchWire.ANTHROPIC_WEB_SEARCH) {
+                    add("""{"type":"web_search_20250305","name":"web_search","max_uses":5}""")
+                }
+            }
+            if (entries.isNotEmpty()) {
+                writeUtf8(""""tools":[${entries.joinToString(",")}],""")
+            }
+        }
+        else -> {
+            val entries = buildList {
+                if (hasFunctions) add("""{"functionDeclarations":[$functions]}""")
+                if (nativeWebSearch == NativeWebSearchWire.GEMINI_GOOGLE_SEARCH) {
+                    add("""{"googleSearch":{}}""")
+                }
+            }
+            if (entries.isNotEmpty()) {
+                writeUtf8(""""tools":[${entries.joinToString(",")}],""")
+            }
         }
     }
-    val parallel = tools.budget.maxCallsPerRound > 1
-    writeUtf8(when (protocol) {
-        PROVIDER_OPENAI -> """"tools":[$functions],"parallel_tool_calls":$parallel,"""
-        PROVIDER_ANTHROPIC -> """"tools":[$functions],"""
-        else -> """"tools":[{"functionDeclarations":[$functions]}],"""
-    })
 }
 
 internal fun BufferedSink.writeRounds(protocol: String, rounds: List<ToolRound>) {

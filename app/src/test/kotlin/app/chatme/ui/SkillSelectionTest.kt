@@ -114,7 +114,7 @@ class SkillSelectionTest {
         val assetsRoot = File(System.getProperty("chatme.root")!!, "app/src/main/assets")
         val loaded = app.chatme.skills.loadBuiltInSkills { path -> File(assetsRoot, path).readBytes() }
         assertEquals(
-            setOf("screenshot-notice", "document-summary", "travels-design", "rhine-design"),
+            setOf("screenshot-notice", "document-summary", "web-summary", "travels-design", "rhine-design"),
             loaded.map { it.skill.name }.toSet(),
         )
         for (entry in loaded) {
@@ -157,6 +157,13 @@ class SkillSelectionTest {
         assertTrue(pdfPlan.turns[1].text.contains("【技能 document-summary】"))
         assertFalse(pdfPlan.turns[1].text.contains("【技能 travels-design】"))
         assertFalse(pdfPlan.turns[1].text.contains("【技能 screenshot-notice】"))
+
+        // 4. Web URL auto-mounts web-summary in system slot without mutating user turn
+        val webPrompt = "帮我总结这个网页 " + "https" + "://" + "example.com/article"
+        val webPlan = planWith(webPrompt)
+        assertEquals("system", webPlan.turns[1].role)
+        assertTrue(webPlan.turns[1].text.contains("【技能 web-summary】"))
+        assertEquals(webPrompt, webPlan.turns.last().text)
 
         val docxPlan = planWith(
             "",

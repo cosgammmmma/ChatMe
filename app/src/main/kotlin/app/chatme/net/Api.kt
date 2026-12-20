@@ -3,6 +3,7 @@ package app.chatme.net
 import app.chatme.core.Cap
 import app.chatme.core.Json
 import app.chatme.core.ListedModel
+import app.chatme.core.NativeWebSearchWire
 import app.chatme.core.parseModelList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -47,6 +48,7 @@ data class ChatOptions(
     val rounds: List<ToolRound> = emptyList(),
     val onTool: ((ToolCall, String?) -> Unit)? = null,
     val onTools: ((List<Pair<ToolCall, String?>>) -> Unit)? = null,
+    val nativeWebSearch: NativeWebSearchWire = NativeWebSearchWire.NONE,
 )
 data class ChatUsage(
     val promptTokens: Int? = null,
@@ -344,7 +346,7 @@ private class OpenAiChatRequestBody(
         options.topP?.let { sink.writeUtf8(",\"top_p\":$it") }
         options.maxTokens?.let { sink.writeUtf8(",\"max_tokens\":$it") }
         sink.writeByte(','.code)
-        sink.writeDefinition(PROVIDER_OPENAI, options.tools)
+        sink.writeDefinition(PROVIDER_OPENAI, options.tools, options.nativeWebSearch)
         sink.writeUtf8("\"stream\":true,\"messages\":[")
         messages.forEachIndexed { i, turn ->
             if (i > 0) sink.writeByte(','.code)
@@ -394,7 +396,7 @@ private class AnthropicChatRequestBody(
             sink.writeJsonString(systemText)
         }
         sink.writeByte(','.code)
-        sink.writeDefinition(PROVIDER_ANTHROPIC, options.tools)
+        sink.writeDefinition(PROVIDER_ANTHROPIC, options.tools, options.nativeWebSearch)
         sink.writeUtf8("\"stream\":true,\"messages\":[")
         turns.forEachIndexed { i, turn ->
             if (i > 0) sink.writeByte(','.code)
@@ -470,7 +472,7 @@ private class GeminiChatRequestBody(
             needComma = true
         }
         if (needComma) sink.writeByte(','.code)
-        sink.writeDefinition(PROVIDER_GEMINI, options.tools)
+        sink.writeDefinition(PROVIDER_GEMINI, options.tools, options.nativeWebSearch)
         sink.writeUtf8("\"contents\":[")
         turns.forEachIndexed { i, turn ->
             if (i > 0) sink.writeByte(','.code)

@@ -56,9 +56,12 @@ class CapabilityKernelTest {
         }
     }
 
-    @Test fun builtInToolsDefaultEnabledAsSafeLocal() {
-        assertEquals(setOf("calculator", "local.units"), builtInTools.defaultEnabledIds)
-        assertTrue(builtInTools.definitions.all { it.riskLevel == RiskLevel.SAFE_LOCAL })
+    @Test fun builtInToolsDefaultEnabledWithRiskLevels() {
+        assertEquals(setOf("calculator", "local.units", "web.fetch"), builtInTools.defaultEnabledIds)
+        val byId = builtInTools.definitions.associateBy { it.id }
+        assertEquals(RiskLevel.SAFE_LOCAL, byId.getValue("calculator").riskLevel)
+        assertEquals(RiskLevel.SAFE_LOCAL, byId.getValue("local.units").riskLevel)
+        assertEquals(RiskLevel.READ_NETWORK, byId.getValue("web.fetch").riskLevel)
     }
 
     @Test fun toolStreamParsesMultiCallBatchesAndEncodesErrorFlags() {

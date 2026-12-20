@@ -164,6 +164,7 @@ class Phase4IntegrationTest {
         }
         withContext(Dispatchers.Main) {
             vm.toggleTool("calculator")
+            vm.toggleTool("web.fetch")
             vm.editDraft("换算温度")
             vm.send()
         }
@@ -171,9 +172,9 @@ class Phase4IntegrationTest {
         assertNull(end.toolRequest)
         assertEquals(setOf("local.units"), end.enabledTools)
         val tools = body(kind).getJSONArray("tools")
-        val items = if (kind == "gemini") tools.getJSONObject(0).getJSONArray("functionDeclarations") else tools
-        assertEquals(1, items.length())
-        val definition = items.getJSONObject(0).let { if (kind == "openai") it.getJSONObject("function") else it }
+        val items = functionToolDeclarations(kind, tools)
+        assertEquals(1, items.size)
+        val definition = items[0].let { if (kind == "openai") it.getJSONObject("function") else it }
         assertEquals("convert_units", definition.getString("name"))
         val fields = definition.getJSONObject(if (kind == "anthropic") "input_schema" else "parameters").getJSONObject("properties")
         assertEquals("string", fields.getJSONObject("value").getString("type"))
@@ -186,15 +187,25 @@ class Phase4IntegrationTest {
         }
     }
 
+    private fun functionToolDeclarations(kind: String, tools: org.json.JSONArray): List<JSONObject> = when (kind) {
+        "gemini" -> tools.getJSONObject(0).getJSONArray("functionDeclarations").let { arr -> (0 until arr.length()).map(arr::getJSONObject) }
+        "anthropic" -> {
+            val all = (0 until tools.length()).map(tools::getJSONObject)
+            assertTrue(all.any { it.optString("type") == "web_search_20250305" })
+            all.filter { !it.has("type") }
+        }
+        else -> (0 until tools.length()).map(tools::getJSONObject)
+    }
+
     private fun textReplay(kind: String): Unit = runBlocking {
         startText(kind)
         val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
         assertEquals("大写 × 2：${fixture.input}", call.preview)
         assertEquals(0, fixture.calls.get())
         val tools = body(kind).getJSONArray("tools")
-        val items = if (kind == "gemini") tools.getJSONObject(0).getJSONArray("functionDeclarations") else tools
-        assertEquals(2, items.length())
-        fun definition(index: Int) = items.getJSONObject(index).let { if (kind == "openai") it.getJSONObject("function") else it }
+        val items = functionToolDeclarations(kind, tools)
+        assertEquals(2, items.size)
+        fun definition(index: Int) = items[index].let { if (kind == "openai") it.getJSONObject("function") else it }
         fun fields(index: Int) = definition(index).getJSONObject(if (kind == "anthropic") "input_schema" else "parameters").getJSONObject("properties")
         assertEquals("calculator", definition(0).getString("name"))
         assertEquals("string", fields(0).getJSONObject("a").getString("type"))
@@ -433,6 +444,7 @@ class Phase4IntegrationTest {
         val opened = waitFor { it.conversationId == "c1" && !it.loading }
         withContext(Dispatchers.Main) {
             if ("local.units" in opened.enabledTools) vm.toggleTool("local.units")
+            if ("web.fetch" in opened.enabledTools) vm.toggleTool("web.fetch")
             vm.editDraft("6 * 7")
             vm.send()
         }

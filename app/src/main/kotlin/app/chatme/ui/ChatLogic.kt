@@ -2,6 +2,7 @@ package app.chatme.ui
 
 import app.chatme.core.ModelResolver
 import app.chatme.core.ModelTarget
+import app.chatme.core.NativeWebSearchWire
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.BranchInfo
 import app.chatme.data.ChatDefaults
@@ -83,6 +84,7 @@ internal data class ChatPlan(
     val model: ModelEntity, val effort: String, val turns: List<ChatTurn>,
     val params: ChatParameters, val tools: app.chatme.net.ToolRegistry,
     val validateContext: (() -> Unit)? = null,
+    val nativeWebSearch: NativeWebSearchWire = NativeWebSearchWire.NONE,
 )
 
 private val attachmentBlockBoundary = Regex("""(?:\r?\n){1,2}(?:\[附件：|PDF 图片附件：|图片：)""")
@@ -96,7 +98,8 @@ internal fun stripAttachmentPayloadForSkillMatch(text: String): String {
 }
 
 internal fun ChatPlan.roundBudget(kind: String, rounds: List<app.chatme.net.ToolRound>): Int? {
-    val extra = if (tools.definitions.isNotEmpty() && model.contextWindow != null) app.chatme.net.toolTokens(kind, tools, rounds) else 0L
+    val hasAnyTools = tools.definitions.isNotEmpty() || nativeWebSearch != NativeWebSearchWire.NONE
+    val extra = if (hasAnyTools && model.contextWindow != null) app.chatme.net.toolTokens(kind, tools, rounds, nativeWebSearch) else 0L
     return ContextBuilder.outputBudget(model, turns, params.maxTokens, extra)
 }
 
@@ -105,6 +108,7 @@ internal fun planChat(
     tools: app.chatme.net.ToolRegistry, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
     kind: String, newText: String? = null, files: List<PendingFile> = emptyList(),
     skills: SkillSelection? = null, skillAccess: SkillAccess? = null,
+    nativeWebSearch: NativeWebSearchWire = NativeWebSearchWire.NONE,
 ): ChatPlan {
     val turns = if (newText == null) {
         requestHistoryForPath(model, path, attachments, prompt, params.contextMessages)
@@ -126,13 +130,17 @@ internal fun planChat(
     }
     val plan = if (skillAccess == null) {
         check(skills == null) { "技能中心不可用，请重新选择" }
-        ChatPlan(model, effort, turns, params, tools)
+        ChatPlan(model, effort, turns, params, tools, nativeWebSearch = nativeWebSearch)
     } else {
         val resolvedSkills = skillAccess.resolveForRequest(skills, queryText, mimeList)
         if (resolvedSkills == null) {
-            ChatPlan(model, effort, turns, params, tools)
+            ChatPlan(model, effort, turns, params, tools, nativeWebSearch = nativeWebSearch)
         } else {
-            ChatPlan(model, effort, resolvedSkills.applyTo(turns), params, tools) { skillAccess.validate(resolvedSkills) }
+            ChatPlan(
+                model, effort, resolvedSkills.applyTo(turns), params, tools,
+                validateContext = { skillAccess.validate(resolvedSkills) },
+                nativeWebSearch = nativeWebSearch,
+            )
         }
     }
     return plan.copy(params = params.copy(maxTokens = plan.roundBudget(kind, emptyList())))

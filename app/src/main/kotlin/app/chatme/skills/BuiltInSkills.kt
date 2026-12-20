@@ -21,6 +21,10 @@ internal val builtInSkillSpecs: List<BuiltInSkillSpec> = listOf(
         attachmentTypes = setOf("pdf", "docx"),
     ),
     BuiltInSkillSpec(
+        id = "web-summary",
+        keywords = setOf("https://", "总结网页", "网页总结", "总结链接", "看下这个链接", "帮我读网页", "联网搜索", "查一下最新", "搜一下"),
+    ),
+    BuiltInSkillSpec(
         id = "travels-design",
         keywords = setOf("众生行迹", "纸飞机", "星轨", "航空信笺", "票根", "travels-design"),
     ),

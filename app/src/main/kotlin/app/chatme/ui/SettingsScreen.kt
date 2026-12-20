@@ -87,6 +87,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material3.Switch
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -122,6 +123,10 @@ import app.chatme.data.BackupSummary
 import app.chatme.data.RestorePreview
 import app.chatme.data.ConflictChoice
 import app.chatme.data.previewRestore
+import app.chatme.data.KEY_WEB_NATIVE_SEARCH
+import app.chatme.data.KEY_WEB_SEARCH_BACKEND
+import app.chatme.data.KEY_WEB_SEARCH_ENDPOINT
+import app.chatme.data.hasWebSearchSecret
 import app.chatme.data.refreshOne
 import app.chatme.data.resetKeys
 import app.chatme.data.saveChatParameters
@@ -129,9 +134,12 @@ import app.chatme.data.saveGlobalSystemPrompt
 import app.chatme.data.saveManualModel
 import app.chatme.data.saveProvider
 import app.chatme.data.saveRouteMode
+import app.chatme.data.saveWebSearchSettings
 import app.chatme.data.serializeKeylessBackup
 import app.chatme.data.setModelHidden
 import app.chatme.core.ProviderPresets
+import app.chatme.core.WebSearchBackend
+import app.chatme.core.WebSearchConfig
 import app.chatme.net.PROVIDER_ANTHROPIC
 import app.chatme.net.PROVIDER_GEMINI
 import app.chatme.net.PROVIDER_OPENAI
@@ -1195,15 +1203,27 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
     val savedTopP by app.db.settings().observe(KEY_TOP_P).collectAsState(null)
     val savedMaxTokens by app.db.settings().observe(KEY_MAX_TOKENS).collectAsState(null)
     val savedContextMsgs by app.db.settings().observe(KEY_CONTEXT_MESSAGES).collectAsState(null)
+    val savedNativeWeb by app.db.settings().observe(KEY_WEB_NATIVE_SEARCH).collectAsState(null)
+    val savedSearchBackend by app.db.settings().observe(KEY_WEB_SEARCH_BACKEND).collectAsState(null)
+    val savedSearchEndpoint by app.db.settings().observe(KEY_WEB_SEARCH_ENDPOINT).collectAsState(null)
 
     var draft by remember(savedPrompt) { mutableStateOf(savedPrompt) }
     var tempDraft by remember(savedTemp) { mutableStateOf(savedTemp.orEmpty()) }
     var topPDraft by remember(savedTopP) { mutableStateOf(savedTopP.orEmpty()) }
     var maxTokensDraft by remember(savedMaxTokens) { mutableStateOf(savedMaxTokens.orEmpty()) }
     var contextMsgsDraft by remember(savedContextMsgs) { mutableStateOf(savedContextMsgs.orEmpty()) }
+    var nativeWebDraft by remember(savedNativeWeb) { mutableStateOf(savedNativeWeb != "false") }
+    var searchBackendDraft by remember(savedSearchBackend) { mutableStateOf(WebSearchBackend.fromId(savedSearchBackend)) }
+    var searchEndpointDraft by remember(savedSearchEndpoint) { mutableStateOf(savedSearchEndpoint.orEmpty()) }
+    var searchSecretDraft by remember { mutableStateOf("") }
+    var searchSecretSaved by remember { mutableStateOf(false) }
+    LaunchedEffect(app.keys) {
+        searchSecretSaved = withContext(Dispatchers.IO) { runCatching { hasWebSearchSecret(app.keys) }.getOrDefault(false) }
+    }
 
     var note by remember { mutableStateOf("") }
     var paramNote by remember { mutableStateOf("") }
+    var webNote by remember { mutableStateOf("") }
     var backupNote by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -1523,6 +1543,168 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
         }
         if (paramNote.isNotBlank()) {
             Text(paramNote, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+
+        HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+        Text(
+            "联网搜索与网页总结",
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 15.sp,
+        )
+        Text(
+            "粘贴或分享公网 HTTPS 链接时默认可直接抓取正文（禁自动重定向、防内网探测）。下方可开关服务商原生联网，并可选配置第三方搜索 API（未配置不影响已知链接抓取）。",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("优先透传服务商原生联网", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    "Gemini、Claude、OpenRouter 与支持联网的 OpenAI 模型会自动透传原生搜索能力。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = nativeWebDraft, onCheckedChange = { nativeWebDraft = it }, enabled = !busy)
+        }
+        Text(
+            "可选搜索 API 后端",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
+        )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            WebSearchBackend.entries.forEach { option ->
+                FilterChip(
+                    selected = searchBackendDraft == option,
+                    onClick = {
+                        searchBackendDraft = option
+                        if (option == WebSearchBackend.NONE) searchEndpointDraft = ""
+                    },
+                    enabled = !busy,
+                    label = { Text(option.label) },
+                )
+            }
+        }
+        if (searchBackendDraft != WebSearchBackend.NONE) {
+            OutlinedTextField(
+                value = searchEndpointDraft,
+                onValueChange = { searchEndpointDraft = it },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                label = {
+                    Text(
+                        if (searchBackendDraft == WebSearchBackend.SEARXNG) "SearXNG 公网 HTTPS 地址（必填）"
+                        else "自定义 HTTPS 接口地址（留空使用默认）",
+                    )
+                },
+                placeholder = {
+                    Text(
+                        searchBackendDraft.defaultEndpoint.ifEmpty { "https://your-searxng.example.com/search" },
+                    )
+                },
+                singleLine = true,
+                enabled = !busy,
+            )
+            OutlinedTextField(
+                value = searchSecretDraft,
+                onValueChange = { searchSecretDraft = it },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                label = {
+                    Text(
+                        when {
+                            searchSecretSaved -> "搜索 API 密钥（已保存，留空保留原密钥）"
+                            searchBackendDraft.requiresSecret -> "${searchBackendDraft.label} API 密钥（必填，加密存储）"
+                            else -> "Bearer 密钥（可选，加密存储）"
+                        },
+                    )
+                },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                enabled = !busy,
+            )
+        }
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        try {
+                            val parsed = WebSearchConfig.parse(
+                                nativeWebSearch = nativeWebDraft,
+                                backendId = searchBackendDraft.id,
+                                rawEndpoint = searchEndpointDraft,
+                            )
+                            saveWebSearchSettings(
+                                db = app.db,
+                                keys = app.keys,
+                                epoch = epoch,
+                                config = parsed,
+                                newSecret = searchSecretDraft,
+                                clearSecret = false,
+                            )
+                            searchEndpointDraft = parsed.endpoint
+                            if (searchSecretDraft.isNotBlank()) {
+                                searchSecretSaved = true
+                                searchSecretDraft = ""
+                            }
+                            webNote = "已保存联网搜索设置"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            webNote = "保存失败：${e.message}"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            ) { Text("保存联网设置") }
+            if (searchSecretSaved) {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            try {
+                                val parsed = WebSearchConfig.parse(
+                                    nativeWebSearch = nativeWebDraft,
+                                    backendId = searchBackendDraft.id,
+                                    rawEndpoint = searchEndpointDraft,
+                                )
+                                saveWebSearchSettings(
+                                    db = app.db,
+                                    keys = app.keys,
+                                    epoch = epoch,
+                                    config = parsed,
+                                    newSecret = null,
+                                    clearSecret = true,
+                                )
+                                searchSecretSaved = false
+                                searchSecretDraft = ""
+                                webNote = "已清除搜索 API 密钥"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                webNote = "清除失败：${e.message}"
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                ) { Text("清除密钥") }
+            }
+        }
+        if (webNote.isNotBlank()) {
+            Text(webNote, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
         }
 
         HorizontalDivider(Modifier.padding(vertical = 16.dp))

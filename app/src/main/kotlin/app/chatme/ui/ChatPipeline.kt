@@ -297,6 +297,7 @@ internal class ChatPipeline(
                             temperature = target.params.temperature,
                             topP = target.params.topP,
                             maxTokens = budget,
+                            nativeWebSearch = target.nativeWebSearch,
                         ),
                         onUsage = { usage -> usageRef.set(previous.includingRound(usage)) },
                         beforeSend = {

@@ -36,6 +36,7 @@ class PackageBoundaryTest {
         "ModelTransport" to setOf("Api", "ChatOptions", "ChatTurn", "ChatUsage"),
         "ExportBackup" to setOf("modelsUrl", "normalizeProviderKind"),
         "ProviderSettings" to setOf("PROVIDER_OPENAI", "isLocalHttpUrl", "modelsUrl", "normalizeProviderKind"),
+        "WebSearchSettings" to setOf("PublicWebSearchClient", "WebSearchRunner"),
     )
 
     // shortcut: lexical guard, not symbol resolution; use compiler analysis if aliases or comments cause noise.
@@ -59,7 +60,7 @@ class PackageBoundaryTest {
         fun reject(pattern: String) {
             Regex(pattern).find(text)?.let { bad.add(it.value) }
         }
-        if (runtime || file in setOf("Api", "ToolProtocol", "Tools")) reject("""\b(calculator|builtInTools|Calculator|unitConverter|convert_units)\b""")
+        if (runtime || file in setOf("Api", "ToolProtocol", "Tools")) reject("""\b(calculator|builtInTools|Calculator|unitConverter|convert_units|webFetchTool|fetch_webpage|search_web)\b""")
         if (runtime || tools) reject("""\b(Keys|apiKey|keyFor|providerCredentials|credential|ProviderInput|ChatMeApp|ProviderAdapter|keyReader)\b|\b(val|var)\s+(key|secret|token)\b|\bkeys\s*(::|\.)\s*get\b""")
         if (tools || controller) reject("""\b(ChatViewModel|ChatState|AppDb|\w+Dao|Api|RoomReplyStore)\b""")
         if (file !in setOf("ReplyStore", "ChatPipeline", "ExportBackup")) reject("""\.(insertMessage|upsertMessage|checkpoint|finish|consumeDraft)\s*\(""")

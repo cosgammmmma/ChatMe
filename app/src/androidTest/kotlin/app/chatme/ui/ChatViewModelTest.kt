@@ -585,7 +585,8 @@ class ChatViewModelTest {
 
     @Test
     fun missingModelOrNetworkFailureDoesNotLoseInput() = runBlocking {
-        withContext(Dispatchers.Main) { vm.editDraft("未选模型的草稿"); vm.send() }
+        waitFor { !it.recovering }
+        withContext(Dispatchers.Main) { vm.newChat(); vm.editDraft("未选模型的草稿"); vm.send() }
         assertEquals("未选模型的草稿", vm.state.value.draft)
         open("a")
         server.enqueue(MockResponse().setResponseCode(401).setBody("bad key"))

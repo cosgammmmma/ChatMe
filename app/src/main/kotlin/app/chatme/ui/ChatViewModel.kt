@@ -44,9 +44,12 @@ import app.chatme.data.gearsOf
 import app.chatme.data.nextLeafAfterDelete
 import app.chatme.data.normalizeConversationTitle
 import app.chatme.data.normalizeSearchQuery
+import app.chatme.data.createWebSearchRunner
+import app.chatme.data.isWebSearchApiReady
 import app.chatme.data.normalizeSystemPrompt
 import app.chatme.data.refreshProviders
 import app.chatme.data.resolveBranchPath
+import app.chatme.net.createBuiltInTools
 import app.chatme.data.subtreeIds
 import app.chatme.data.syncActiveBranch
 import kotlinx.coroutines.CancellationException
@@ -87,12 +90,15 @@ class ChatViewModel internal constructor(
     afterDocxScan: suspend () -> Unit = {},
     internal val tools: app.chatme.net.ToolRegistry = app.chatme.net.builtInTools,
     private val skillAccess: SkillAccess? = null,
+    private val isWebSearchReady: suspend () -> Boolean = { false },
 ) : ViewModel() {
     constructor(app: ChatMeApp) : this(app.db, ProviderAdapter(app.db, app.api, app.keys::get), {
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
             .joinToString("；") { "${it.providerName}：${it.detail}" }
     }, File(app.filesDir, "picked"), { app.storageReady.await() },
-        skillAccess = SkillAccess(app.skills.state))
+        tools = createBuiltInTools(createWebSearchRunner(app.db, app.keys)),
+        skillAccess = SkillAccess(app.skills.state),
+        isWebSearchReady = { isWebSearchApiReady(app.db, app.keys) })
 
     private val _state = MutableStateFlow(ChatState(enabledTools = tools.defaultEnabledIds, restoreEpoch = db.admission.restored.value))
     private val catalogState = MutableStateFlow<CatalogSnapshot?>(null)
@@ -124,7 +130,7 @@ class ChatViewModel internal constructor(
     internal val hostModels = HostModelService(db, adapter, state, skillAccess)
     private val streamer = ChatPipeline(app.chatme.data.RoomReplyStore(db), adapter, viewModelScope,
         replyProjection(db.admission), afterReplyCommit)
-    private val requests = ChatRequests(streamer, db, tools, adapter, pickedDir, _state, skillAccess, sessionProjection(db.admission))
+    private val requests = ChatRequests(streamer, db, tools, adapter, pickedDir, _state, skillAccess, sessionProjection(db.admission), isWebSearchReady)
 
     init {
         windows.add(this)

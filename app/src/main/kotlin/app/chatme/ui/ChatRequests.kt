@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import app.chatme.core.NativeWebSearchWire
+import app.chatme.core.resolveNativeWebSearchWire
 import app.chatme.documents.*
 
 import app.chatme.data.AppDb
@@ -14,8 +16,10 @@ import app.chatme.data.ReplyRun
 import app.chatme.data.branchAttachments
 import app.chatme.data.computeBranchInfos
 import app.chatme.data.loadChatParameters
+import app.chatme.data.loadWebSearchConfig
 import app.chatme.data.resolveBranchPath
 import app.chatme.data.ModelTransport
+import app.chatme.net.TOOL_ID_WEB_SEARCH
 import app.chatme.net.ToolRegistry
 import app.chatme.data.MAX_FILE_BYTES
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +40,7 @@ internal class ChatRequests(
     private val state: MutableStateFlow<ChatState>,
     private val skillAccess: SkillAccess?,
     private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
+    private val isWebSearchReady: suspend () -> Boolean = { false },
 ) {
     private fun notice(session: String, text: String) = state.update {
         if (it.sessionKey == session) it.copy(notice = text) else it
@@ -48,12 +53,14 @@ internal class ChatRequests(
         val systemPrompt: String,
         val params: ChatParameters,
         val actualModelLabel: String,
+        val nativeWebSearch: NativeWebSearchWire,
     )
 
     private suspend fun resolveSendTarget(snapshot: ConversationEntity, epoch: Long): SendTarget {
         val globalPrompt = db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT).orEmpty()
         val prompts = db.prompts().all()
         val params = loadChatParameters(db)
+        val webSearchConfig = loadWebSearchConfig(db)
         val convPrompt = db.chat().conversation(snapshot.id)?.systemPrompt ?: snapshot.systemPrompt
         val modeId = snapshot.routeModeId
         if (modeId != null) {
@@ -78,6 +85,9 @@ internal class ChatRequests(
             checkNotNull(routeCase)
             checkNotNull(currentModel)
             val binding = adapter.bind(routeCase.providerId, epoch)
+            val nativeWeb = resolveNativeWebSearchWire(
+                binding.provider.kind, binding.provider.baseUrl, currentModel.remoteId, webSearchConfig.nativeWebSearch,
+            )
             return SendTarget(
                 binding,
                 currentModel,
@@ -85,6 +95,7 @@ internal class ChatRequests(
                 resolveSystemPrompt(currentModel, convPrompt, globalPrompt, prompts),
                 params,
                 "${currentModel.displayName} · ${routeCase.caseName}",
+                nativeWeb,
             )
         }
         val modelId = checkNotNull(snapshot.modelId)
@@ -97,6 +108,9 @@ internal class ChatRequests(
             error(currentIssue)
         }
         checkNotNull(currentModel)
+        val nativeWeb = resolveNativeWebSearchWire(
+            binding.provider.kind, binding.provider.baseUrl, currentModel.remoteId, webSearchConfig.nativeWebSearch,
+        )
         return SendTarget(
             binding,
             currentModel,
@@ -104,6 +118,7 @@ internal class ChatRequests(
             resolveSystemPrompt(currentModel, convPrompt, globalPrompt, prompts),
             params,
             currentModel.displayName,
+            nativeWeb,
         )
     }
 
@@ -111,8 +126,13 @@ internal class ChatRequests(
         enabledTools: Set<String>, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
         skills: SkillSelection?, text: String? = null, files: List<PendingFile> = emptyList(),
     ) = withContext(Dispatchers.IO) {
-        val plan = planChat(model, effort, systemPrompt, params, tools.select(enabledTools), confirmed, path, attachments,
-            binding.provider.kind, text, files, skills, skillAccess)
+        val effectiveTools = if (TOOL_ID_WEB_SEARCH in enabledTools && !isWebSearchReady()) {
+            enabledTools - TOOL_ID_WEB_SEARCH
+        } else {
+            enabledTools
+        }
+        val plan = planChat(model, effort, systemPrompt, params, tools.select(effectiveTools), confirmed, path, attachments,
+            binding.provider.kind, text, files, skills, skillAccess, nativeWebSearch)
         validateRequest(plan.turns, pickedDir)
         plan
     }
