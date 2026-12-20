@@ -1,5 +1,6 @@
 package app.chatme
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -9,12 +10,16 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import app.chatme.ui.ChatMeTheme
 import app.chatme.ui.Root
+import app.chatme.ui.extractShareIntent
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as ChatMeApp
+        if (savedInstanceState == null) {
+            enqueueShare(app, intent)
+        }
         setContent {
             LaunchedEffect(Unit) {
                 app.skills.start()
@@ -29,5 +34,18 @@ class MainActivity : ComponentActivity() {
                 Root(app)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        enqueueShare(application as ChatMeApp, intent)
+    }
+
+    private fun enqueueShare(app: ChatMeApp, incoming: Intent?) {
+        val share = extractShareIntent(incoming) ?: return
+        app.pendingShare.value = share
+        // Clear the delivered share intent so config changes or recents never re-import it.
+        setIntent(Intent(this, MainActivity::class.java))
     }
 }

@@ -22,8 +22,9 @@ private val textExtensions = setOf(
 )
 
 /** Only strict UTF-8 (optional BOM); never guess an encoding or replace broken bytes. */
-internal fun readAttachmentText(name: String, file: File): String {
-    require(name.substringAfterLast('.', "").lowercase() in textExtensions) { "不支持此文件类型：$name；仅支持图片、UTF-8 文本/代码、PDF 与 DOCX" }
+internal fun readAttachmentText(name: String, file: File, allowByMime: Boolean = false): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    require(ext in textExtensions || allowByMime) { "不支持此文件类型：$name；仅支持图片、UTF-8 文本/代码、PDF 与 DOCX" }
     require(file.length() in 1..MAX_TEXT_BYTES.toLong()) { "文本附件为空或超过 128 KiB" }
     val bytes = file.inputStream().use { input ->
         val buffer = ByteArray(MAX_TEXT_BYTES + 1)

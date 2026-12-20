@@ -12,6 +12,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.chatme.core.Cap
 import app.chatme.core.DocBlock
 import app.chatme.core.docxOf
 import app.chatme.data.AppDb
@@ -86,49 +87,53 @@ class DocumentIntegrationTest {
         assertFalse(subset.text!!.contains("Page Two Beta"))
         assertTrue(subset.text!!.contains("Page Three Gamma"))
 
-        // Oversized text PDF must ask user to narrow range instead of truncating.
+        // Oversized text PDF auto-chunks within budget and labels covered/remaining pages.
         val hugeLine = "X".repeat(80)
         val hugePage = (1..700).joinToString("\n") { hugeLine } // ~56k chars/page -> 3 pages > 128k
         val oversized = createTextPdf(listOf(hugePage, hugePage, hugePage))
-        val blocked = withContext(Dispatchers.IO) { inspectPdf(oversized) }
-        assertFalse(blocked.meta.ready)
-        assertNull(blocked.text)
-        assertTrue(blocked.meta.blockingReason.contains("缩小页码范围"))
-        val narrowed = withContext(Dispatchers.IO) { inspectPdf(oversized, pageSpec = "1", mode = PdfMode.TEXT) }
+        val chunked = withContext(Dispatchers.IO) { inspectPdf(oversized) }
+        assertTrue(chunked.meta.ready)
+        assertNotNull(chunked.text)
+        assertTrue(chunked.text!!.length <= MAX_DOC_CHARS)
+        assertEquals(listOf(1, 2), chunked.meta.selectedUnits)
+        assertTrue(chunked.text!!.contains("[自动分段说明："))
+        assertTrue(chunked.meta.notes.joinToString("\n").contains("剩余第 3 页"))
+        val narrowed = withContext(Dispatchers.IO) { inspectPdf(oversized, pageSpec = "3", mode = PdfMode.TEXT) }
         assertTrue(narrowed.meta.ready)
+        assertEquals(listOf(3), narrowed.meta.selectedUnits)
         assertTrue(narrowed.text!!.length > 50_000)
     }
 
     @Test
     fun scannedPdfNeverReportsBlankAndWorksWithRealOfflineMlKitOcrAndImageExport() = runBlocking {
         val scanned = createScannedPdf(listOf("ChatMe 测试文档 2026", "Second Page OCR"))
-        val initial = withContext(Dispatchers.IO) { inspectPdf(scanned) }
-        assertFalse(initial.meta.ready)
-        assertTrue(initial.meta.textPages.isEmpty())
-        assertEquals(listOf(1, 2), initial.meta.scannedPages)
-        assertTrue(initial.meta.blockingReason.contains("扫描/无文字层"))
-        assertFalse(initial.meta.blockingReason.contains("空白文档"))
+        // Default auto-decision without confirmed vision runs real offline ML Kit OCR automatically!
+        val autoOcr = withContext(Dispatchers.IO) { inspectPdf(scanned) }
+        assertTrue("Auto OCR should succeed: ${autoOcr.meta.blockingReason}", autoOcr.meta.ready)
+        assertEquals(PdfMode.OCR, autoOcr.meta.pdfMode)
+        assertTrue(autoOcr.meta.textPages.isEmpty())
+        assertEquals(listOf(1, 2), autoOcr.meta.scannedPages)
+        val recognized = autoOcr.text!!
+        assertTrue("Expected OCR text to contain 2026 or ChatMe or 测试, got: $recognized",
+            recognized.contains("2026") || recognized.contains("ChatMe") || recognized.contains("测试"))
+
+        // Auto-decision with confirmed vision model exports rendered PNG pages automatically.
+        val autoImg = withContext(Dispatchers.IO) {
+            inspectPdf(scanned, pickedDir = pickedDir, modelVision = Cap.YES)
+        }
+        assertTrue(autoImg.meta.ready)
+        assertEquals(PdfMode.IMAGES, autoImg.meta.pdfMode)
+        assertEquals(2, autoImg.meta.renderedImages.size)
+        autoImg.meta.renderedImages.forEach { path ->
+            val checked = inspectImage(PendingFile("page.png", "image/png", path))
+            assertEquals("image/png", checked.mime)
+        }
 
         // Explicitly choosing TEXT mode on scanned page still refuses without calling it blank.
         val textAttempt = withContext(Dispatchers.IO) { inspectPdf(scanned, pageSpec = "1", mode = PdfMode.TEXT) }
         assertFalse(textAttempt.meta.ready)
         assertTrue(textAttempt.meta.blockingReason.contains("无文字层"))
-
-        // Real offline ML Kit Chinese+Latin OCR on emulator!
-        val ocrResult = withContext(Dispatchers.IO) { inspectPdf(scanned, pageSpec = "1", mode = PdfMode.OCR) }
-        assertTrue("OCR should succeed: ${ocrResult.meta.blockingReason}", ocrResult.meta.ready)
-        val recognized = ocrResult.text!!
-        assertTrue("Expected OCR text to contain 2026 or ChatMe or 测试, got: $recognized",
-            recognized.contains("2026") || recognized.contains("ChatMe") || recognized.contains("测试"))
-
-        // Image mode renders valid PNGs into pickedDir and enforces <= 4 pages.
-        val imgResult = withContext(Dispatchers.IO) { inspectPdf(scanned, pageSpec = "1-2", mode = PdfMode.IMAGES, pickedDir = pickedDir) }
-        assertTrue(imgResult.meta.ready)
-        assertEquals(2, imgResult.meta.renderedImages.size)
-        imgResult.meta.renderedImages.forEach { path ->
-            val checked = inspectImage(PendingFile("page.png", "image/png", path))
-            assertEquals("image/png", checked.mime)
-        }
+        assertTrue(textAttempt.meta.blockingReason.contains("非空白文档"))
     }
 
     @Test
@@ -214,7 +219,7 @@ class DocumentIntegrationTest {
             }
             val a = window("a")
             val b = window("b")
-            val pdf = createScannedPdf(listOf("pause"))
+            val pdf = createTextPdf(listOf("pause"))
             withTimeout(10000) {
                 a.state.first { !it.loading && !it.recovering }
                 b.state.first { !it.loading && !it.recovering }
@@ -311,13 +316,15 @@ class DocumentIntegrationTest {
             val req1 = JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
             assertTrue(req1.getJSONArray("messages").getJSONObject(1).getString("content").contains("正文内容123"))
 
-            // 2. Scanned PDF blocks send until mode is selected
+            // 2. Scanned PDF on NO-vision model automatically runs offline OCR and becomes ready
             val scanned = createScannedPdf(listOf("Scan Page 1"))
             withContext(Dispatchers.Main) { vm.attach("c", PendingFile("scan.pdf", PDF_MIME, scanned.path)) }
-            withTimeout(5000) { vm.state.first { it.pending.any { f -> f.path == scanned.path } } }
-            withContext(Dispatchers.Main) { vm.send() }
-            assertEquals(1, server.requestCount)
-            assertTrue(vm.state.value.notice.contains("扫描/无文字层"))
+            val autoScanned = withTimeout(5000) {
+                vm.state.first { s -> s.pending.any { f -> f.path == scanned.path } }
+            }.pending.single { it.path == scanned.path }
+            assertTrue(autoScanned.doc!!.ready)
+            assertEquals(PdfMode.OCR, autoScanned.doc!!.pdfMode)
+            assertTrue(autoScanned.text!!.contains("模拟OCR正文"))
 
             // 3. Configure IMAGES mode -> blocked on NO-vision model (never auto-switches model!)
             withContext(Dispatchers.Main) { vm.configureDocument(scanned.path, PdfMode.IMAGES, "1") }

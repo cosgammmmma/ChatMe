@@ -1,5 +1,8 @@
 package app.chatme.ui
 
+import app.chatme.core.MAX_SHARED_FILES
+import app.chatme.core.mergeSharedDraft
+import app.chatme.core.normalizeSharePayload
 import app.chatme.documents.*
 import app.chatme.data.ProviderAdapter
 
@@ -199,8 +202,10 @@ class ChatViewModel internal constructor(
         viewModelScope.launch {
             val initialSession = _state.value.sessionKey
             val recoveryError = prepare()
-            _state.update { it.copy(recovering = recoveryError.isNotEmpty(), notice = recoveryError) }
-            if (recoveryError.isEmpty()) {
+            if (recoveryError.isNotEmpty()) {
+                _state.update { it.copy(recovering = true, notice = recoveryError) }
+            } else {
+                var initError = ""
                 try {
                     val last = db.admission.pendingQuick() ?: db.chat().lastConversationId(db.settings().get(KEY_LAST_CHAT))
                     val catalog = catalogState.filterNotNull().first()
@@ -212,7 +217,13 @@ class ChatViewModel internal constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    _state.update { it.copy(notice = "恢复对话失败：${e.message}") }
+                    initError = "恢复对话失败：${e.message}"
+                }
+                _state.update {
+                    it.copy(
+                        recovering = false,
+                        notice = initError.ifEmpty { it.notice },
+                    )
                 }
                 val notice = refresh()
                 if (notice.isNotEmpty()) _state.update { it.copy(notice = notice) }
@@ -255,9 +266,7 @@ class ChatViewModel internal constructor(
         return true
     }
 
-    fun newChat(title: String = "") {
-        if (!db.admission.ready || !leaveConversation { newChat(title) }) return
-        val name = title.trim()
+    private fun startBlankDraftSession(name: String = "") {
         loadJob?.cancel()
         _state.update {
             val inheritedIssue = if (it.routeModeId != null || it.model != null) currentSelectionIssue(it) else ""
@@ -280,6 +289,12 @@ class ChatViewModel internal constructor(
                 notice = inheritedIssue,
             ).let { fresh -> catalogState.value?.let(fresh::withDefaults) ?: fresh }
         }
+    }
+
+    fun newChat(title: String = "") {
+        if (!db.admission.ready || !leaveConversation { newChat(title) }) return
+        val name = title.trim()
+        startBlankDraftSession(name)
         if (name.isEmpty()) return
         val snapshot = _state.value
         viewModelScope.launch {
@@ -663,6 +678,44 @@ class ChatViewModel internal constructor(
 
     fun importFiles(session: String, context: Context, uris: List<Uri>, image: Boolean) =
         attachments.importFiles(session, context, uris, image)
+
+    internal fun receiveShare(context: Context, share: IncomingShare) {
+        val snapshot = _state.value
+        if (!db.admission.ready || db.admission.restoring || snapshot.recovering || snapshot.loading) return
+        val normalized = try {
+            normalizeSharePayload(
+                mode = share.mode,
+                declaredMime = share.declaredMime,
+                subject = share.subject,
+                text = share.text,
+                rawUris = share.uris,
+            )
+        } catch (e: IllegalArgumentException) {
+            notice(snapshot.sessionKey, "无法导入分享内容：${e.message}")
+            return
+        }
+
+        val needsNewSession = streamer.isSendingSession(snapshot.sessionKey) ||
+            snapshot.messages.isNotEmpty() ||
+            snapshot.pending.size + normalized.uris.size > MAX_SHARED_FILES
+        if (needsNewSession) {
+            if (!leaveConversation { receiveShare(context, share) }) return
+            startBlankDraftSession()
+        }
+
+        val target = _state.value
+        val targetSession = target.sessionKey
+        if (normalized.text.isNotEmpty()) {
+            editDraft(mergeSharedDraft(target.draft, normalized.text))
+        }
+        if (normalized.uris.isNotEmpty()) {
+            val uris = normalized.uris.map(Uri::parse)
+            attachments.importFiles(targetSession, context, uris, image = false, fallbackMime = normalized.declaredMime)
+        }
+        if (normalized.warnings.isNotEmpty()) {
+            notice(targetSession, normalized.warnings.joinToString("；"))
+        }
+    }
 
     fun attach(session: String, file: PendingFile) = attachments.attach(session, file)
 

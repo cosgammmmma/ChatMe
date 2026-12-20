@@ -13,8 +13,8 @@
 | 操作 → 实际写者 | 提交条件与失败处理 | 回归 |
 |---|---|---|
 | 启动 → `AppDb`、`Recovery.recoverStorage` | 迁移、默认提示、标记中断、删除孤儿行，事务后清文件；失败保持关闭，不重放请求 | `MigrationTest`、`Phase2DataTest` |
-| 打字、追加预览、失败回填 → `Admission.editing → AppDb.draftWrites → DraftWrites.saveDraft` | 按库和会话登记待写值，入锁核对象，按修订确认。`files=null` 保留附件，空列表清空。失败保留输入并阻止恢复；库作用域只做有限本地保存，内存不抗强杀 | `ChatViewModelTest`、`RestorePageTest` |
-| 选择、配置、移除附件 → `Picked / DocumentParser → ChatAttachments → AttachmentFiles` | 绑定发起会话和代次，入锁复核再交接。未交接文件归创建者。`cleanupUnusedFiles` 检查全库引用、待写路径、额外保留和读者，不能按单条消息删原件 | `PickedTest`、`DocumentIntegrationTest` |
+| 打字、追加预览、系统分享文本、失败回填 → `Admission.editing → AppDb.draftWrites → DraftWrites.saveDraft` | 按库和会话登记待写值，入锁核对象，按修订确认。`files=null` 保留附件，空列表清空。系统分享（`MainActivity / Root → ChatViewModel.receiveShare`）在存在活跃回复、历史消息或附件超限时切新草稿会话，不打断原 `ReplyRun`。失败保留输入并阻止恢复；库作用域只做有限本地保存，内存不抗强杀 | `ChatViewModelTest`、`RestorePageTest`、`SharePayloadTest` |
+| 选择、系统分享附件、配置、移除附件 → `Picked / DocumentParser → ChatAttachments → AttachmentFiles` | 绑定发起会话和代次，入锁复核再交接。未交接文件（含自动渲染的 PDF 页面图）归创建者清理。`cleanupUnusedFiles` 检查全库引用、待写路径、额外保留和读者，不能按单条消息删原件 | `PickedTest`、`DocumentIntegrationTest`、`DocumentParserTest` |
 | 新建、标题、提示、模型选择、最近会话 → `ChatViewModel → Daos` | 按原会话定向写，快速会话可尚无行；重开在锁外读文件，锁内再验代次与引用 | `ChatViewModelTest` |
 | 切叶、删子树 → `BranchTree.syncActiveBranch` 及 VM | `parentId` 和 `currentLeafId` 决定路径，事务同步 active。删会话先封 ID，锁外取消并等待运行，再入锁删行；失败解除封锁，成功后清待写和无引用文件 | `Phase5BranchIntegrationTest` |
 | 发送、编辑、重生 → `ChatPipeline.startReply → RoomReplyStore.create` | 认领后预检，入会话锁，经 `Binding.admit` 复核服务、模型、运行和原叶。发送核对文本和修订、消费草稿并移交附件；编辑建兄弟问题并复制引用；重生复用父问题。同事务插入助手、切叶，短不可取消段接管已提交行 | `ChatPipelineTest`、`Phase5BranchIntegrationTest` |

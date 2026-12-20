@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -70,6 +72,8 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
         return
     }
     val skills = vm.skillLibrary?.collectAsState()?.value
+    val pendingShare by app.pendingShare.collectAsState()
+    val context = LocalContext.current
     var skillsFromChat by rememberSaveable { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
     var prompts by rememberSaveable { mutableStateOf(false) }
@@ -81,6 +85,17 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
     val chatContent = rememberSaveableStateHolder()
     val travels = LocalTravels.current
     val rhine = LocalRhine.current
+
+    LaunchedEffect(pendingShare, state.recovering, state.loading) {
+        val share = pendingShare ?: return@LaunchedEffect
+        if (state.recovering || state.loading) return@LaunchedEffect
+        if (!app.pendingShare.compareAndSet(share, null)) return@LaunchedEffect
+        settings = null
+        history = false
+        prompts = false
+        picking = false
+        dispatch { vm.receiveShare(context.applicationContext, share) }
+    }
 
     val page = settings
     if (page != null) {

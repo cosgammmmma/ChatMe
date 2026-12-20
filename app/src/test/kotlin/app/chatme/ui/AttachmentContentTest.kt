@@ -12,6 +12,7 @@ class AttachmentContentTest {
             file.writeText("\uFEFFval 问候 = \"你好\"\n")
             val text = readAttachmentText("sample.kt", file)
             assertEquals("val 问候 = \"你好\"\n", text)
+            assertEquals("val 问候 = \"你好\"\n", readAttachmentText("未命名", file, allowByMime = true))
             assertTrue(PendingFile("sample.kt", "text/plain", file.path, file.length(), text).requestText().contains(text))
         } finally { check(file.delete()) }
     }

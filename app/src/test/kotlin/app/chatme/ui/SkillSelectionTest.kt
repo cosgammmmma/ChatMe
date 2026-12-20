@@ -111,11 +111,78 @@ class SkillSelectionTest {
     }
 
     @Test fun bundledPresetsAreStandaloneSkillFiles() {
-        val root = File(System.getProperty("chatme.root")!!, "app/src/main/assets/skills")
-        for (name in listOf("travels-design", "rhine-design")) {
-            val skill = SkillFormat.decode(File(root, "$name/SKILL.md").readBytes())
-            assertEquals(name, skill.name)
-            assertTrue(estimateSkillTokens(skill.body) in 100..2000)
+        val assetsRoot = File(System.getProperty("chatme.root")!!, "app/src/main/assets")
+        val loaded = app.chatme.skills.loadBuiltInSkills { path -> File(assetsRoot, path).readBytes() }
+        assertEquals(
+            setOf("screenshot-notice", "document-summary", "travels-design", "rhine-design"),
+            loaded.map { it.skill.name }.toSet(),
+        )
+        for (entry in loaded) {
+            assertTrue(entry.enabled)
+            assertTrue(entry.autoMatch)
+            assertTrue(estimateSkillTokens(entry.skill.body) in 80..2000)
         }
+    }
+
+    @Test fun firstPartyBuiltInSkillsAutoMountForScreenshotNoticePdfDocxWithoutAffectingCustomSkills() {
+        val assetsRoot = File(System.getProperty("chatme.root")!!, "app/src/main/assets")
+        val builtIns = app.chatme.skills.loadBuiltInSkills { path -> File(assetsRoot, path).readBytes() }
+        val custom = SkillEntry(SkillFormat.create("my-tone", "自定义口吻", "CUSTOM-TONE-RULE"), enabled = true)
+        val lib = MutableStateFlow(SkillState(ready = true, active = true, entries = listOf(custom), builtInEntries = builtIns))
+        val builtInAccess = SkillAccess(lib)
+
+        fun planWith(text: String, files: List<PendingFile> = emptyList(), manual: SkillSelection? = null) = planChat(
+            model.copy(vision = "YES", contextWindow = 16384), "default", "host-system",
+            ChatParameters(null, null, null, null), app.chatme.net.builtInTools.select(emptySet()), true,
+            emptyList(), emptyList(), "openai", text, files,
+            skills = manual, skillAccess = builtInAccess,
+        )
+
+        // 1. Screenshot image auto-mounts screenshot-notice in system slot without mutating user turn
+        val imgPlan = planWith("帮我看看这张图", listOf(PendingFile("shot.png", "image/png", "/shot.png")))
+        assertEquals("system", imgPlan.turns[1].role)
+        assertTrue(imgPlan.turns[1].text.contains("【技能 screenshot-notice】"))
+        assertFalse(imgPlan.turns[1].text.contains("【技能 document-summary】"))
+        assertEquals("帮我看看这张图", imgPlan.turns.last().text)
+
+        // 2. Notification text (no attachment) auto-mounts screenshot-notice via keywords
+        val noticePlan = planWith("帮我提取这条群通知的待办和时间：周五前提交材料")
+        assertEquals("system", noticePlan.turns[1].role)
+        assertTrue(noticePlan.turns[1].text.contains("【技能 screenshot-notice】"))
+
+        // 3. PDF / DOCX auto-mounts document-summary and ignores unrelated keywords inside appended attachment body
+        val pdfText = "帮我看看\n\n[附件：report.pdf；PDF 提取文字开始（第 1 页 / 共 1 页）]\n正文提到了众生行迹纸飞机\n[附件正文结束]"
+        val pdfPlan = planWith(pdfText, listOf(PendingFile("report.pdf", "application/pdf", "/report.pdf")))
+        assertEquals("system", pdfPlan.turns[1].role)
+        assertTrue(pdfPlan.turns[1].text.contains("【技能 document-summary】"))
+        assertFalse(pdfPlan.turns[1].text.contains("【技能 travels-design】"))
+        assertFalse(pdfPlan.turns[1].text.contains("【技能 screenshot-notice】"))
+
+        val docxPlan = planWith(
+            "",
+            listOf(PendingFile("spec.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "/spec.docx")),
+        )
+        assertEquals("system", docxPlan.turns[1].role)
+        assertTrue(docxPlan.turns[1].text.contains("【技能 document-summary】"))
+
+        // 4. Unrelated plain chat mounts nothing
+        val plainPlan = planWith("今天北京天气怎么样")
+        assertEquals(2, plainPlan.turns.size)
+
+        // 5. Manual user custom skill coexists cleanly with auto-mounted built-in skill
+        val combinedPlan = planWith(
+            "帮我总结这份文档",
+            listOf(PendingFile("a.pdf", "application/pdf", "/a.pdf")),
+            manual = SkillSelection(listOf(custom), keep = false),
+        )
+        assertTrue(combinedPlan.turns[1].text.contains("CUSTOM-TONE-RULE"))
+        assertTrue(combinedPlan.turns[1].text.contains("【技能 document-summary】"))
+
+        // 6. Disabling a built-in skill suppresses auto-mounting
+        lib.value = lib.value.copy(builtInEntries = builtIns.map {
+            if (it.skill.name == "screenshot-notice") it.copy(enabled = false) else it
+        })
+        val disabledImgPlan = planWith("看看", listOf(PendingFile("shot.png", "image/png", "/shot.png")))
+        assertEquals(2, disabledImgPlan.turns.size)
     }
 }

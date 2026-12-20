@@ -85,6 +85,16 @@ internal data class ChatPlan(
     val validateContext: (() -> Unit)? = null,
 )
 
+private val attachmentBlockBoundary = Regex("""(?:\r?\n){1,2}(?:\[附件：|PDF 图片附件：|图片：)""")
+
+internal fun stripAttachmentPayloadForSkillMatch(text: String): String {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return ""
+    if (trimmed.startsWith("[附件：") || trimmed.startsWith("PDF 图片附件：") || trimmed.startsWith("图片：")) return ""
+    val boundary = attachmentBlockBoundary.find(trimmed) ?: return trimmed
+    return trimmed.substring(0, boundary.range.first).trim()
+}
+
 internal fun ChatPlan.roundBudget(kind: String, rounds: List<app.chatme.net.ToolRound>): Int? {
     val extra = if (tools.definitions.isNotEmpty() && model.contextWindow != null) app.chatme.net.toolTokens(kind, tools, rounds) else 0L
     return ContextBuilder.outputBudget(model, turns, params.maxTokens, extra)
@@ -106,7 +116,8 @@ internal fun planChat(
         require(model.vision != "UNKNOWN" || confirmed) { "看图能力已变化，请确认后重新发送" }
     }
     // Keep the database transcript unexpanded. Resolve manual + auto-matched skills into an independent slot.
-    val queryText = newText ?: path.lastOrNull { it.role == "user" }?.text.orEmpty()
+    val rawQueryText = newText ?: path.lastOrNull { it.role == "user" }?.text.orEmpty()
+    val queryText = stripAttachmentPayloadForSkillMatch(rawQueryText)
     val mimeList = if (newText != null) {
         files.map { it.mime }
     } else {

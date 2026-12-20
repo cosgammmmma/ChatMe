@@ -25,6 +25,12 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import app.chatme.core.AutoPdfStrategy
+import app.chatme.core.Cap
+import app.chatme.core.DocumentUnit
+import app.chatme.core.chunkDocumentUnits
+import app.chatme.core.decideAutoPdf
+import app.chatme.core.formatUnitRanges
 import app.chatme.data.MAX_FILE_BYTES
 import app.chatme.data.deletePickedFile
 import app.chatme.data.newPickedFile
@@ -118,25 +124,7 @@ internal fun parseRangeSpec(spec: String, total: Int, unit: String): List<Int> {
     return selected.toList()
 }
 
-internal fun formatRanges(items: List<Int>): String {
-    if (items.isEmpty()) return ""
-    val sorted = items.distinct().sorted()
-    val parts = mutableListOf<String>()
-    var start = sorted.first()
-    var prev = start
-    for (i in 1 until sorted.size) {
-        val current = sorted[i]
-        if (current == prev + 1) {
-            prev = current
-        } else {
-            parts.add(if (start == prev) "$start" else "$start-$prev")
-            start = current
-            prev = current
-        }
-    }
-    parts.add(if (start == prev) "$start" else "$start-$prev")
-    return parts.joinToString(",")
-}
+internal fun formatRanges(items: List<Int>): String = formatUnitRanges(items)
 
 internal fun hasPdfHeader(file: File): Boolean {
     val head = readHead(file, 1024)
@@ -390,34 +378,27 @@ internal suspend fun inspectDocx(
         throw IllegalArgumentException("DOCX 未包含可读正文")
     }
     val selected = if (rangeSpec == null) (1..paragraphs.size).toList() else parseRangeSpec(rangeSpec, paragraphs.size, "段")
-    val selectedSpec = formatRanges(selected)
-    val combined = selected.joinToString("\n") { paragraphs[it - 1] }
-    if (combined.length > MAX_DOC_CHARS) {
-        val hint = if (selected.size == 1) "所选单段正文超过上限（$MAX_DOC_CHARS 字符），请拆分文档后重选"
-        else "DOCX 已选第 $selectedSpec 段共 ${combined.length} 字符（共 ${paragraphs.size} 段），超过单文档上限（$MAX_DOC_CHARS 字符），请点此附件缩小段落范围"
-        return@withTimeout ParsedDocument(
-            DOCX_MIME,
-            null,
-            DocMeta(
-                kind = "docx",
-                totalUnits = paragraphs.size,
-                rangeSpec = selectedSpec,
-                selectedUnits = selected,
-                notes = notes,
-                ready = false,
-                blockingReason = hint,
-            ),
-        )
+    val chunked = chunkDocumentUnits(
+        units = selected.map { DocumentUnit(it, paragraphs[it - 1]) },
+        totalUnits = paragraphs.size,
+        unitLabel = "段",
+        separator = "\n",
+        maxChars = MAX_DOC_CHARS,
+    )
+    val coveredSpec = formatRanges(chunked.coveredUnits)
+    val finalNotes = buildList {
+        if (chunked.note.isNotEmpty()) add(chunked.note)
+        addAll(notes)
     }
     ParsedDocument(
         DOCX_MIME,
-        combined,
+        chunked.text,
         DocMeta(
             kind = "docx",
             totalUnits = paragraphs.size,
-            rangeSpec = selectedSpec,
-            selectedUnits = selected,
-            notes = notes,
+            rangeSpec = coveredSpec,
+            selectedUnits = chunked.coveredUnits,
+            notes = finalNotes,
             ready = true,
         ),
     )
@@ -493,35 +474,36 @@ internal suspend fun inspectPdf(
     pageSpec: String? = null,
     mode: PdfMode = PdfMode.TEXT,
     pickedDir: File? = null,
+    modelVision: Cap = Cap.UNKNOWN,
     ocr: suspend (Bitmap) -> String = ::recognizeTextOnDevice,
 ): ParsedDocument = withTimeout(DOC_PARSE_TIMEOUT_MS) {
     val scan = scanPdf(file)
     if (scan.textPages.isEmpty() && scan.scannedPages.isEmpty()) {
         throw IllegalArgumentException("PDF 未检测到可读文字或图像内容")
     }
-    if (pageSpec == null && scan.textPages.isEmpty()) {
-        val suggested = scan.scannedPages.take(MAX_OCR_PAGES)
-        val range = formatRanges(suggested)
-        return@withTimeout ParsedDocument(
-            PDF_MIME,
-            null,
-            DocMeta(
-                kind = "pdf",
-                totalUnits = scan.totalPages,
-                textPages = emptyList(),
-                scannedPages = scan.scannedPages,
-                rangeSpec = range,
-                selectedUnits = suggested,
-                pdfMode = PdfMode.OCR,
-                notes = listOf("第 ${formatRanges(scan.scannedPages)} 页无文字层，不是空白文档；请点此附件选择「本地 OCR」或「图片发模型」"),
-                ready = false,
-                blockingReason = "检测到扫描/无文字层 PDF（共 ${scan.totalPages} 页），请点此附件选择「本地 OCR」或「图片发模型」及页码范围",
-            ),
+    val autoDecision = if (pageSpec == null) {
+        decideAutoPdf(
+            totalPages = scan.totalPages,
+            textPages = scan.textPages,
+            scannedPages = scan.scannedPages,
+            modelVision = modelVision,
+            canRenderImages = pickedDir != null,
+            maxOcrPages = MAX_OCR_PAGES,
+            maxImagePages = MAX_PDF_IMAGE_PAGES,
         )
+    } else {
+        null
     }
-    val selected = if (pageSpec == null) (1..scan.totalPages).toList() else parseRangeSpec(pageSpec, scan.totalPages, "页")
+    val effectiveMode = when (autoDecision?.strategy) {
+        AutoPdfStrategy.TEXT -> PdfMode.TEXT
+        AutoPdfStrategy.OCR -> PdfMode.OCR
+        AutoPdfStrategy.IMAGES -> PdfMode.IMAGES
+        null -> mode
+    }
+    val selected = autoDecision?.pages ?: parseRangeSpec(pageSpec!!, scan.totalPages, "页")
     val selectedSpec = formatRanges(selected)
-    when (mode) {
+    val autoNotes = listOfNotNull(autoDecision?.note?.takeIf { it.isNotEmpty() })
+    when (effectiveMode) {
         PdfMode.TEXT -> {
             val selectedTextPages = selected.filter { it in scan.textPages }
             val selectedScanned = selected.filter { it in scan.scannedPages }
@@ -548,52 +530,43 @@ internal suspend fun inspectPdf(
                     ),
                 )
             }
-            val combined = selected.joinToString("\n\n") { page ->
+            val units = selected.map { page ->
                 val text = scan.pageTexts[page]
-                when {
+                val body = when {
                     text != null -> "[第 $page 页]\n$text"
                     page in scan.scannedPages -> "[第 $page 页：无文字层，文字模式未读取内容]"
                     else -> "[第 $page 页：无可读文字]"
                 }
+                DocumentUnit(page, body)
             }
+            val chunked = chunkDocumentUnits(units, scan.totalPages, "页", "\n\n", MAX_DOC_CHARS)
+            val coveredSpec = formatRanges(chunked.coveredUnits)
+            val coveredTextPages = chunked.coveredUnits.filter { it in scan.textPages }
+            val coveredScanned = chunked.coveredUnits.filter { it in scan.scannedPages }
             val notes = buildList {
-                if (selectedScanned.isNotEmpty()) {
-                    add("第 ${formatRanges(selectedScanned)} 页无文字层，文字模式未读取；可点此附件切换「本地 OCR」或「图片发模型」")
+                if (chunked.note.isNotEmpty()) add(chunked.note)
+                addAll(autoNotes)
+                if (coveredScanned.isNotEmpty()) {
+                    add("第 ${formatRanges(coveredScanned)} 页无文字层，文字模式未读取；可点此附件切换「本地 OCR」或「图片发模型」")
                 }
-                val embedded = selected.filter { it in scan.imagePages && it in scan.textPages }
+                val embedded = chunked.coveredUnits.filter { it in scan.imagePages && it in scan.textPages }
                 if (embedded.isNotEmpty()) {
                     add("第 ${formatRanges(embedded)} 页含嵌入图片，文字模式不发送图片")
                 }
-                add("已提取第 ${formatRanges(selectedTextPages)} 页文字；PDF 分栏、公式与复杂版式未保留")
-            }
-            if (combined.length > MAX_DOC_CHARS) {
-                return@withTimeout ParsedDocument(
-                    PDF_MIME,
-                    null,
-                    DocMeta(
-                        kind = "pdf",
-                        totalUnits = scan.totalPages,
-                        textPages = scan.textPages,
-                        scannedPages = scan.scannedPages,
-                        rangeSpec = selectedSpec,
-                        selectedUnits = selected,
-                        pdfMode = PdfMode.TEXT,
-                        notes = notes,
-                        ready = false,
-                        blockingReason = "已选第 $selectedSpec 页共 ${combined.length} 字符，超过单文档上限（$MAX_DOC_CHARS 字符），请点此附件缩小页码范围",
-                    ),
-                )
+                if (coveredTextPages.isNotEmpty()) {
+                    add("已提取第 ${formatRanges(coveredTextPages)} 页文字；PDF 分栏、公式与复杂版式未保留")
+                }
             }
             ParsedDocument(
                 PDF_MIME,
-                combined,
+                chunked.text,
                 DocMeta(
                     kind = "pdf",
                     totalUnits = scan.totalPages,
                     textPages = scan.textPages,
                     scannedPages = scan.scannedPages,
-                    rangeSpec = selectedSpec,
-                    selectedUnits = selected,
+                    rangeSpec = coveredSpec,
+                    selectedUnits = chunked.coveredUnits,
                     pdfMode = PdfMode.TEXT,
                     notes = notes,
                     ready = true,
@@ -602,7 +575,7 @@ internal suspend fun inspectPdf(
         }
         PdfMode.OCR -> {
             require(selected.size <= MAX_OCR_PAGES) { "本地 OCR 每次最多处理 $MAX_OCR_PAGES 页，请缩小页码范围" }
-            val parts = mutableListOf<String>()
+            val units = mutableListOf<DocumentUnit>()
             val emptyPages = mutableListOf<Int>()
             withPdfRenderer(file) { renderer ->
                 selected.forEach { pageNumber ->
@@ -615,13 +588,18 @@ internal suspend fun inspectPdf(
                     }
                     if (recognized.isEmpty()) {
                         emptyPages.add(pageNumber)
-                        parts.add("[第 $pageNumber 页（本地 OCR）：未识别到可读文字]")
+                        units.add(DocumentUnit(pageNumber, "[第 $pageNumber 页（本地 OCR）：未识别到可读文字]"))
                     } else {
-                        parts.add("[第 $pageNumber 页（本地 OCR）]\n$recognized")
+                        units.add(DocumentUnit(pageNumber, "[第 $pageNumber 页（本地 OCR）]\n$recognized"))
                     }
                 }
             }
             if (emptyPages.size == selected.size) {
+                if (autoDecision != null && modelVision == Cap.YES && pickedDir != null) {
+                    val imagePages = selected.take(MAX_PDF_IMAGE_PAGES)
+                    val fallbackNote = "本地 OCR 未识别到可读文字，当前模型支持看图，已自动转为第 ${formatRanges(imagePages)} 页页面图片"
+                    return@withTimeout renderPdfPageImages(file, scan, imagePages, pickedDir, listOf(fallbackNote))
+                }
                 val reason = "所选第 $selectedSpec 页本地 OCR 未识别到可读文字，可改用「图片发模型」"
                 return@withTimeout ParsedDocument(
                     PDF_MIME,
@@ -634,95 +612,94 @@ internal suspend fun inspectPdf(
                         rangeSpec = selectedSpec,
                         selectedUnits = selected,
                         pdfMode = PdfMode.OCR,
-                        notes = listOf(reason),
+                        notes = autoNotes + reason,
                         ready = false,
                         blockingReason = reason,
                     ),
                 )
             }
-            val combined = parts.joinToString("\n\n")
+            val chunked = chunkDocumentUnits(units, scan.totalPages, "页", "\n\n", MAX_DOC_CHARS)
+            val coveredSpec = formatRanges(chunked.coveredUnits)
+            val coveredEmpty = emptyPages.filter { it in chunked.coveredUnits }
             val notes = buildList {
-                add("已完成第 $selectedSpec 页离线本地 OCR（中英文）；表格/公式排版与图片内容未保留")
-                if (emptyPages.isNotEmpty()) add("第 ${formatRanges(emptyPages)} 页本地 OCR 未识别到文字，可改用「图片发模型」")
-            }
-            if (combined.length > MAX_DOC_CHARS) {
-                return@withTimeout ParsedDocument(
-                    PDF_MIME,
-                    null,
-                    DocMeta(
-                        kind = "pdf",
-                        totalUnits = scan.totalPages,
-                        textPages = scan.textPages,
-                        scannedPages = scan.scannedPages,
-                        rangeSpec = selectedSpec,
-                        selectedUnits = selected,
-                        pdfMode = PdfMode.OCR,
-                        notes = notes,
-                        ready = false,
-                        blockingReason = "OCR 第 $selectedSpec 页共 ${combined.length} 字符，超过单文档上限（$MAX_DOC_CHARS 字符），请缩小页码范围",
-                    ),
-                )
+                if (chunked.note.isNotEmpty()) add(chunked.note)
+                addAll(autoNotes)
+                add("已完成第 $coveredSpec 页离线本地 OCR（中英文）；表格/公式排版与图片内容未保留")
+                if (coveredEmpty.isNotEmpty()) add("第 ${formatRanges(coveredEmpty)} 页本地 OCR 未识别到文字，可改用「图片发模型」")
             }
             ParsedDocument(
                 PDF_MIME,
-                combined,
+                chunked.text,
                 DocMeta(
                     kind = "pdf",
                     totalUnits = scan.totalPages,
                     textPages = scan.textPages,
                     scannedPages = scan.scannedPages,
-                    rangeSpec = selectedSpec,
-                    selectedUnits = selected,
+                    rangeSpec = coveredSpec,
+                    selectedUnits = chunked.coveredUnits,
                     pdfMode = PdfMode.OCR,
                     notes = notes,
                     ready = true,
                 ),
             )
         }
-        PdfMode.IMAGES -> {
-            require(selected.size <= MAX_PDF_IMAGE_PAGES) { "图片发模型每次最多 $MAX_PDF_IMAGE_PAGES 页，请缩小页码范围" }
-            val dir = requireNotNull(pickedDir) { "缺少私有附件目录，无法导出页面图片" }
-            check(dir.isDirectory || dir.mkdirs()) { "无法创建附件目录" }
-            val created = mutableListOf<String>()
-            try {
-                withPdfRenderer(file) { renderer ->
-                    selected.forEach { pageNumber ->
-                        coroutineContext.ensureActive()
-                        val bitmap = renderPageBitmap(renderer, pageNumber, PDF_RENDER_MAX_EDGE)
-                        try {
-                            val outFile = newPickedFile(dir)
-                            created.add(outFile.absolutePath)
-                            outFile.outputStream().use { output ->
-                                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "渲染第 $pageNumber 页图片失败" }
-                            }
-                            require(outFile.length() in 1..MAX_FILE_BYTES) { "第 $pageNumber 页渲染图片超过 5 MiB，请改用本地 OCR" }
-                        } finally {
-                            bitmap.recycle()
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                created.forEach { runCatching { deletePickedFile(dir, it) } }
-                throw e
-            }
-            ParsedDocument(
-                PDF_MIME,
-                null,
-                DocMeta(
-                    kind = "pdf",
-                    totalUnits = scan.totalPages,
-                    textPages = scan.textPages,
-                    scannedPages = scan.scannedPages,
-                    rangeSpec = selectedSpec,
-                    selectedUnits = selected,
-                    pdfMode = PdfMode.IMAGES,
-                    notes = listOf("已将第 $selectedSpec 页转为 ${created.size} 张图片；发送受模型看图能力与 4 张/12 MiB 上限约束，不会自动切模型"),
-                    renderedImages = created,
-                    ready = true,
-                ),
-            )
-        }
+        PdfMode.IMAGES -> renderPdfPageImages(file, scan, selected, pickedDir, autoNotes)
     }
+}
+
+private suspend fun renderPdfPageImages(
+    file: File,
+    scan: PdfScan,
+    selected: List<Int>,
+    pickedDir: File?,
+    extraNotes: List<String>,
+): ParsedDocument {
+    require(selected.size <= MAX_PDF_IMAGE_PAGES) { "图片发模型每次最多 $MAX_PDF_IMAGE_PAGES 页，请缩小页码范围" }
+    val dir = requireNotNull(pickedDir) { "缺少私有附件目录，无法导出页面图片" }
+    check(dir.isDirectory || dir.mkdirs()) { "无法创建附件目录" }
+    val selectedSpec = formatRanges(selected)
+    val created = mutableListOf<String>()
+    try {
+        withPdfRenderer(file) { renderer ->
+            selected.forEach { pageNumber ->
+                coroutineContext.ensureActive()
+                val bitmap = renderPageBitmap(renderer, pageNumber, PDF_RENDER_MAX_EDGE)
+                try {
+                    val outFile = newPickedFile(dir)
+                    created.add(outFile.absolutePath)
+                    outFile.outputStream().use { output ->
+                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "渲染第 $pageNumber 页图片失败" }
+                    }
+                    require(outFile.length() in 1..MAX_FILE_BYTES) { "第 $pageNumber 页渲染图片超过 5 MiB，请改用本地 OCR" }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        }
+    } catch (e: Exception) {
+        created.forEach { runCatching { deletePickedFile(dir, it) } }
+        throw e
+    }
+    val notes = buildList {
+        addAll(extraNotes)
+        add("已将第 $selectedSpec 页转为 ${created.size} 张图片；发送受模型看图能力与 4 张/12 MiB 上限约束，不会自动切模型")
+    }
+    return ParsedDocument(
+        PDF_MIME,
+        null,
+        DocMeta(
+            kind = "pdf",
+            totalUnits = scan.totalPages,
+            textPages = scan.textPages,
+            scannedPages = scan.scannedPages,
+            rangeSpec = selectedSpec,
+            selectedUnits = selected,
+            pdfMode = PdfMode.IMAGES,
+            notes = notes,
+            renderedImages = created,
+            ready = true,
+        ),
+    )
 }
 
 private inline fun <T> withPdfRenderer(file: File, block: (PdfRenderer) -> T): T {

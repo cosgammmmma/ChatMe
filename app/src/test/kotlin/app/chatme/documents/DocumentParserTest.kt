@@ -70,7 +70,7 @@ class DocumentParserTest {
         }
     }
 
-    @Test fun oversizedDocxRequiresUserRangeInsteadOfTruncating() = runBlocking {
+    @Test fun oversizedDocxAutoChunksWithinBudgetAndLabelsRemaining() = runBlocking {
         val longChunk = "甲".repeat(50_000)
         val file = tempDocx(
             documentBody = """
@@ -81,15 +81,20 @@ class DocumentParserTest {
         )
         try {
             val full = inspectDocx(file)
-            assertFalse(full.meta.ready)
-            assertNull(full.text)
+            assertTrue(full.meta.ready)
+            assertNotNull(full.text)
+            assertTrue(full.text!!.length <= MAX_DOC_CHARS)
             assertEquals(3, full.meta.totalUnits)
-            assertTrue(full.meta.blockingReason.contains("缩小段落范围"))
+            assertEquals(listOf(1, 2), full.meta.selectedUnits)
+            assertEquals("1-2", full.meta.rangeSpec)
+            assertTrue(full.text!!.contains("[自动分段说明："))
+            assertTrue(full.meta.notes.joinToString("\n").contains("剩余第 3 段"))
 
-            val narrowed = inspectDocx(file, rangeSpec = "1-2")
-            assertTrue(narrowed.meta.ready)
-            assertEquals("1-2", narrowed.meta.rangeSpec)
-            assertTrue(narrowed.text!!.length >= 100_000)
+            val manualRest = inspectDocx(file, rangeSpec = "3")
+            assertTrue(manualRest.meta.ready)
+            assertEquals("3", manualRest.meta.rangeSpec)
+            assertEquals(listOf(3), manualRest.meta.selectedUnits)
+            assertEquals(50_000, manualRest.text!!.length)
         } finally {
             assertTrue(file.delete())
         }

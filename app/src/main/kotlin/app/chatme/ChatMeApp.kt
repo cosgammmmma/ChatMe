@@ -13,6 +13,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
 class ChatMeApp : Application() {
@@ -20,26 +21,13 @@ class ChatMeApp : Application() {
     lateinit var keys: Keys
     lateinit var appearance: Appearance
     val api = Api()
+    internal val pendingShare = MutableStateFlow<app.chatme.ui.IncomingShare?>(null)
     internal val skills by lazy {
         app.chatme.skills.SkillManager(File(noBackupFilesDir, "skills"), loadBuiltInSkills())
     }
 
-    private fun loadBuiltInSkills(): List<app.chatme.skills.SkillEntry> {
-        val specs = listOf(
-            "travels-design" to setOf("众生行迹", "纸飞机", "星轨", "航空信笺", "票根", "travels-design"),
-            "rhine-design" to setOf("莱茵生命", "科研终端", "奶油白", "石墨黑", "rhine-design"),
-        )
-        return specs.map { (id, keywords) ->
-            val bytes = assets.open("skills/$id/SKILL.md").use { it.readBytes() }
-            app.chatme.skills.SkillEntry(
-                skill = app.chatme.core.SkillFormat.decode(bytes),
-                enabled = true,
-                source = app.chatme.core.CapabilitySource.FIRST_PARTY,
-                autoMatch = true,
-                keywords = keywords,
-            )
-        }
-    }
+    private fun loadBuiltInSkills(): List<app.chatme.skills.SkillEntry> =
+        app.chatme.skills.loadBuiltInSkills { path -> assets.open(path).use { it.readBytes() } }
     lateinit var storageReady: Deferred<String>
 
     override fun onCreate() {

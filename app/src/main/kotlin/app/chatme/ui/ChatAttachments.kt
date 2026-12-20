@@ -1,5 +1,6 @@
 package app.chatme.ui
 
+import app.chatme.core.Cap
 import app.chatme.documents.*
 
 import android.content.Context
@@ -35,7 +36,13 @@ internal class ChatAttachmentManager(
 ) {
     private var imports = 0
 
-    fun importFiles(session: String, context: Context, uris: List<Uri>, image: Boolean) {
+    private fun currentVision(): Cap = when (state.value.model?.vision) {
+        "YES" -> Cap.YES
+        "NO" -> Cap.NO
+        else -> Cap.UNKNOWN
+    }
+
+    fun importFiles(session: String, context: Context, uris: List<Uri>, image: Boolean, fallbackMime: String? = null) {
         if (!db.admission.ready || db.admission.restoring || state.value.recovering) return
         if (imports != 0) {
             notice(session, "请等待当前附件读取完成")
@@ -45,10 +52,18 @@ internal class ChatAttachmentManager(
             notice(session, "每次最多选择 4 个附件，未导入任何文件")
             return
         }
-        uris.forEach { uri -> importFile(session, context, uri, image) }
+        val vision = currentVision()
+        uris.forEach { uri -> importFile(session, context, uri, image, fallbackMime, vision) }
     }
 
-    private fun importFile(session: String, context: Context, uri: Uri, image: Boolean) {
+    private fun importFile(
+        session: String,
+        context: Context,
+        uri: Uri,
+        image: Boolean,
+        fallbackMime: String?,
+        modelVision: Cap,
+    ) {
         val epoch = db.admission.restored.value
         imports++
         state.update { it.copy(importing = true) }
@@ -56,7 +71,9 @@ internal class ChatAttachmentManager(
             var copied: PendingFile? = null
             var transferred = false
             try {
-                withContext(Dispatchers.IO) { copied = copyPicked(context, uri, image) }
+                withContext(Dispatchers.IO) {
+                    copied = copyPicked(context, uri, image, fallbackMime, modelVision, ocr)
+                }
                 check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
                 transferred = true
                 storeAttachment(session, checkNotNull(copied), epoch)
@@ -70,7 +87,7 @@ internal class ChatAttachmentManager(
                 imports--
                 state.update { it.copy(importing = imports != 0) }
                 if (!transferred) withContext(Dispatchers.IO + NonCancellable) {
-                    copied?.let { deletePickedFile(pickedDir, it.path) }
+                    copied?.allLocalPaths()?.forEach { deletePickedFile(pickedDir, it) }
                 }
             }
         }
@@ -83,19 +100,22 @@ internal class ChatAttachmentManager(
 
     private suspend fun storeAttachment(session: String, file: PendingFile, epoch: Long) {
         var kept = false
+        var localPaths = file.allLocalPaths()
         try {
             check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
             app.chatme.data.readingFiles(file.allLocalPaths()) {
+                val vision = currentVision()
                 val inspected = withContext(Dispatchers.IO) {
                     require(File(file.path).canonicalFile.parentFile == pickedDir.canonicalFile) { "附件路径无效" }
-                    (if (file.doc != null) file else inspectPicked(file)).freezeDocument()
+                    (if (file.doc != null) file else inspectPicked(file, pickedDir, vision, ocr)).freezeDocument()
                 }
+                localPaths = inspected.allLocalPaths()
                 while (!kept) {
                     val existing = if (state.value.sessionKey == session) state.value.pending else inputs[session]?.files.orEmpty()
                     withContext(Dispatchers.IO) {
                         app.chatme.data.readingFiles(existing.map { it.path }) {
-                            validateFiles(existing + file)
-                            val digest = fileDigest(file.path)
+                            validateFiles(existing + inspected)
+                            val digest = fileDigest(inspected.path)
                             require(existing.none { fileDigest(it.path) == digest }) { "同一内容的附件已添加，请勿重复选择" }
                         }
                     }
@@ -128,7 +148,7 @@ internal class ChatAttachmentManager(
         } finally {
             if (!kept) withContext(Dispatchers.IO + NonCancellable) {
                 try {
-                    writes.withLock { cleanupUnusedFiles(db, pickedDir, file.allLocalPaths()) }
+                    writes.withLock { cleanupUnusedFiles(db, pickedDir, localPaths) }
                 } catch (e: Exception) {
                     state.update { it.copy(notice = "附件清理失败，请重启重试：${e.message}") }
                 }
