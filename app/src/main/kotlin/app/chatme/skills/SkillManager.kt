@@ -149,6 +149,36 @@ internal class SkillManager(
         old.copy(entries = old.entries.toMutableList().apply { removeAt(index) })
     }
 
+    /** Atomically merges restored custom skills without overwriting built-in skills or exceeding [MAX_ENTRIES]. */
+    suspend fun mergeRestored(
+        incoming: List<Pair<Skill, Boolean>>,
+        overwriteConflicts: Boolean,
+    ): Int {
+        if (incoming.isEmpty()) return 0
+        var applied = 0
+        change { old ->
+            val builtInNames = old.builtInEntries.mapTo(hashSetOf()) { it.skill.name }
+            val merged = old.entries.toMutableList()
+            for ((skill, enabled) in incoming) {
+                if (skill.name in builtInNames) continue
+                require(SkillFormat.parse(skill.source) == skill) { "恢复的技能内容无效：${skill.name}" }
+                val existingIndex = merged.indexOfFirst { it.skill.name == skill.name }
+                if (existingIndex >= 0) {
+                    if (overwriteConflicts) {
+                        merged[existingIndex] = SkillEntry(skill, enabled = enabled)
+                        applied++
+                    }
+                } else {
+                    require(merged.size < MAX_ENTRIES) { "恢复后自定义技能数量超过上限（$MAX_ENTRIES）" }
+                    merged += SkillEntry(skill, enabled = enabled)
+                    applied++
+                }
+            }
+            old.copy(entries = merged)
+        }
+        return applied
+    }
+
     private fun SkillState.indexOf(entry: SkillEntry): Int =
         entries.indexOf(entry).also { check(it >= 0) { "技能已更改或删除，请重新打开" } }
 

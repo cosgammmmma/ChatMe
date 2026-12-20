@@ -138,9 +138,24 @@ class RestorePageTest {
     }
 
     // Keep the original form alive during restore, as in a second window before recomposition.
-    private suspend fun settings(tab: Int, capture: suspend () -> (() -> Boolean), rejected: String = "数据已恢复") {
+    private suspend fun settings(
+        tab: Int,
+        capture: suspend () -> (() -> Boolean),
+        rejected: String = "数据已恢复",
+        advancedSection: Int = ADVANCED_SECTION_PARAMS_WEB,
+    ) {
         val generation = mutableIntStateOf(0)
-        show { key(generation.intValue) { SettingsScreen(app, vm::restoreBackup, initialTab = tab, onClose = {}) } }
+        show {
+            key(generation.intValue) {
+                SettingsScreen(
+                    app,
+                    vm::restoreBackup,
+                    initialTab = tab,
+                    initialAdvancedSection = advancedSection,
+                    onClose = {},
+                )
+            }
+        }
         val old = capture()
         restore()
         val before = exportKeylessBackup(db)
@@ -159,27 +174,27 @@ class RestorePageTest {
 
     @Test fun globalPrompt() = page {
         saveGlobalSystemPrompt(db, "original")
-        settings(3, { replace("original", "edited"); button("保存全局提示词") })
+        settings(SETTINGS_TAB_DATA, { replace("original", "edited"); button("保存全局提示词") })
         text("已保存全局背景提示词")
         assertEquals("edited", db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT))
     }
 
     @Test fun parameters() = page {
         saveChatParameters(db, ChatParameters(maxTokens = 100))
-        settings(3, { replace("100", "200"); button("保存参数") })
+        settings(SETTINGS_TAB_ADVANCED, { replace("100", "200"); button("保存参数") }, advancedSection = ADVANCED_SECTION_PARAMS_WEB)
         text("已保存高级参数")
         assertEquals(200, loadChatParameters(db).maxTokens)
     }
 
     @Test fun defaults() = page {
         saveChatDefaults(db, ChatDefaults("m", "low"))
-        settings(3, { click(button("无")); button("保存默认配置") })
+        settings(SETTINGS_TAB_DATA, { click(button("无")); button("保存默认配置") })
         text("已保存，下次新建对话时生效")
         assertEquals(ChatDefaults(), db.settings().all().chatDefaults())
     }
 
     @Test fun route() = page {
-        settings(2, { replace("", "route"); button("保存模式") })
+        settings(SETTINGS_TAB_ADVANCED, { replace("", "route"); button("保存模式") }, advancedSection = ADVANCED_SECTION_ROUTES)
         text("已保存模式")
         assertEquals("route", db.routes().allModes().single().name)
         assertEquals("m", db.routes().allCases().single().modelId)

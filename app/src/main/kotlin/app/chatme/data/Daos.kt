@@ -92,6 +92,12 @@ interface ChatDao {
     suspend fun finish(session: String, id: String, text: String, reasoning: String, trace: String,
         status: String, prompt: Int?, completion: Int?, failure: String?): Int
 
+    @Query("SELECT * FROM messages WHERE status = 'streaming'")
+    suspend fun streamingMessages(): List<MessageEntity>
+
+    @Query("UPDATE messages SET status = 'interrupted', toolTrace = :trace WHERE id = :id AND status = 'streaming'")
+    suspend fun interruptMessage(id: String, trace: String)
+
     @Query("UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'")
     suspend fun interruptUnfinished()
 

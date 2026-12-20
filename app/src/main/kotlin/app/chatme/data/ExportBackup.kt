@@ -2,6 +2,7 @@ package app.chatme.data
 
 import androidx.room.withTransaction
 import app.chatme.core.Json
+import app.chatme.core.SkillFormat
 import app.chatme.net.modelsUrl
 import app.chatme.net.normalizeProviderKind
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,12 @@ private val ALLOWED_SETTING_KEYS = setOf(
     KEY_WEB_NATIVE_SEARCH, KEY_WEB_SEARCH_BACKEND, KEY_WEB_SEARCH_ENDPOINT,
 )
 
+data class BackupSkill(
+    val name: String,
+    val enabled: Boolean,
+    val source: String,
+)
+
 data class KeylessBackup(
     val exportedAt: Long,
     val providers: List<ProviderEntity>,
@@ -41,6 +48,7 @@ data class KeylessBackup(
     val routeModes: List<RouteModeEntity>,
     val routeCases: List<RouteCaseEntity>,
     val prompts: List<PromptEntity> = emptyList(),
+    val userSkills: List<BackupSkill> = emptyList(),
 )
 
 data class BackupSummary(
@@ -50,6 +58,7 @@ data class BackupSummary(
     val messages: Int,
     val routeModes: Int,
     val settings: Int,
+    val userSkills: Int = 0,
 )
 
 fun sanitizeExportFileName(title: String, ext: String): String {
@@ -146,8 +155,10 @@ suspend fun exportKeylessBackup(
     db: AppDb,
     exportedAt: Long = System.currentTimeMillis(),
     conversationIds: Set<String>? = null,
+    userSkills: List<BackupSkill> = emptyList(),
 ): KeylessBackup =
     withContext(Dispatchers.IO) {
+        validateBackupSkills(userSkills)
         db.withTransaction {
             val conversations = db.chat().allConversations().filter { conversationIds == null || it.id in conversationIds }
             require(conversationIds == null || (conversationIds.isNotEmpty() && conversations.size == conversationIds.size)) {
@@ -162,15 +173,32 @@ suspend fun exportKeylessBackup(
                 models = db.models().all(),
                 conversations = conversations.map { it.copy(draftText = "") },
                 messages = messages.map {
-                    if (it.status == "streaming") it.copy(status = "interrupted") else it
+                    if (it.status == "streaming") {
+                        it.copy(status = "interrupted", toolTrace = it.normalizeInterruptedTrace("备份时回复未完成，已中止"))
+                    } else it
                 },
                 settings = db.settings().all().filter { it.key in ALLOWED_SETTING_KEYS },
                 routeModes = db.routes().allModes(),
                 routeCases = db.routes().allCases(),
                 prompts = db.prompts().all(),
+                userSkills = userSkills,
             )
         }
     }
+
+private const val MAX_BACKUP_SKILLS = 100
+
+private fun validateBackupSkills(skills: List<BackupSkill>) {
+    require(skills.size <= MAX_BACKUP_SKILLS) { "自定义技能数量超过上限（$MAX_BACKUP_SKILLS）" }
+    val seen = hashSetOf<String>()
+    for (item in skills) {
+        val bytes = item.source.encodeToByteArray(throwOnInvalidSequence = true)
+        require(bytes.size in 1..SkillFormat.MAX_BYTES) { "自定义技能超出大小限制：${item.name}" }
+        val parsed = SkillFormat.parse(item.source)
+        require(parsed.name == item.name) { "自定义技能名称与原文不一致：${item.name}" }
+        require(seen.add(parsed.name)) { "备份包含重复自定义技能：${parsed.name}" }
+    }
+}
 
 fun serializeKeylessBackup(backup: KeylessBackup): String = buildString {
     append("{\"format\":").appendJson(BACKUP_FORMAT_V2)
@@ -294,7 +322,20 @@ fun serializeKeylessBackup(backup: KeylessBackup): String = buildString {
         append(",\"enabled\":").append(p.enabled)
         append('}')
     }
-    append("]}")
+    append("]")
+    if (backup.userSkills.isNotEmpty()) {
+        validateBackupSkills(backup.userSkills)
+        append(",\"userSkills\":[")
+        backup.userSkills.forEachIndexed { i, skill ->
+            if (i > 0) append(',')
+            append("{\"name\":").appendJson(skill.name)
+            append(",\"enabled\":").append(skill.enabled)
+            append(",\"source\":").appendJson(skill.source)
+            append('}')
+        }
+        append("]")
+    }
+    append("}")
 }.also(::checkBackupSize)
 
 private fun checkBackupSize(json: String) {
@@ -420,7 +461,15 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
             },
             toolTrace = if ("toolTrace" in o.map) {
                 require(role == "assistant") { "只有助手回复可含工具记录" }
-                readTrace(o.reqArray("toolTrace")).traceJson()
+                val parsed = readTrace(o.reqArray("toolTrace"))
+                val normalized = if (rawStatus == "streaming") {
+                    parsed.map {
+                        if (it.status == STEP_STATUS_RUNNING) {
+                            it.copy(status = STEP_STATUS_STOPPED, error = it.error.ifBlank { "备份时回复未完成，已中止" })
+                        } else it
+                    }
+                } else parsed
+                normalized.traceJson()
             } else "[]",
             promptTokens = o.optInt("promptTokens")?.takeIf { it >= 0 },
             completionTokens = o.optInt("completionTokens")?.takeIf { it >= 0 },
@@ -480,6 +529,15 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
         )
     }
 
+    val userSkills = root.optArray("userSkills").map { item ->
+        val o = item as? Json.Obj ?: error("userSkill 条目不是对象")
+        val name = o.reqNonBlankString("name")
+        val source = o.reqString("source")
+        val enabled = o.optBool("enabled") ?: false
+        BackupSkill(name = name, enabled = enabled, source = source)
+    }
+    validateBackupSkills(userSkills)
+
     validateBackupBranches(conversations, messages)
     require(providers.distinctBy { it.id }.size == providers.size && models.distinctBy { it.id }.size == models.size &&
         models.distinctBy { it.providerId to it.remoteId }.size == models.size &&
@@ -487,7 +545,7 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
         prompts.distinctBy { it.id }.size == prompts.size && settings.distinctBy { it.key }.size == settings.size) {
         "备份包含重复服务、模型、路由、提示词或设置"
     }
-    return KeylessBackup(exportedAt, providers, models, conversations, messages, settings, routeModes, routeCases, prompts)
+    return KeylessBackup(exportedAt, providers, models, conversations, messages, settings, routeModes, routeCases, prompts, userSkills)
 }
 
 enum class ConflictChoice { LOCAL, BACKUP }
@@ -503,13 +561,18 @@ class RestorePreview internal constructor(
 private suspend fun AppDb.localRows() = KeylessBackup(0, providers().all(), models().all(),
     chat().allConversations(), chat().allMessages(), settings().all(), routes().allModes(), routes().allCases(), prompts().all())
 
-internal suspend fun previewRestore(db: AppDb, raw: String): RestorePreview = withContext(Dispatchers.IO) {
+internal suspend fun previewRestore(
+    db: AppDb,
+    raw: String,
+    localSkills: List<BackupSkill> = emptyList(),
+): RestorePreview = withContext(Dispatchers.IO) {
     val epoch = db.admission.ticket()
     val backup = parseKeylessBackup(raw)
     val (local, files) = db.withTransaction { db.localRows() to db.chat().allAttachments() }
     val rows = local.messages.associateBy { it.id }
     val attached = files.groupBy { it.messageId }
     val prompts = local.prompts.associateBy { it.id }
+    val skillsByName = localSkills.associateBy { it.name }
     val differences = mutableListOf<String>()
     for (row in backup.messages) {
         val old = rows[row.id] ?: continue
@@ -526,6 +589,10 @@ internal suspend fun previewRestore(db: AppDb, raw: String): RestorePreview = wi
         val old = prompts[prompt.id] ?: continue
         if (old != prompt) differences += "提示词 ${prompt.id}\n本机：${old.describe()}\n备份：${prompt.describe()}"
     }
+    for (skill in backup.userSkills) {
+        val old = skillsByName[skill.name] ?: continue
+        if (old != skill) differences += "自定义技能 ${skill.name}\n本机：${old.describe()}\n备份：${skill.describe()}"
+    }
     RestorePreview(backup, local, files, epoch, differences)
 }
 
@@ -534,10 +601,17 @@ private fun MessageEntity.describe() = "$status · $createdAt · ${actualModelId
 
 private fun PromptEntity.describe() = "$name（${if (enabled) "已启用" else "已停用"}）\n$body"
 
+private fun BackupSkill.describe() = "$name（${if (enabled) "已启用" else "已停用"}，${source.encodeToByteArray().size} 字节）"
+
 internal suspend fun importKeylessBackup(db: AppDb, rawJson: String): BackupSummary =
     applyRestore(db, previewRestore(db, rawJson), null)
 
-internal suspend fun applyRestore(db: AppDb, preview: RestorePreview, choice: ConflictChoice?): BackupSummary =
+internal suspend fun applyRestore(
+    db: AppDb,
+    preview: RestorePreview,
+    choice: ConflictChoice?,
+    restoreSkills: (suspend (List<BackupSkill>, ConflictChoice?) -> Int)? = null,
+): BackupSummary =
     withContext(Dispatchers.IO + NonCancellable) {
         require(choice != null || preview.differences.isEmpty()) { "请先确认备份冲突" }
         val backup = preview.incoming
@@ -614,15 +688,20 @@ internal suspend fun applyRestore(db: AppDb, preview: RestorePreview, choice: Co
             }
             if (backup.routeCases.isNotEmpty()) db.routes().upsertCases(backup.routeCases)
             backup.prompts.forEach { if (choice != ConflictChoice.LOCAL || it.id !in localPrompts) db.prompts().upsert(it) }
-        } }
-        BackupSummary(
-            providers = backup.providers.size,
-            models = backup.models.size,
-            conversations = backup.conversations.size,
-            messages = backup.messages.size,
-            routeModes = backup.routeModes.size,
-            settings = backup.settings.size,
-        )
+        }
+            val restoredSkills = if (backup.userSkills.isNotEmpty() && restoreSkills != null) {
+                restoreSkills(backup.userSkills, choice)
+            } else 0
+            BackupSummary(
+                providers = backup.providers.size,
+                models = backup.models.size,
+                conversations = backup.conversations.size,
+                messages = backup.messages.size,
+                routeModes = backup.routeModes.size,
+                settings = backup.settings.size,
+                userSkills = restoredSkills,
+            )
+        }
     }
 
 private fun StringBuilder.appendNullableJson(value: String?): StringBuilder =

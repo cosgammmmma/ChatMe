@@ -16,7 +16,12 @@ import app.chatme.net.ToolCallEntry
 import app.chatme.net.ToolRegistry
 import app.chatme.net.ToolResult
 import app.chatme.net.ToolRound
+import app.chatme.data.STEP_KIND_TOOL
+import app.chatme.data.STEP_STATUS_COMPLETED
+import app.chatme.data.STEP_STATUS_FAILED
+import app.chatme.data.STEP_STATUS_RUNNING
 import app.chatme.data.ToolRecord
+import app.chatme.data.normalizeInterruptedTrace
 import app.chatme.data.traceJson
 import app.chatme.data.Approval
 import kotlinx.coroutines.ensureActive
@@ -66,6 +71,7 @@ internal suspend fun executeToolBatch(
     budget: CapabilityBudget = tools.budget,
     requestApproval: suspend (ToolCall) -> Boolean,
     beforeExecute: suspend () -> Unit = {},
+    onExecuteStart: suspend (List<ToolCall>) -> Unit = {},
 ): ToolBatchOutcome {
     val results = arrayOfNulls<ToolResult>(calls.size)
     val toExecute = mutableListOf<Pair<Int, ToolCall>>()
@@ -115,6 +121,7 @@ internal suspend fun executeToolBatch(
 
     if (toExecute.isNotEmpty()) {
         beforeExecute()
+        onExecuteStart(toExecute.map { it.second })
         if (RiskPolicy.canRunConcurrently(toExecute.map { it.second.definition.descriptor })) {
             val semaphore = Semaphore(budget.maxConcurrentReadOnly)
             coroutineScope {
@@ -245,10 +252,52 @@ internal class ChatPipeline(
     ) {
         val reply = checkNotNull(pending.assistant)
         val sessionKey = pending.run.session
+        val initialSteps = target.initialSteps
         val rounds = mutableListOf<ToolRound>()
         val checkpoints = Mutex()
+        fun buildTrace(runningCalls: List<ToolCall> = emptyList()): String {
+            val records = mutableListOf<ToolRecord>()
+            records += initialSteps
+            rounds.forEach { round ->
+                round.entries.forEach { entry ->
+                    val completed = entry.result
+                    val tool = completed.call.definition
+                    val ok = completed.status == ToolResult.STATUS_OK
+                    records += ToolRecord(
+                        source = "chatme",
+                        tool = tool.id,
+                        id = completed.call.id,
+                        summary = "${tool.label} · ${completed.call.preview}".take(512),
+                        result = completed.value,
+                        status = if (ok) STEP_STATUS_COMPLETED else STEP_STATUS_FAILED,
+                        kind = STEP_KIND_TOOL,
+                        error = if (ok) "" else (completed.errorCode ?: completed.status).take(1024),
+                    )
+                }
+            }
+            runningCalls.forEach { call ->
+                val tool = call.definition
+                records += ToolRecord(
+                    source = "chatme",
+                    tool = tool.id,
+                    id = call.id,
+                    summary = "${tool.label} · ${call.preview}".take(512),
+                    result = "",
+                    status = STEP_STATUS_RUNNING,
+                    kind = STEP_KIND_TOOL,
+                )
+            }
+            return records.take(app.chatme.data.MAX_TRACE_RECORDS).traceJson()
+        }
         suspend fun saveCheckpoint() = checkpoints.withLock {
             store.checkpoint(checkNotNull(pending.assistant).copy(text = full.toString(), reasoning = fullReasoning.toString()))
+        }
+        if (initialSteps.isNotEmpty()) {
+            val initialTrace = buildTrace()
+            pending.assistant = reply.copy(toolTrace = initialTrace)
+            pending.run.visible = (pending.run.visible ?: reply).copy(toolTrace = initialTrace)
+            publish(sessionKey, pending.run.visible, null)
+            saveCheckpoint()
         }
         val uiDirty = AtomicBoolean(false)
         val firstToken = AtomicBoolean(true)
@@ -337,6 +386,17 @@ internal class ChatPipeline(
                             adapter.checkCurrent(binding, target.model)
                             target.tools.checkActive()
                         },
+                        onExecuteStart = { executingCalls ->
+                            val runningTrace = buildTrace(executingCalls)
+                            pending.assistant = (pending.assistant ?: reply).copy(toolTrace = runningTrace)
+                            pending.run.visible = (pending.run.visible ?: reply).copy(
+                                text = full.toString(),
+                                reasoning = fullReasoning.toString(),
+                                toolTrace = runningTrace,
+                            )
+                            publish(sessionKey, pending.run.visible, null)
+                            saveCheckpoint()
+                        },
                     )
                     ensureActive()
                     if (outcome.allBudgetBlocked && budgetWarned) {
@@ -346,16 +406,13 @@ internal class ChatPipeline(
                     if (outcome.allBudgetBlocked) budgetWarned = true
                     completedSteps += outcome.entries.count { it.result.status != ToolResult.STATUS_BUDGET_REACHED }
                     rounds += ToolRound(outcome.entries, text)
-                    val trace = rounds.flatMap { round ->
-                        round.entries.map { entry ->
-                            val completed = entry.result
-                            val tool = completed.call.definition
-                            ToolRecord("chatme", tool.id, completed.call.id,
-                                "${tool.label} · ${completed.call.preview}", completed.value)
-                        }
-                    }.traceJson()
-                    pending.assistant = reply.copy(toolTrace = trace)
-                    pending.run.visible = (pending.run.visible ?: reply).copy(toolTrace = trace)
+                    val trace = buildTrace()
+                    pending.assistant = (pending.assistant ?: reply).copy(toolTrace = trace)
+                    pending.run.visible = (pending.run.visible ?: reply).copy(
+                        text = full.toString(),
+                        reasoning = fullReasoning.toString(),
+                        toolTrace = trace,
+                    )
                     if (text.isNotBlank()) full.append("\n\n")
                     val softNotice = if (outcome.softBudgetReached && !outcome.allBudgetBlocked) {
                         "已接近工具步数预算（$completedSteps/${target.tools.budget.maxSteps}）"
@@ -404,8 +461,13 @@ internal class ChatPipeline(
     ) {
         withContext(NonCancellable) {
             var failure = initialFailure
-            val terminal = assistant?.copy(text = full.toString(), reasoning = fullReasoning.toString(), status = status,
-                promptTokens = usage?.promptTokens, completionTokens = usage?.completionTokens)
+            val finalTrace = when (status) {
+                "stopped" -> assistant?.normalizeInterruptedTrace("已手动停止") ?: "[]"
+                "failed" -> assistant?.normalizeInterruptedTrace("因请求异常中止") ?: "[]"
+                else -> assistant?.toolTrace ?: "[]"
+            }
+            val terminal = assistant?.copy(text = full.toString(), reasoning = fullReasoning.toString(), toolTrace = finalTrace,
+                status = status, promptTokens = usage?.promptTokens, completionTokens = usage?.completionTokens)
             try {
                 terminal?.let { writes.withLock { store.finish(it) } }
             } catch (e: Exception) {

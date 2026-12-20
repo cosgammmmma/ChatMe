@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.MessageEntity
+import app.chatme.data.history
 
 private val userShape = RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp)
 
@@ -75,11 +76,16 @@ internal fun MessageBubble(
     } else {
         message.text
     }
+    val hasCompletedSteps = remember(message.role, message.toolTrace) {
+        if (message.role != "assistant" || message.toolTrace == "[]") false
+        else runCatching { message.history().any { it.status == app.chatme.data.STEP_STATUS_COMPLETED } }.getOrDefault(false)
+    }
+    val hasPreservedContent = body.isNotEmpty() || message.reasoning.isNotBlank() || hasCompletedSteps
     val status = when (message.status) {
-        "streaming" -> if (body.isEmpty() && message.reasoning.isBlank()) "正在等待回复…" else "正在回复…"
-        "stopped" -> "已停止"
-        "failed" -> listOfNotNull("回复失败", message.failureSummary, "此轮不会进入后续请求").joinToString(" · ")
-        "interrupted" -> "回复中断 · 此轮不会进入后续请求"
+        "streaming" -> if (body.isEmpty() && message.reasoning.isBlank() && message.toolTrace == "[]") "正在等待回复…" else "正在回复…"
+        "stopped" -> if (hasPreservedContent) "已停止 · 以上已生成/已提取内容已保留（未完成）" else "已停止 · 未生成回复内容"
+        "failed" -> listOfNotNull("回复失败", message.failureSummary, if (hasPreservedContent) "已保留部分内容" else null, "此轮不会进入后续请求").joinToString(" · ")
+        "interrupted" -> if (hasPreservedContent) "已中断 · 以上已生成/已提取内容已保留，重启未自动重发（此轮不会进入后续请求）" else "回复中断 · 重启未自动重发（此轮不会进入后续请求）"
         "complete" -> if (!fromUser && body.isEmpty() && attachments.isEmpty()) "未收到回复正文" else null
         else -> null
     }

@@ -1,7 +1,9 @@
 package app.chatme.ui
 
 import app.chatme.net.ToolCall
-import app.chatme.data.toolLabels
+import app.chatme.data.gearsOf
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -133,11 +135,7 @@ internal fun ChatScreen(
     onSend: () -> Unit,
     onDraft: (String) -> Unit,
     onStop: () -> Unit,
-    tools: List<app.chatme.net.ToolDefinition>,
-    skillState: app.chatme.skills.SkillState?,
     onChooseSkills: (Any, List<app.chatme.skills.SkillEntry>, Boolean) -> Unit,
-    onSkillCenter: () -> Unit,
-    onToggleTool: (String) -> Unit,
     onToolDecision: (ToolCall, Boolean) -> Unit,
     onPickModel: () -> Unit,
     onAttach: (String, Context, List<Uri>, Boolean) -> Unit,
@@ -150,6 +148,7 @@ internal fun ChatScreen(
     onDeleteMessage: (String) -> Unit = {},
     onUpdateSystemPrompt: (String) -> Unit = {},
     onCycleEffort: () -> Unit = {},
+    onboarding: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -271,69 +270,76 @@ internal fun ChatScreen(
 
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val compact = imeOpen && LocalConfiguration.current.screenHeightDp < 500
+    var moreMenuOpen by remember { mutableStateOf(false) }
     Column(modifier.fillMaxSize().imePadding()) {
         if (travels) TravelsRule() else if (rhine) RhineRule()
-        if (!compact) Row(verticalAlignment = Alignment.CenterVertically) {
+        val showCompactTopRow = !compact && (state.routeModeId != null || state.systemPrompt.isNotBlank() ||
+            (state.conversationId != null && state.messages.isNotEmpty()) || (travels && welcome))
+        if (showCompactTopRow) {
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                if (state.routeModeId != null) {
-                    val targetSummary = if (routeCase != null && model != null) {
-                        "情况：${routeCase.caseName} → ${model.displayName}"
-                    } else {
-                        "自定义模式 · 未就绪"
-                    }
-                    Text(
-                        targetSummary,
-                        color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(end = 6.dp),
-                    )
-                } else if (model != null) {
-                    Text(
-                        visionLabel(model.vision),
-                        color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
-                }
-                TextButton(
-                    onClick = {
-                        promptDraft = state.systemPrompt
-                        editingPrompt = true
-                    },
-                    enabled = !state.loading,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        if (state.systemPrompt.isNotBlank()) "本对话提示词*" else "本对话提示词",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
-                tools.forEach { tool ->
-                    TextButton(onClick = { onToggleTool(tool.id) }, enabled = !state.sending && !state.loading,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                        val status = if (tool.id in state.enabledTools) "开" else "关"
-                        Text("${tool.label}：$status", style = MaterialTheme.typography.labelMedium)
+                    if (state.routeModeId != null) {
+                        val targetSummary = if (routeCase != null && model != null) {
+                            "${routeCase.caseName} → ${model.displayName}"
+                        } else {
+                            "路由模式 · 未就绪"
+                        }
+                        Text(
+                            targetSummary,
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (state.systemPrompt.isNotBlank()) {
+                        Text(
+                            "已设专属提示词",
+                            color = colors.primary,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
-                if (state.conversationId != null && state.messages.isNotEmpty()) {
-                    TextButton(
-                        onClick = { exportingDialog = true },
-                        enabled = canMutateHistory && !formatting && !pendingExport.busy,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                if (travels && welcome) {
+                    BlueprintSwitch(blueprint, onClick = { blueprint = !blueprint })
+                }
+                Box {
+                    IconButton(
+                        onClick = { moreMenuOpen = true },
+                        enabled = !state.loading,
+                        modifier = Modifier.size(32.dp),
                     ) {
-                        Text("导出", style = MaterialTheme.typography.labelMedium)
+                        Icon(Icons.Default.MoreHoriz, contentDescription = "更多对话选项", modifier = Modifier.size(18.dp))
+                    }
+                    DropdownMenu(expanded = moreMenuOpen, onDismissRequest = { moreMenuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (state.systemPrompt.isNotBlank()) "本对话提示词*" else "本对话提示词") },
+                            onClick = {
+                                moreMenuOpen = false
+                                promptDraft = state.systemPrompt
+                                editingPrompt = true
+                            },
+                        )
+                        if (state.conversationId != null && state.messages.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("导出当前对话") },
+                                enabled = canMutateHistory && !formatting && !pendingExport.busy,
+                                onClick = {
+                                    moreMenuOpen = false
+                                    exportingDialog = true
+                                },
+                            )
+                        }
                     }
                 }
-            }
-            if (travels && welcome) {
-                BlueprintSwitch(blueprint, onClick = { blueprint = !blueprint })
             }
         }
         if (state.notice.isNotBlank()) {
@@ -361,10 +367,11 @@ internal fun ChatScreen(
         ) {
             // The artwork is a sibling of the live list. Keep it mounted for
             // the exit transition without delaying the first message or scrolling.
+            val showOnboarding = welcome && !state.recovering && onboarding != null && state.providers.isEmpty()
             if (travels || rhine) {
-                if (rhine) RhineWatermark(Modifier.matchParentSize(), animate = welcome)
+                if (rhine) RhineWatermark(Modifier.matchParentSize(), animate = welcome && !showOnboarding)
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = welcome,
+                    visible = welcome && !showOnboarding,
                     enter = fadeIn(tween(320)),
                     exit = fadeOut(tween(520)),
                     modifier = Modifier.matchParentSize(),
@@ -372,7 +379,11 @@ internal fun ChatScreen(
                     if (travels) TravelsWelcome(blueprint) else RhineGreeting()
                 }
             }
-            if (terminal && welcome) {
+            if (showOnboarding) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    onboarding?.invoke()
+                }
+            } else if (terminal && welcome) {
                 TerminalWelcome(
                     hasProviders = state.providers.isNotEmpty(),
                     hasModel = model != null || state.routeModeId != null,
@@ -389,12 +400,11 @@ internal fun ChatScreen(
                 ) {
                     items(state.messages, key = { it.id }) { message ->
                         val branch = state.branches[message.id]
-                        if (message.toolTrace != "[]") {
-                            Text(remember(message.role, message.toolTrace) {
-                                try { message.toolLabels() } catch (_: Exception) { "工具记录损坏或版本不受支持" }
-                            },
-                                color = colors.primary, style = MaterialTheme.typography.bodyMedium)
-                        }
+                        StepTraceCard(
+                            message = message,
+                            onToggleExpand = { followBottom = false },
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
                         MessageBubble(
                             message = message,
                             onExpandReasoning = { followBottom = false },
@@ -536,22 +546,20 @@ internal fun ChatScreen(
                 ) {
                     Icon(Icons.Default.AttachFile, "加载文件")
                 }
-                if (skillState != null && skillState.ready && skillState.active) {
-                    SkillPickerButton(state, skillState, onChooseSkills, onSkillCenter, inline)
-                }
                 Row(
                     Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    if (state.routeModeId != null || model != null) {
+                    val showGear = state.routeModeId != null || (model != null && gearsOf(model).size > 1)
+                    if (showGear) {
                         TextButton(
                             onClick = onCycleEffort,
                             enabled = !state.loading,
                             contentPadding = PaddingValues(horizontal = 6.dp),
                         ) {
                             Text(
-                                if ((travels || rhine) && state.routeModeId == null && state.activeGearLabel == "default") "默认" else state.activeGearLabel,
+                                state.activeGearLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

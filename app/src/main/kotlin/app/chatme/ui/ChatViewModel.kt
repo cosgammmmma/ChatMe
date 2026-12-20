@@ -91,6 +91,7 @@ class ChatViewModel internal constructor(
     internal val tools: app.chatme.net.ToolRegistry = app.chatme.net.builtInTools,
     private val skillAccess: SkillAccess? = null,
     private val isWebSearchReady: suspend () -> Boolean = { false },
+    private val skillManager: app.chatme.skills.SkillManager? = null,
 ) : ViewModel() {
     constructor(app: ChatMeApp) : this(app.db, ProviderAdapter(app.db, app.api, app.keys::get), {
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
@@ -98,7 +99,8 @@ class ChatViewModel internal constructor(
     }, File(app.filesDir, "picked"), { app.storageReady.await() },
         tools = createBuiltInTools(createWebSearchRunner(app.db, app.keys)),
         skillAccess = SkillAccess(app.skills.state),
-        isWebSearchReady = { isWebSearchApiReady(app.db, app.keys) })
+        isWebSearchReady = { isWebSearchApiReady(app.db, app.keys) },
+        skillManager = app.skills)
 
     private val _state = MutableStateFlow(ChatState(enabledTools = tools.defaultEnabledIds, restoreEpoch = db.admission.restored.value))
     private val catalogState = MutableStateFlow<CatalogSnapshot?>(null)
@@ -336,7 +338,12 @@ class ChatViewModel internal constructor(
         _state.update { it.copy(recovering = true) }
         try {
             withContext(kotlinx.coroutines.NonCancellable) {
-                applyRestore(db, preview, choice)
+                applyRestore(db, preview, choice) { incomingSkills, conflictChoice ->
+                    val manager = skillManager ?: return@applyRestore 0
+                    manager.start()
+                    val parsed = incomingSkills.map { app.chatme.core.SkillFormat.parse(it.source) to it.enabled }
+                    manager.mergeRestored(parsed, overwriteConflicts = conflictChoice != ConflictChoice.LOCAL)
+                }
             }
         } finally {
             _state.update { it.copy(recovering = false) }

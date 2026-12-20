@@ -85,6 +85,7 @@ internal data class ChatPlan(
     val params: ChatParameters, val tools: app.chatme.net.ToolRegistry,
     val validateContext: (() -> Unit)? = null,
     val nativeWebSearch: NativeWebSearchWire = NativeWebSearchWire.NONE,
+    val initialSteps: List<app.chatme.data.ToolRecord> = emptyList(),
 )
 
 private val attachmentBlockBoundary = Regex("""(?:\r?\n){1,2}(?:\[附件：|PDF 图片附件：|图片：)""")
@@ -119,6 +120,24 @@ internal fun planChat(
         require(model.vision != "NO") { "当前模型仅支持文字，不能发送图片" }
         require(model.vision != "UNKNOWN" || confirmed) { "看图能力已变化，请确认后重新发送" }
     }
+    val initialSteps = mutableListOf<app.chatme.data.ToolRecord>()
+    files.forEachIndexed { index, file ->
+        val doc = file.doc ?: return@forEachIndexed
+        val safeKind = doc.kind.filter { it.isLetterOrDigit() || it in "_.-" }.ifBlank { "doc" }
+        val note = doc.notes.joinToString("；").ifBlank {
+            if (doc.ready) "已自动提取文档内容" else doc.blockingReason.ifBlank { "文档无法解析" }
+        }
+        initialSteps += app.chatme.data.ToolRecord(
+            source = "chatme",
+            tool = "document:$safeKind",
+            id = "doc:$index:$safeKind",
+            summary = "文档处理 · ${file.name}".take(512),
+            result = note.take(8192),
+            status = if (doc.ready) app.chatme.data.STEP_STATUS_COMPLETED else app.chatme.data.STEP_STATUS_FAILED,
+            kind = app.chatme.data.STEP_KIND_DOCUMENT,
+            error = if (doc.ready) "" else doc.blockingReason.take(1024),
+        )
+    }
     // Keep the database transcript unexpanded. Resolve manual + auto-matched skills into an independent slot.
     val rawQueryText = newText ?: path.lastOrNull { it.role == "user" }?.text.orEmpty()
     val queryText = stripAttachmentPayloadForSkillMatch(rawQueryText)
@@ -130,16 +149,31 @@ internal fun planChat(
     }
     val plan = if (skillAccess == null) {
         check(skills == null) { "技能中心不可用，请重新选择" }
-        ChatPlan(model, effort, turns, params, tools, nativeWebSearch = nativeWebSearch)
+        ChatPlan(model, effort, turns, params, tools, nativeWebSearch = nativeWebSearch, initialSteps = initialSteps)
     } else {
         val resolvedSkills = skillAccess.resolveForRequest(skills, queryText, mimeList)
         if (resolvedSkills == null) {
-            ChatPlan(model, effort, turns, params, tools, nativeWebSearch = nativeWebSearch)
+            ChatPlan(model, effort, turns, params, tools, nativeWebSearch = nativeWebSearch, initialSteps = initialSteps)
         } else {
+            val manualNames = skills?.entries?.mapTo(hashSetOf()) { it.skill.name }.orEmpty()
+            resolvedSkills.entries.forEach { entry ->
+                val isAuto = entry.skill.name !in manualNames
+                val safeName = entry.skill.name.filter { it.isLetterOrDigit() || it in "_.:-" }.ifBlank { "skill" }.take(110)
+                initialSteps += app.chatme.data.ToolRecord(
+                    source = "chatme",
+                    tool = "skill:$safeName",
+                    id = "skill:$safeName",
+                    summary = "${if (isAuto) "自动挂载技能" else "已选技能"} · ${entry.skill.name}".take(512),
+                    result = entry.skill.description.ifBlank { "已注入系统指令槽" }.take(8192),
+                    status = app.chatme.data.STEP_STATUS_COMPLETED,
+                    kind = app.chatme.data.STEP_KIND_SKILL,
+                )
+            }
             ChatPlan(
                 model, effort, resolvedSkills.applyTo(turns), params, tools,
                 validateContext = { skillAccess.validate(resolvedSkills) },
                 nativeWebSearch = nativeWebSearch,
+                initialSteps = initialSteps,
             )
         }
     }

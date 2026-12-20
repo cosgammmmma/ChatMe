@@ -71,14 +71,14 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
         Text(state.notice.ifBlank { "正在恢复本地数据…" })
         return
     }
-    val skills = vm.skillLibrary?.collectAsState()?.value
     val pendingShare by app.pendingShare.collectAsState()
     val context = LocalContext.current
     var skillsFromChat by rememberSaveable { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
     var prompts by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
-    var settingsInitialTab by rememberSaveable { mutableIntStateOf(0) }
+    var settingsInitialTab by rememberSaveable { mutableIntStateOf(SETTINGS_TAB_APPEARANCE) }
+    var settingsAdvancedSection by rememberSaveable { mutableIntStateOf(0) }
     var picking by remember { mutableStateOf(false) }
     var renamingTitle by remember { mutableStateOf(false) }
     var titleDraft by remember { mutableStateOf("") }
@@ -113,10 +113,16 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                 SettingsPage.HOME -> SettingsScreen(
                     app = app,
                     initialTab = settingsInitialTab,
+                    initialAdvancedSection = settingsAdvancedSection,
                     restore = vm::restoreBackup,
+                    tools = vm.tools.definitions,
+                    enabledTools = state.enabledTools,
+                    toolToggleEnabled = !state.sending && !state.loading,
+                    onToggleTool = { id -> dispatch { vm.toggleTool(id) } },
                     onSkills = {
                         skillsFromChat = false
-                        settingsInitialTab = 4
+                        settingsInitialTab = SETTINGS_TAB_ADVANCED
+                        settingsAdvancedSection = ADVANCED_SECTION_TOOLS_SKILLS
                         settings = SettingsPage.SKILLS
                     },
                     onCustomStyle = { settings = SettingsPage.CUSTOM_STYLE },
@@ -213,15 +219,9 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                             IconButton(onClick = { history = true }) { Icon(Icons.Default.Menu, "历史") }
                         },
                         actions = {
-                            if (travels || rhine) {
-                                IconButton(onClick = { prompts = true }) {
-                                    Icon(Icons.AutoMirrored.Outlined.Notes, "Prompt 提示词库")
-                                }
-                            } else {
-                                TextButton(onClick = { prompts = true }) { Text("Prompt") }
-                            }
                             IconButton(onClick = {
-                                settingsInitialTab = 0
+                                settingsInitialTab = SETTINGS_TAB_APPEARANCE
+                                settingsAdvancedSection = 0
                                 settings = SettingsPage.HOME
                             }) { Icon(Icons.Outlined.Settings, "设置") }
                             FilledTonalIconButton(
@@ -246,14 +246,7 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                     onSend = { dispatch { vm.send() } },
                     onDraft = { dispatch { vm.editDraft(it) } },
                     onStop = { vm.stop(run) },
-                    tools = vm.tools.definitions,
-                    skillState = skills,
                     onChooseSkills = { owner, entries, keep -> dispatch { vm.chooseSkills(owner, entries, keep) } },
-                    onSkillCenter = {
-                        skillsFromChat = true
-                        settings = SettingsPage.SKILLS
-                    },
-                    onToggleTool = { id -> dispatch { vm.toggleTool(id) } },
                     onToolDecision = { call, approved -> dispatch { vm.decideTool(call, approved) } },
                     onPickModel = { picking = true },
                     onAttach = { session, context, uris, image ->
@@ -268,6 +261,16 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                     onDeleteMessage = { dispatch { vm.deleteMessage(it) } },
                     onUpdateSystemPrompt = { dispatch { vm.updateSystemPrompt(it) } },
                     onCycleEffort = { dispatch { vm.cycleEffort() } },
+                    onboarding = {
+                        QuickSetupCard(
+                            app = app,
+                            epoch = epoch,
+                            onOpenSettings = {
+                                settingsInitialTab = SETTINGS_TAB_PROVIDERS
+                                settings = SettingsPage.HOME
+                            },
+                        )
+                    },
                 )
             }
         }
@@ -317,7 +320,7 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
             onPickRouteMode = { dispatch { vm.pickRouteMode(it) } },
             onManageModels = {
                 picking = false
-                settingsInitialTab = 1
+                settingsInitialTab = SETTINGS_TAB_PROVIDERS
                 settings = SettingsPage.HOME
             },
         )

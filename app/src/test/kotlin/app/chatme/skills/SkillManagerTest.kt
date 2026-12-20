@@ -109,4 +109,38 @@ class SkillManagerTest {
         recovered.start()
         assertEquals(manager.state.value, recovered.state.value)
     }
+
+    @Test fun mergeRestoredRespectsConflictChoiceAndSkipsBuiltInCollisions() = runBlocking {
+        val dir = folder.newFolder()
+        val builtIn = SkillEntry(
+            skill = SkillFormat.parse("---\nname: builtin-one\ndescription: Built-in\n---\nBuilt-in body"),
+            enabled = true,
+            source = app.chatme.core.CapabilitySource.FIRST_PARTY,
+        )
+        val manager = SkillManager(dir, builtIn = listOf(builtIn))
+        manager.start()
+        manager.save(first)
+        manager.setEnabled(manager.state.value.entries.single(), false)
+
+        val updatedFirst = SkillFormat.parse("---\nname: ${first.name}\ndescription: Updated\n---\nUpdated body")
+        val collidingBuiltIn = SkillFormat.parse("---\nname: builtin-one\ndescription: Clash\n---\nClash body")
+
+        // Keep local on conflict, still add non-conflicting second, skip built-in collision.
+        val addedKeepLocal = manager.mergeRestored(
+            listOf(updatedFirst to true, second to true, collidingBuiltIn to true),
+            overwriteConflicts = false,
+        )
+        assertEquals(1, addedKeepLocal)
+        assertEquals(listOf(first.name, second.name), manager.state.value.entries.map { it.skill.name })
+        assertEquals(first.source, manager.state.value.entries.first { it.skill.name == first.name }.skill.source)
+        assertFalse(manager.state.value.entries.first { it.skill.name == first.name }.enabled)
+        assertTrue(manager.state.value.entries.first { it.skill.name == second.name }.enabled)
+
+        // Overwrite conflict when overwriteConflicts = true.
+        val overwritten = manager.mergeRestored(listOf(updatedFirst to true), overwriteConflicts = true)
+        assertEquals(1, overwritten)
+        val after = manager.state.value.entries.first { it.skill.name == first.name }
+        assertEquals(updatedFirst.source, after.skill.source)
+        assertTrue(after.enabled)
+    }
 }

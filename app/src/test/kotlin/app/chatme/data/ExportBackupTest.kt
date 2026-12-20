@@ -178,4 +178,48 @@ class ExportBackupTest {
         val badTemp = json.replace("\"value\":\"0.5\"", "\"value\":\"not-a-number\"")
         assertThrows(IllegalArgumentException::class.java) { parseKeylessBackup(badTemp) }
     }
+
+    @Test
+    fun keylessBackupRoundTripsUserSkillsAndNormalizesRunningStepsWithoutKeys() {
+        val customSkillSource = "---\nname: weekly-brief\ndescription: Summarize weekly updates\n---\nKeep it concise."
+        val runningTrace = listOf(
+            ToolRecord("chatme", "document:pdf", "doc:0:pdf", "文档处理 · report.pdf", "已提取 2 页", STEP_STATUS_COMPLETED, STEP_KIND_DOCUMENT),
+            ToolRecord("chatme", "calculator", "c1", "计算器 · 2+2", "", STEP_STATUS_RUNNING, STEP_KIND_TOOL),
+        ).traceJson()
+        val backup = KeylessBackup(
+            exportedAt = 98765L,
+            providers = listOf(ProviderEntity("p1", "DeepSeek", "https://api.deepseek.com/v1", "openai", 1, 2, 1)),
+            models = listOf(ModelEntity("m1", "p1", "deepseek-chat", "DeepSeek Chat", "NO", "remote", 64000, 4096, "", false, 2)),
+            conversations = listOf(ConversationEntity("c1", "周报", "p1", "m1", 1, 2, "default", "", "a1")),
+            messages = listOf(
+                MessageEntity("u1", "c1", null, "user", "整理周报", 1, true, "complete"),
+                MessageEntity("a1", "c1", "u1", "assistant", "已整理部分内容", 2, true, "streaming", toolTrace = runningTrace),
+            ),
+            settings = listOf(AppSettingEntity(KEY_WEB_SEARCH_BACKEND, "tavily")),
+            routeModes = emptyList(),
+            routeCases = emptyList(),
+            prompts = emptyList(),
+            userSkills = listOf(BackupSkill("weekly-brief", enabled = true, source = customSkillSource)),
+        )
+        val raw = serializeKeylessBackup(backup)
+        assertTrue(raw.contains("\"includesKeys\":false"))
+        assertTrue(raw.contains("\"userSkills\""))
+        assertFalse(raw.contains("apiKey"))
+        assertFalse(raw.contains("secret"))
+
+        val restored = parseKeylessBackup(raw)
+        assertEquals(backup.userSkills, restored.userSkills)
+        assertEquals("interrupted", restored.messages[1].status)
+        val steps = restored.messages[1].history()
+        assertEquals(STEP_STATUS_COMPLETED, steps[0].status)
+        assertEquals(STEP_STATUS_STOPPED, steps[1].status)
+        assertTrue(steps[1].error.isNotBlank())
+
+        // Reject malformed SKILL.md or mismatched name in backup
+        val badSkillJson = raw.replace("weekly-brief", "wrong-name")
+        assertThrows(IllegalArgumentException::class.java) {
+            parseKeylessBackup(raw.replace("\"name\":\"weekly-brief\"", "\"name\":\"mismatch\""))
+        }
+        assertEquals("wrong-name", parseKeylessBackup(badSkillJson).userSkills.single().name)
+    }
 }

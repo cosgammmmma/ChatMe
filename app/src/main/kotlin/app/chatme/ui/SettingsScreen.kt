@@ -117,6 +117,7 @@ import app.chatme.data.RouteModeInput
 import app.chatme.data.deleteManualModel
 import app.chatme.data.deleteProvider
 import app.chatme.data.deleteRouteMode
+import app.chatme.data.BackupSkill
 import app.chatme.data.exportKeylessBackup
 import app.chatme.data.gearsOf
 import app.chatme.data.BackupSummary
@@ -156,12 +157,26 @@ private val protocolOptions = listOf(
     PROVIDER_GEMINI to "Gemini",
 )
 
+internal const val SETTINGS_TAB_APPEARANCE = 0
+internal const val SETTINGS_TAB_PROVIDERS = 1
+internal const val SETTINGS_TAB_DATA = 2
+internal const val SETTINGS_TAB_ADVANCED = 3
+
+internal const val ADVANCED_SECTION_PARAMS_WEB = 0
+internal const val ADVANCED_SECTION_ROUTES = 1
+internal const val ADVANCED_SECTION_TOOLS_SKILLS = 2
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
     app: ChatMeApp,
     restore: suspend (RestorePreview, ConflictChoice?) -> BackupSummary,
-    initialTab: Int = 0,
+    initialTab: Int = SETTINGS_TAB_APPEARANCE,
+    initialAdvancedSection: Int = ADVANCED_SECTION_PARAMS_WEB,
+    tools: List<app.chatme.net.ToolDefinition> = emptyList(),
+    enabledTools: Set<String> = emptySet(),
+    toolToggleEnabled: Boolean = true,
+    onToggleTool: (String) -> Unit = {},
     onSkills: () -> Unit = {},
     onCustomStyle: () -> Unit = {},
     onOpenPrompts: () -> Unit = {},
@@ -172,7 +187,10 @@ fun SettingsScreen(
     val routeModes by app.db.routes().observeModes().collectAsState(emptyList())
     val allRouteCases by app.db.routes().observeAllCases().collectAsState(emptyList())
     val savedGlobalPrompt by app.db.settings().observe(KEY_GLOBAL_SYSTEM_PROMPT).collectAsState(null)
-    var tab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
+    var tab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(SETTINGS_TAB_APPEARANCE, SETTINGS_TAB_ADVANCED)) }
+    var advancedSection by rememberSaveable(initialAdvancedSection) {
+        mutableIntStateOf(initialAdvancedSection.coerceIn(ADVANCED_SECTION_PARAMS_WEB, ADVANCED_SECTION_TOOLS_SKILLS))
+    }
 
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
         Row(
@@ -193,23 +211,58 @@ fun SettingsScreen(
         }
         if (LocalRhine.current) RhineRule()
         TabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("外观", maxLines = 1) })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("服务", maxLines = 1) })
-            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("路由", maxLines = 1) })
-            Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("参数", maxLines = 1) })
-            Tab(selected = tab == 4, onClick = { tab = 4 }, text = { Text("技能", maxLines = 1) })
+            Tab(selected = tab == SETTINGS_TAB_APPEARANCE, onClick = { tab = SETTINGS_TAB_APPEARANCE }, text = { Text("外观", maxLines = 1) })
+            Tab(selected = tab == SETTINGS_TAB_PROVIDERS, onClick = { tab = SETTINGS_TAB_PROVIDERS }, text = { Text("服务", maxLines = 1) })
+            Tab(selected = tab == SETTINGS_TAB_DATA, onClick = { tab = SETTINGS_TAB_DATA }, text = { Text("数据", maxLines = 1) })
+            Tab(selected = tab == SETTINGS_TAB_ADVANCED, onClick = { tab = SETTINGS_TAB_ADVANCED }, text = { Text("高级", maxLines = 1) })
         }
         when (tab) {
-            0 -> AppearanceTab(app.appearance, onCustomStyle = onCustomStyle, onOpenPrompts = onOpenPrompts)
-            1 -> ProvidersAndModelsTab(app, providers, allModels)
-            2 -> RouteModesTab(app, providers, allModels, routeModes, allRouteCases)
-            4 -> Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("技能中心", style = MaterialTheme.typography.titleMedium)
-                Text("管理内置与自定义 SKILL.md 技能。旧版 JSON v1 模板插件已移除，保留原生复制、分享与 Markdown/JSON 导出。", style = MaterialTheme.typography.bodyMedium)
-                Button(onClick = onSkills) { Text("打开技能中心") }
-            }
-            else -> ParamsAndDataTab(app, savedGlobalPrompt.orEmpty(), restore) {
+            SETTINGS_TAB_APPEARANCE -> AppearanceTab(app.appearance, onCustomStyle = onCustomStyle, onOpenPrompts = onOpenPrompts)
+            SETTINGS_TAB_PROVIDERS -> ProvidersAndModelsTab(app, providers, allModels)
+            SETTINGS_TAB_DATA -> DataAndBackupTab(app, savedGlobalPrompt.orEmpty(), restore) {
                 NewChatDefaults(app, providers, allModels, routeModes, allRouteCases)
+            }
+            else -> Column(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("高级 / 极客设置", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(
+                        "包含采样参数、联网搜索 API、多模型路由、内置工具开关与手动 SKILL.md 管理。日常使用保持默认即可。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = advancedSection == ADVANCED_SECTION_PARAMS_WEB,
+                            onClick = { advancedSection = ADVANCED_SECTION_PARAMS_WEB },
+                            label = { Text("参数与联网") },
+                        )
+                        FilterChip(
+                            selected = advancedSection == ADVANCED_SECTION_ROUTES,
+                            onClick = { advancedSection = ADVANCED_SECTION_ROUTES },
+                            label = { Text("路由模式") },
+                        )
+                        FilterChip(
+                            selected = advancedSection == ADVANCED_SECTION_TOOLS_SKILLS,
+                            onClick = { advancedSection = ADVANCED_SECTION_TOOLS_SKILLS },
+                            label = { Text("工具与技能") },
+                        )
+                    }
+                }
+                HorizontalDivider()
+                when (advancedSection) {
+                    ADVANCED_SECTION_PARAMS_WEB -> AdvancedParamsAndWebTab(app)
+                    ADVANCED_SECTION_ROUTES -> RouteModesTab(app, providers, allModels, routeModes, allRouteCases)
+                    else -> AdvancedToolsAndSkillsTab(
+                        tools = tools,
+                        enabledTools = enabledTools,
+                        toolToggleEnabled = toolToggleEnabled,
+                        onToggleTool = onToggleTool,
+                        onSkills = onSkills,
+                    )
+                }
             }
         }
     }
@@ -1195,35 +1248,23 @@ private fun NewChatDefaults(app: ChatMeApp, providers: List<ProviderEntity>, mod
     HorizontalDivider(Modifier.padding(vertical = 16.dp))
 }
 
+private suspend fun currentBackupSkills(app: ChatMeApp): List<BackupSkill> {
+    app.skills.start()
+    val state = app.skills.state.value
+    if (!state.ready) return emptyList()
+    return state.entries.map { BackupSkill(name = it.skill.name, enabled = it.enabled, source = it.skill.source) }
+}
+
 @Composable
-private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspend (RestorePreview, ConflictChoice?) -> BackupSummary,
-                             defaults: @Composable () -> Unit) {
+private fun DataAndBackupTab(
+    app: ChatMeApp,
+    savedPrompt: String,
+    restore: suspend (RestorePreview, ConflictChoice?) -> BackupSummary,
+    defaults: @Composable () -> Unit,
+) {
     val context = LocalContext.current
-    val savedTemp by app.db.settings().observe(KEY_TEMPERATURE).collectAsState(null)
-    val savedTopP by app.db.settings().observe(KEY_TOP_P).collectAsState(null)
-    val savedMaxTokens by app.db.settings().observe(KEY_MAX_TOKENS).collectAsState(null)
-    val savedContextMsgs by app.db.settings().observe(KEY_CONTEXT_MESSAGES).collectAsState(null)
-    val savedNativeWeb by app.db.settings().observe(KEY_WEB_NATIVE_SEARCH).collectAsState(null)
-    val savedSearchBackend by app.db.settings().observe(KEY_WEB_SEARCH_BACKEND).collectAsState(null)
-    val savedSearchEndpoint by app.db.settings().observe(KEY_WEB_SEARCH_ENDPOINT).collectAsState(null)
-
     var draft by remember(savedPrompt) { mutableStateOf(savedPrompt) }
-    var tempDraft by remember(savedTemp) { mutableStateOf(savedTemp.orEmpty()) }
-    var topPDraft by remember(savedTopP) { mutableStateOf(savedTopP.orEmpty()) }
-    var maxTokensDraft by remember(savedMaxTokens) { mutableStateOf(savedMaxTokens.orEmpty()) }
-    var contextMsgsDraft by remember(savedContextMsgs) { mutableStateOf(savedContextMsgs.orEmpty()) }
-    var nativeWebDraft by remember(savedNativeWeb) { mutableStateOf(savedNativeWeb != "false") }
-    var searchBackendDraft by remember(savedSearchBackend) { mutableStateOf(WebSearchBackend.fromId(savedSearchBackend)) }
-    var searchEndpointDraft by remember(savedSearchEndpoint) { mutableStateOf(savedSearchEndpoint.orEmpty()) }
-    var searchSecretDraft by remember { mutableStateOf("") }
-    var searchSecretSaved by remember { mutableStateOf(false) }
-    LaunchedEffect(app.keys) {
-        searchSecretSaved = withContext(Dispatchers.IO) { runCatching { hasWebSearchSecret(app.keys) }.getOrDefault(false) }
-    }
-
     var note by remember { mutableStateOf("") }
-    var paramNote by remember { mutableStateOf("") }
-    var webNote by remember { mutableStateOf("") }
     var backupNote by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -1237,7 +1278,8 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
         scope.launch {
             try {
                 val (json, size) = withContext(Dispatchers.Default) {
-                    val text = serializeKeylessBackup(exportKeylessBackup(app.db, conversationIds = ids))
+                    val skills = currentBackupSkills(app)
+                    val text = serializeKeylessBackup(exportKeylessBackup(app.db, conversationIds = ids, userSkills = skills))
                     text to (text.encodeToByteArray().size + 1023) / 1024
                 }
                 backup.sizeKiB = size
@@ -1263,7 +1305,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
             scope.launch {
                 try {
                     backupNote = writeUtf8ToUri(context, uri, json).let {
-                        if (it == "导出成功") "无密钥备份已保存（不含 API 密钥）" else it
+                        if (it == "导出成功") "无密钥备份已保存（含自定义技能，不含任何 API 密钥）" else it
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -1280,7 +1322,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
         AlertDialog(
             onDismissRequest = { backup.json = null },
             title = { Text("保存备份") },
-            text = { Text("本次备份约 ${backup.sizeKiB} KiB，单文件上限 20 MiB。") },
+            text = { Text("本次备份约 ${backup.sizeKiB} KiB，单文件上限 20 MiB。包含自定义 SKILL.md，不含任何 API 密钥或搜索密钥。") },
             dismissButton = { TextButton(onClick = { backup.json = null }) { Text("取消") } },
             confirmButton = { TextButton(onClick = {
                 try {
@@ -1302,7 +1344,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
             title = { Text("选择对话（${ids.size}）") },
             text = {
                 Column {
-                    Text("包含所选对话的全部分支，以及全局设置、服务、模型、路由与提示词。")
+                    Text("包含所选对话的全部分支，以及全局设置、服务、模型、路由、提示词与自定义技能（不含任何密钥）。")
                     if (backupNote.isNotBlank()) Text(backupNote)
                     LazyColumn(Modifier.heightIn(max = 280.dp)) {
                         items(chats, key = { it.id }) { chat ->
@@ -1329,7 +1371,8 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
             scope.launch {
                 try {
                     val summary = restore(plan, choice)
-                    backupNote = "恢复成功：${summary.providers} 个服务、${summary.models} 个模型、${summary.conversations} 个对话、${summary.messages} 条消息、${summary.routeModes} 个路由模式。请核对服务密钥。"
+                    val skillPart = if (summary.userSkills > 0) "、${summary.userSkills} 项自定义技能" else ""
+                    backupNote = "恢复成功：${summary.providers} 个服务、${summary.models} 个模型、${summary.conversations} 个对话、${summary.messages} 条消息、${summary.routeModes} 个路由模式$skillPart。请核对服务与搜索 API 密钥。"
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1339,7 +1382,7 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
         }
         AlertDialog(onDismissRequest = { preview = null }, title = { Text("恢复备份 · ${plan.differences.size} 项冲突") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("选择将应用于全部冲突消息和提示词。其他数据按备份合并，本机草稿保留。")
+                Text("选择将应用于全部冲突消息、提示词和自定义技能。其他数据按备份合并，本机草稿保留。")
                 plan.differences.forEach { Text(it, Modifier.padding(vertical = 8.dp)) }
             } },
             confirmButton = {
@@ -1353,7 +1396,8 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
             scope.launch {
                 try {
                     val raw = readUtf8FromUri(context, uri, MAX_BACKUP_CHARS)
-                    preview = previewRestore(app.db, raw).also { check(it.epoch == epoch) { "数据已恢复，请重新导入" } }
+                    val localSkills = currentBackupSkills(app)
+                    preview = previewRestore(app.db, raw, localSkills).also { check(it.epoch == epoch) { "数据已恢复，请重新导入" } }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1446,6 +1490,67 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
 
         HorizontalDivider(Modifier.padding(vertical = 16.dp))
 
+        Text(
+            "无密钥备份与恢复",
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 15.sp,
+        )
+        Text(
+            "备份包含服务地址/协议、模型、路由模式、提示词库、参数设置、用户自定义技能（SKILL.md）与全部对话记录（含历史分支），严禁包含任何 API 密钥、搜索 API 密钥、草稿或附件原件。恢复时保留本机草稿和附件。",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
+        )
+        Text("单文件上限 20 MiB，超出时请按对话分批备份。", fontSize = 12.sp)
+        TextButton(enabled = !busy, onClick = { backupNote = ""; selecting = true }) { Text("选择对话备份") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = !busy, onClick = { prepareBackup(null) }) { Text("导出全部备份") }
+            OutlinedButton(
+                enabled = !busy,
+                onClick = { restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+            ) { Text("从备份恢复") }
+        }
+        if (backupNote.isNotBlank()) {
+            Text(backupNote, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+    }
+}
+
+@Composable
+private fun AdvancedParamsAndWebTab(app: ChatMeApp) {
+    val savedTemp by app.db.settings().observe(KEY_TEMPERATURE).collectAsState(null)
+    val savedTopP by app.db.settings().observe(KEY_TOP_P).collectAsState(null)
+    val savedMaxTokens by app.db.settings().observe(KEY_MAX_TOKENS).collectAsState(null)
+    val savedContextMsgs by app.db.settings().observe(KEY_CONTEXT_MESSAGES).collectAsState(null)
+    val savedNativeWeb by app.db.settings().observe(KEY_WEB_NATIVE_SEARCH).collectAsState(null)
+    val savedSearchBackend by app.db.settings().observe(KEY_WEB_SEARCH_BACKEND).collectAsState(null)
+    val savedSearchEndpoint by app.db.settings().observe(KEY_WEB_SEARCH_ENDPOINT).collectAsState(null)
+
+    var tempDraft by remember(savedTemp) { mutableStateOf(savedTemp.orEmpty()) }
+    var topPDraft by remember(savedTopP) { mutableStateOf(savedTopP.orEmpty()) }
+    var maxTokensDraft by remember(savedMaxTokens) { mutableStateOf(savedMaxTokens.orEmpty()) }
+    var contextMsgsDraft by remember(savedContextMsgs) { mutableStateOf(savedContextMsgs.orEmpty()) }
+    var nativeWebDraft by remember(savedNativeWeb) { mutableStateOf(savedNativeWeb != "false") }
+    var searchBackendDraft by remember(savedSearchBackend) { mutableStateOf(WebSearchBackend.fromId(savedSearchBackend)) }
+    var searchEndpointDraft by remember(savedSearchEndpoint) { mutableStateOf(savedSearchEndpoint.orEmpty()) }
+    var searchSecretDraft by remember { mutableStateOf("") }
+    var searchSecretSaved by remember { mutableStateOf(false) }
+    LaunchedEffect(app.keys) {
+        searchSecretSaved = withContext(Dispatchers.IO) { runCatching { hasWebSearchSecret(app.keys) }.getOrDefault(false) }
+    }
+
+    var paramNote by remember { mutableStateOf("") }
+    var webNote by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val epoch = remember(app.db) { app.db.admission.restored.value }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+    ) {
         Text(
             "高级生成参数与上下文窗口",
             fontWeight = FontWeight.SemiBold,
@@ -1706,32 +1811,68 @@ private fun ParamsAndDataTab(app: ChatMeApp, savedPrompt: String, restore: suspe
         if (webNote.isNotBlank()) {
             Text(webNote, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
         }
+    }
+}
 
-        HorizontalDivider(Modifier.padding(vertical = 16.dp))
-
+@Composable
+private fun AdvancedToolsAndSkillsTab(
+    tools: List<app.chatme.net.ToolDefinition>,
+    enabledTools: Set<String>,
+    toolToggleEnabled: Boolean,
+    onToggleTool: (String) -> Unit,
+    onSkills: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("内置工具开关", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         Text(
-            "无密钥备份与恢复",
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 15.sp,
-        )
-        Text(
-            "备份包含服务地址/协议、模型、路由模式、提示词库、参数设置与全部对话记录（含历史分支），不包含 API 密钥、草稿或附件原件。已发消息中的附件正文会保留。恢复时保留本机草稿和附件，跨设备需重新添加原件并填写公网服务密钥。",
+            "纯本地只读工具与公网 HTTPS 网页抓取默认自动协作；需要排查或限制模型调用时可在此单独关闭。",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
         )
-        Text("单文件上限 20 MiB，超出时请按对话分批备份。", fontSize = 12.sp)
-        TextButton(enabled = !busy, onClick = { backupNote = ""; selecting = true }) { Text("选择对话备份") }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = !busy, onClick = { prepareBackup(null) }) { Text("导出全部备份") }
-            OutlinedButton(
-                enabled = !busy,
-                onClick = { restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
-            ) { Text("从备份恢复") }
+        if (tools.isEmpty()) {
+            Text("当前未加载内置工具列表。", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            tools.forEach { tool ->
+                val enabled = tool.id in enabledTools
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(tool.label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            tool.description,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = { onToggleTool(tool.id) },
+                        enabled = toolToggleEnabled,
+                    )
+                }
+            }
         }
-        if (backupNote.isNotBlank()) {
-            Text(backupNote, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-        }
+
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
+        Text("技能中心（SKILL.md 与示例库）", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        Text(
+            "内置场景技能默认按需自动挂载，无需在聊天页手动勾选。如需编写自定义 SKILL.md、启停内置技能或浏览示例库，请进入技能中心。",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Button(onClick = onSkills) { Text("打开技能中心") }
     }
 }
 
