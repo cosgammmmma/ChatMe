@@ -50,7 +50,7 @@ flowchart TD
 
 #### 1.1 源码事实与迁移落点
 
-路径相对 [App](../app/src/main/kotlin/app/chatme/) 和 [Core](../core/src/main/kotlin/app/chatme/core/)。以下是现状，1.2 起是设计。
+路径相对 [App](../app/src/main/kotlin/app/chatme/) 和 [Core](../core/src/main/kotlin/app/chatme/core/)。以下为 Slice 2 迁移前基线，1.2 起是设计；当前实现见[架构索引](architecture.md)。
 
 - **目录还没有生产消费者，执行内核已经有了。** [Capability.kt](../core/src/main/kotlin/app/chatme/core/Capability.kt) 的 `CapabilityRegistry` 是纯描述符索引，跨 kind 拒绝重 ID，当前仅 `CapabilityTest` 构造；`INPUT_PROCESSOR`、`OPTIONAL_EXTENSION` 仅枚举。`net/Tools.kt` 的 `ToolDefinition : Capability` 从定义派生 descriptor，`SkillEntry.descriptor` 也是投影，后者尚未被生产目录消费。保留 ID、来源、风险、只读、默认值契约，不让插件再抄一份。`RiskPolicy.evaluate/canRunConcurrently`、`CapabilityBudget` 已实用；`canAutoExecute` 是便捷判断，不另建策略层。`ToolRegistry` 还持有可执行项、同名校验、选择、预算、解析和撤销，描述符不能取代它。
 - **定义到发包。** `net/BuiltInTools.kt` 有五项 `builtInTools` 与可加搜索的 `createBuiltInTools` 两张手写表；`ChatViewModel(app)` 每窗口调后者注入 `createWebSearchRunner`，测试及默认构造常用前者。顺序 `calculator/calculator`、`local.units/convert_units`、`local.datetime/date_time`、`local.checklist/organize_checklist`、`web.fetch/fetch_webpage`、`web.search/search_web`（ID/协议名）。四项本地复用 Core 引擎，两项网络显式 `defaultEnabled=true`，六项默认选中不等于自动批准。`Root → SettingsScreen → AdvancedSettingsPane` 已按 definitions 渲染。`ChatRequests` 捕获点击集合，发送/编辑/重生共用 `SendTarget.prepareHistory`，硬编码减掉未就绪 `web.search`，再 `select → planChat`。原生联网由 `resolveNativeWebSearchWire` 按服务、模型、开关决定，独立于两工具。
@@ -193,7 +193,7 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 
 ### Slice 2：统一能力注册，保留领域所有权
 
-**交付边界**：六个生产工具、六份自动挂载技能、工具设置由一张清单派生；动态用户技能从原库投影。文档解析、路由、原生联网是宿主回归面。第三章为目标契约，以下任务均未实施。先做最小生产试点，再收紧跨窗口和联网边界；安全缺口独立验证，不以迁移为由推迟到发布后。
+**交付边界**：六个生产工具、六份自动挂载技能、工具设置由一张清单派生；动态用户技能从原库投影。文档解析、路由、原生联网是宿主回归面。第三章为目标契约，实施与验收状态见下方清单。
 
 #### 迁移与回退规则
 
@@ -248,12 +248,24 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 
 #### Slice 2 集成验收
 
-- [ ] 逐项核对 S2.1～S2.12、变更清单、源码索引与写点。生产六工具、六内置技能只从一处发现；动态库无重复项；注册时四类冲突和初始化错误可定位。无旧表、全局偏好副本、空扩展框架或新增依赖。
-- [ ] 复演 probe：仅新目录和一行测试清单，`ChatMeApp`、`ChatViewModel`、`ChatRequests`、`ChatPipeline`、`ChatScreen`、`SettingsScreen`、`AdvancedSettingsPane`、其他插件、协议、传输、数据库和构建脚本零改动。检查发布输入及 R8 产物无 probe。另对照真实 `local.units` 链路，防止只在模拟宿主成立。
-- [ ] 模拟服务对照基线：无工具调用的普通聊天一次请求；单次换算成功后一次续轮共两次；关闭全部可选项仍可聊天。三协议声明、分片、多调用、ID/签名、拒绝、失败、超预算、上下文和用量、轨迹恢复一致。无暗中规划请求或自动放行联网。
-- [ ] 多 VM、多会话、旋转、进程重开、启停与再启用、旧票、配置竞态、断网和取消均验证。凭据只到绑定目标；公开契约形状、插件依赖正反例、提示/日志/错误/轨迹/备份用假密钥哨兵核查。公网 HTTPS、DNS、禁跳转及权限逐次确认保持。
-- [ ] 内置与用户技能手动优先、配额、同名、试用、停用、恢复合并及失败均通过。回归文件分享、PDF/DOCX/OCR、页图清理、草稿修订、分支、切换停止、删除等待、检查点、终写失败只保存和启动不重放；含 `DocumentIntegrationTest`、`ShareIntegrationTest`、`Phase5BranchIntegrationTest`、`BackupRecoveryTest`。
-- [ ] 按[开发指南](development-guide.md)实跑 `:core:test --rerun :app:testDebugUnitTest --rerun`（含 `PackageBoundaryTest`）、`:app:assembleDebug :app:assembleDebugAndroidTest`、专用设备全量插桩与交互、`:app:assembleRelease :app:lintRelease`。核 XML、设备 API/ABI 与 runner 结果、R8 实际执行、lint 错误及新增警告、冷启与首字对照、`git diff --check`。记录实际命令、报告路径、失败/跳过及原因；缺证据不勾选，不沿用 Slice 1 成绩。
+- [x] 逐项核对 S2.1～S2.12、变更清单、源码索引与写点。生产六工具、六内置技能只从一处发现；动态库无重复项；注册时四类冲突和初始化错误可定位。无旧表、全局偏好副本、空扩展框架或新增依赖。
+- [x] 复演 probe：仅新目录和一行测试清单，`ChatMeApp`、`ChatViewModel`、`ChatRequests`、`ChatPipeline`、`ChatScreen`、`SettingsScreen`、`AdvancedSettingsPane`、其他插件、协议、传输、数据库和构建脚本零改动。检查发布输入及 R8 产物无 probe。另对照真实 `local.units` 链路，防止只在模拟宿主成立。
+- [x] 模拟服务对照基线：无工具调用的普通聊天一次请求；单次换算成功后一次续轮共两次；关闭全部可选项仍可聊天。三协议声明、分片、多调用、ID/签名、拒绝、失败、超预算、上下文和用量、轨迹恢复一致。无暗中规划请求或自动放行联网。
+- [x] 多 VM、多会话、旋转、进程重开、启停与再启用、旧票、配置竞态、断网和取消均验证。凭据只到绑定目标；公开契约形状、插件依赖正反例、提示/日志/错误/轨迹/备份用假密钥哨兵核查。公网 HTTPS、DNS、禁跳转及权限逐次确认保持。
+- [x] 内置与用户技能手动优先、配额、同名、试用、停用、恢复合并及失败均通过。回归文件分享、PDF/DOCX/OCR、页图清理、草稿修订、分支、切换停止、删除等待、检查点、终写失败只保存和启动不重放；含 `DocumentIntegrationTest`、`ShareIntegrationTest`、`Phase5BranchIntegrationTest`、`BackupRecoveryTest`。
+- [x] 按[开发指南](development-guide.md)实跑 `:core:test --rerun :app:testDebugUnitTest --rerun`（含 `PackageBoundaryTest`）、`:app:assembleDebug :app:assembleDebugAndroidTest`、专用设备全量插桩与交互、`:app:assembleRelease :app:lintRelease`。核 XML、设备 API/ABI 与 runner 结果、R8 实际执行、lint 错误及新增警告、冷启与首字对照、`git diff --check`。记录实际命令、报告路径、失败/跳过及原因；缺证据不勾选，不沿用 Slice 1 成绩。
+
+#### Slice 2 验收记录（2026-12-21）
+
+- 复核 `7a8610e..126907b`：`git diff --name-only`、`git grep` 核对生产组装与写点。生产清单按 `localtools → web → skills` 装配，工具开关地址固定为窗口内工具 ID，重复地址在能力 ID 校验处拒绝。Gradle、Manifest 无变更。`git diff --stat 14c8a18 978b9ea` 除本任务记录仅测试清单一行与两个 probe 文件。
+- 集成回归退回 S2.6：`Phase4IntegrationTest#damagedSearchSettingsAllowPlainChatAndRepair` 先复现损坏后端阻断普通聊天（期望 plain，实际 null），`126907b` 修复后同例通过。仅已存配置解析失败时停用搜索并显示修复提示；备份校验仍严格拒绝非法值。
+- Windows 设置 `ANDROID_HOME=$env:LOCALAPPDATA\Android\Sdk`，执行 `.\gradlew.bat :core:test --rerun :app:testDebugUnitTest --rerun :app:assembleDebug :app:assembleDebugAndroidTest`。核 `core/build/test-results/test/` 和 `app/build/test-results/testDebugUnitTest/` 的 XML：48 + 143 项，失败、错误、跳过均为 0；含 6 项包边界与 2 项 probe。
+
+- 专用 AVD `emulator-5564`（API 37，x86_64、arm64-v8a），`adb -s emulator-5564 install -r -t` 安装 Debug 和测试 APK，`adb -s emulator-5564 shell am instrument -w app.chatme.coredev.test/androidx.test.runner.AndroidJUnitRunner`：修复后 12 个套件 177 项通过，131.236 秒，见 `app/build/reports/slice2-device.txt`。崩溃缓冲区为空，logcat 检索测试凭据哨兵无匹配。`Phase4IntegrationTest` 验普通聊天一次、三协议换算各两次请求和回放；`RestorePageTest` 点击开关并重建 Activity 核对状态。
+
+- `.\gradlew.bat :app:assembleRelease :app:lintRelease --console=plain --max-workers=3` 最终复验成功，`minifyReleaseWithR8` 实跑。`app/build/reports/lint-results-release.txt` 为 0 错误、19 警告；XML 按严重级别、规则、消息和文件与 `a608b1c` 对照无新增。`app/build/outputs/apk/release/app-release-unsigned.apk` 仅 `arm64-v8a`，SHA-256 `933483fc7a290d621b512346facce109bc10dfdbaae7f108d384ed1366fc66bc`，DEX 与 `app/build/outputs/mapping/release/mapping.txt` 未见 probe。
+
+- `tools/Measure-ChatMe.ps1 -Package app.chatme.coredev -Serial emulator-5564 -Scenario empty-DEFAULT`：`a608b1c → 126907b`，丢弃首次后各 11 次。冷启中位数 2367 → 1843 ms（−22.138%，通过 10% 门槛），PSS 127396 → 128382 KiB。临时插桩用 MockWebServer 单段 SSE 测 `vm.send()` 至 VM 首次可见回复，首轮预热后 11 次中位数 78 → 43 ms，不含屏幕绘制。报告 `app/build/reports/slice2-20261221-141720/`。两组启动卡顿帧占比中位数均为 100%，每次仅 4–5 帧；基线与后台构建存在时间重叠，不据此推断真机流畅度或提速幅度。未测 API 26 和真机。`git diff --check` 通过。
 
 ### 后续里程碑
 

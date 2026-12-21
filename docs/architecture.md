@@ -8,7 +8,7 @@
 :app → :core（纯 JVM 契约、能力声明、策略、本地计算引擎、Skill 解析）
   MainActivity / Root → ChatViewModel → ChatRequests → ChatPipeline → ReplyStore → Room
                                                     ↘ ModelTransport → ProviderAdapter → Api → 模型服务
-  documents/DocumentParser（PDF/DOCX/OCR） · skills/SkillManager（SKILL.md） · BuiltInCapabilities → capability/CapabilityHost（工具）
+  documents/DocumentParser（PDF/DOCX/OCR） · skills/SkillManager（SKILL.md） · BuiltInCapabilities → capability/CapabilityHost（工具、技能规格与开关）
 ```
 
 ## 一、目录职责与依赖边界
@@ -19,8 +19,8 @@
 | `ui/` | Compose 页面、状态投影、用户命令、运行管线、备份/附件/请求协作者与首启引导 | 不直接终写回复，不根据当前页面猜异步结果归属 |
 | `domain/` | 与 UI 解耦的纯规划与上下文构建（`ChatPlanning`、`ContextBuilder`） | 不依赖 Compose 或具体 UI 控件 |
 | `data/` | Room、事务、写准入、文件、备份恢复、设置与传输适配 | 不反向依赖 UI；`data → net` 仅限白名单 |
-| `net/` / `secure/` | 三协议 API、工具协议、内置工具 / 加密凭据 | 不依赖 UI；`net` 不反向依赖 `data` 或 `secure` |
-| `capability/` / `features/localtools/` | `CapabilityHost` 校验清单并派生目录和执行索引；`LocalTools.kt` 按序注册计算器、单位换算、日期时间、清单 | 生产仅根清单 `BuiltInCapabilities.kt` 引用能力包，网页抓取与搜索沿用 `net/` 定义 |
+| `net/` / `secure/` | 三协议 API、工具协议、受信公网客户端 / 加密凭据 | 不依赖 UI；`net` 不反向依赖 `data` 或 `secure` |
+| `capability/` / `features/` | `BuiltInCapabilities.kt` 按序装配 `localtools`、`web`、`skills`；`CapabilityHost` 派生目录、执行索引、技能规格与 `ui/ToolSettingsFields.kt` 消费的窗口开关 | 生产仅根清单引用能力包。插件不互调；网页读取与搜索只注入窄接口，工具句柄按请求创建并随任务结束撤销 |
 | `documents/` | PDF / DOCX 解析与离线 OCR 管线 | 仅通过受控接口交付提取文本与页面图 |
 | `skills/` | 技能库存储、内置 `SKILL.md` 加载与管理 | 聊天只扩展请求副本，不授予工具权限 |
 
@@ -36,7 +36,7 @@
 | 会话、历史搜索、分支、导出 | `ui/HistoryDrawer.kt` → `Root.kt` → `ChatViewModel` → `ui/SessionController.kt`；`data/BranchTree.kt`、`ui/ConversationExport.kt` | `ChatViewModelTest`、`BranchTreeTest`、`Phase5BranchIntegrationTest`、`ConversationExportTest` |
 | 输入丢失、系统分享、附件 | `MainActivity.kt`、`ui/ShareIntake.kt`、`Root.kt` → `ChatViewModel.receiveShare` → `ChatAttachments.kt` 的 `AttachmentController`；`Picked.kt`、`documents/DocumentParser.kt` | 旋转与切会话不串写；`RestorePageTest`、`DocumentIntegrationTest`、`SharePayloadTest`、`ShareIntegrationTest` |
 | 服务商预设、模型列表与路由 | `core/ProviderPresets.kt`、`ui/SettingsScreen.kt`、`ProviderSettingsPane.kt`、`RouteSettingsPane.kt`、`ModelPicker.kt`、`data/ProviderSettings.kt`、`Refresh.kt`、`domain/ChatPlanning.kt` | 刷新期间改配置或恢复，旧列表不覆盖新配置；`Phase2DataTest` |
-| 提示词、上下文与技能挂载 | `ui/PromptScreen.kt`、`data/Prompts.kt`、`ui/ChatLogic.kt`、`skills/SkillManager.kt`、`BuiltInSkills.kt`、`core/SkillMatcher.kt` | `ChatLogicTest`、`SkillSelectionTest`、`SkillIntegrationTest` |
+| 提示词、上下文与技能挂载 | `ui/PromptScreen.kt`、`data/Prompts.kt`、`ui/ChatLogic.kt`、`skills/SkillManager.kt`、`features/skills/BuiltInSkills.kt`、`core/SkillMatcher.kt` | `ChatLogicTest`、`SkillSelectionTest`、`SkillIntegrationTest` |
 | 发送、停止、工具循环与重试 | `ui/ChatRequests.kt` → `ui/ChatPipeline.kt` → `data/ReplyStore.kt`、`net/ToolProtocol.kt`、`BuiltInCapabilities.kt` | `ChatPipelineTest`、`ChatViewModelTest`、`ApiTest` |
 | 联网搜索与网页抓取 | `features/web/`、`net/PublicWebpage.kt`、`WebSearchClient.kt`、`PublicHttp.kt`、`data/WebSearchSettings.kt`、`ui/AdvancedSettingsPane.kt` | 强制公网 HTTPS、禁重定向；`WebPolicyTest`、`WebCapabilitiesTest` |
 | 备份与恢复冲突 | `ui/BackupController.kt` → `data/ExportBackup.kt` 的 `applyRestore`、`ui/BackupSettingsPane.kt` | 恢复互斥、技能合并按冲突选择；预览后本机变更则旧确认被拒；`BackupRecoveryTest`、`RestorePageTest` |
@@ -77,8 +77,8 @@
 | 联网搜索设置与密钥 → `WebSearchSettings / Keys` | 开关、后端与完整公网 HTTPS 地址按原票写 `AppSettingEntity`；`providerWrites` 串行化重置与保存，密钥及目标同写加密槽 `web_search:api_key` / `:target`，不导出；有密钥时恢复拒绝换目标 | `WebPolicyTest`、`Phase2DataTest`、`WebCapabilitiesTest`、`PackageBoundaryTest` |
 | 服务与密钥 → `ProviderSettings / Keys`；拉列表 → `Refresh` | 写准入后取服务锁；变更使旧绑定失效，库失败补偿密钥；仅无有效默认模型时同事务写入推荐默认 `ChatDefaults` | `Phase2DataTest`、`Phase4IntegrationTest` |
 | 技能独立试用 → `HostModelService.trial`（无持久化写点） | 发前与返回时复核来源、恢复票与模型绑定，只返回正文和用量摘要，不写会话或用量 | `SkillIntegrationTest` |
-| v2 备份恢复 → `BackupController` → `ExportBackup.applyRestore` | 状态互斥检查后置 `recovering` 并不可取消提交；事务复核快照、附件和 streaming，失败回滚，成功递增代次并重读 | `BackupRecoveryTest`、`RestorePageTest`、`ChatViewModelTest` |
-| 技能库 → `SkillManager.change` | 独立于聊天备份，串行写临时文件并原子替换 `catalog` 后发布；失败保留旧状态；恢复时由 `BackupController` 按冲突选择合并自定义技能 | `SkillManagerTest`、`SkillIntegrationTest` |
+| v2 备份恢复 → `BackupController` → `ExportBackup.applyRestore` | 事务复核快照、附件和 streaming；Room 提交后立即推进代次并重读。技能合并失败报告部分成功，重试只合并技能并复核同名快照 | `BackupRecoveryTest`、`RestorePageTest`、`ChatViewModelTest` |
+| 技能库 → `SkillManager.change / setBuiltInEnabled` | 用户原文与启用值写 `catalog`，内置停用名写 `builtin-disabled.txt`；串行原子替换后发布。升级重名保留用户原文，改名前暂停挂载 | `SkillManagerTest`、`SkillIntegrationTest` |
 | 外观与外部导出 → `Appearance / StyleImports / DocumentWriter / AttachmentPreview` | 独立于聊天恢复事务，导出复核来源与目标，失败单独反馈 | `TravelsAppearanceTest`、`Phase4IntegrationTest` |
 
 ## 四、审查改动自检清单
