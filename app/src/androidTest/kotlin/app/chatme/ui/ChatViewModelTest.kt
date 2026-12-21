@@ -1530,7 +1530,7 @@ class ChatViewModelTest {
         assertEquals(1, server.requestCount)
     }
 
-    @Test fun steerIsolatesDraftRejectsCrossSessionAndRefillsOnStop() = runBlocking {
+    @Test fun steerIsolatesDraftRejectsCrossSessionAndRefillsOnStop(): Unit = runBlocking {
         open("a")
         val release = java.util.concurrent.CountDownLatch(1)
         server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
