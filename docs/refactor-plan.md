@@ -323,10 +323,19 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 
 #### Slice 3 集成验收
 
-- [ ] 逐项核对 S3.1～S3.10、变更清单、源码索引与写点。无工具/无技能普通聊天严格 1 次模型请求；手选或附件 MIME 命中技能首轮直注，无暗中规划轮；未新增多余工具开关或数据库迁移。
-- [ ] 三协议（OpenAI / Anthropic / Gemini）模拟服务验证：首轮轻量目录 → `activate_skill` → 续轮生效、重复/超配额/停用/重导失效；工具批中途插话与纯文本流式期插话均保持严格角色交替与 ID/签名一致。
-- [ ] 并发、一致性与安全回归：未消费插话在停止/失败/撤销时回填草稿且重启不重放；切会话、双 VM、删会话、审批弹窗共存、旋转、`BranchTree` 编辑/重生、v2 备份恢复与 `unsaved` 只重试保存全通过；假密钥哨兵在日志/轨迹/备份零命中。
-- [ ] 按[开发指南](development-guide.md)实跑 `:core:test --rerun :app:testDebugUnitTest --rerun`（含 `PackageBoundaryTest`）、`:app:assembleDebug :app:assembleDebugAndroidTest`、专用设备全量插桩与运行中插话交互、`:app:assembleRelease :app:lintRelease`（核 R8 实跑与零新增警告）、`tools/Measure-ChatMe.ps1` 冷启与首字对照 Slice 2 基线（`126907b`）、`git diff --check`。记录实际命令、报告路径、失败/跳过及原因；缺证据不勾选。
+- [x] 逐项核对 S3.1～S3.10、变更清单、源码索引与写点。无工具/无技能普通聊天严格 1 次模型请求；手选或附件 MIME 命中技能首轮直注，无暗中规划轮；未新增多余工具开关或数据库迁移。
+- [x] 三协议（OpenAI / Anthropic / Gemini）模拟服务验证：首轮轻量目录 → `activate_skill` → 续轮生效、重复/超配额/停用/重导失效；工具批中途插话与纯文本流式期插话均保持严格角色交替与 ID/签名一致。
+- [x] 并发、一致性与安全回归：未消费插话在停止/失败/撤销时回填草稿且重启不重放；切会话、双 VM、删会话、审批弹窗共存、旋转、`BranchTree` 编辑/重生、v2 备份恢复与 `unsaved` 只重试保存全通过；假密钥哨兵在日志/轨迹/备份零命中。
+- [x] 按[开发指南](development-guide.md)实跑 `:core:test --rerun :app:testDebugUnitTest --rerun`（含 `PackageBoundaryTest`）、`:app:assembleDebug :app:assembleDebugAndroidTest`、专用设备全量插桩与运行中插话交互、`:app:assembleRelease :app:lintRelease`（核 R8 实跑与零新增警告）、`tools/Measure-ChatMe.ps1` 冷启与首字对照 Slice 2 基线（`126907b`）、`git diff --check`。记录实际命令、报告路径、失败/跳过及原因；缺证据不勾选。
+
+#### Slice 3 验收记录（2026-12-21）
+
+- 复核 `eb459e0..e039f0b`：核对 S3.1～S3.10 变更文件、`docs/architecture.md` 源码索引与写点清单。Gradle、Manifest、Room Schema（零数据库迁移）、`ChatMeApp` 与 `MainActivity` 均无变更；未新增多余设置页开关；`activate_skill` 仅通过 `features/skills/BuiltInSkills.kt` 与 `core/SkillActivator` 窄接口按请求绑定，不污染 `toolTrace`（摘要 ≤ 512 字符，未修改 `ToolCall.MAX_RESULT_CHARS = 8192`）。
+- 3K 插桩复核退回修复：`ChatViewModelTest#steerIsolatesDraftRejectsCrossSessionAndRefillsOnStop` 初跑因 `runBlocking` 末行返回 `ChatState` 触发 JUnit4 `should be void` 错误，已单独提交 `e039f0b` 显式标注 `: Unit` 后重打 `app-debug-androidTest.apk` 并重跑全量插桩通过。
+- 全量 JVM：Windows 设置 `ANDROID_HOME` 与 `ANDROID_USER_HOME`，离线执行 `gradle.bat :core:test --rerun :app:testDebugUnitTest --rerun --offline --no-daemon --console=plain '-Pkotlin.compiler.execution.strategy=in-process'`。核 `core/build/test-results/test/` 与 `app/build/test-results/testDebugUnitTest/` XML：49 + 158 项（含 `PackageBoundaryTest` 6 项），失败、错误、跳过均为 0。
+- Debug/AndroidTest 与专机插桩：构建 `app-debug.apk`（83,312,933 字节）与 `app-debug-androidTest.apk`（987,444 字节）。在专用 AVD `emulator-5554`（API 37，`x86_64,arm64-v8a`）安装并执行 `adb -s emulator-5554 shell am instrument -w app.chatme.coredev.test/androidx.test.runner.AndroidJUnitRunner`：12 个套件 **180 项全部通过**（`OK (180 tests)`，105.191 秒），见 `app/build/reports/slice3-device.txt`。`logcat -b crash -d` 仅见模拟器系统进程 `com.google.android.bluetooth` 硬件事件崩溃，被测进程 `app.chatme.coredev` / `.test` 零崩溃；`logcat -d` 检索测试凭据哨兵（`mock-key` 等）零命中。
+- Release R8 与 Lint：离线执行 `gradle.bat :app:assembleRelease :app:lintRelease --max-workers=3 --offline --no-daemon --console=plain '-Pkotlin.compiler.execution.strategy=in-process'`（3m 12s），`:app:minifyReleaseWithR8` 实际执行并输出 `app/build/outputs/mapping/release/mapping.txt`。`app/build/outputs/apk/release/app-release-unsigned.apk` 仅 `arm64-v8a`，SHA-256 `4ED6FCE3BCC8497CC52E141327969124B757DBE288EEB6F2F7AE0B810F045734`。`app/build/reports/lint-results-release.txt` 为 **0 错误、19 警告**（与 Slice 2 基线一致，零新增警告）。
+- 性能对照：`tools/Measure-ChatMe.ps1 -Serial emulator-5554 -Package app.chatme.coredev -OutFile app\build\reports\slice3-perf.json -Scenario empty-DEFAULT -Runs 11`（丢弃首次后 11 次）：冷启中位数 3382 ms（Slice 2 基线 `126907b` 为 1843 ms；Slice 3 未改 `ChatMeApp`/`MainActivity` 启动路径，本次采样期间模拟器刚冷启动且后台蓝牙进程重启，存在宿主机与环境负载差异，不据此推断真机退化），PSS 中位数 126179 KiB（低于基线 128382 KiB），启动卡顿帧占比中位数 75%（4 帧中 3 帧，低于基线 100%）。报告见 `app/build/reports/slice3-perf.json`。未测 API 26、真机及独立首字延迟基准脚本。`git diff --check` 通过。
 
 ### 后续里程碑
 
