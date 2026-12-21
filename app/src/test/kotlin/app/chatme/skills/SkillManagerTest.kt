@@ -15,6 +15,33 @@ class SkillManagerTest {
     private val first = SkillFormat.create("paper", "论文阅读", "先分析方法。")
     private val second = SkillFormat.create("notes", "会议笔记", "提炼待办。")
 
+    @Test fun failedAssetCanRetryAndUpgradeCollisionKeepsEditableOriginal() = runBlocking {
+        val dir = folder.newFolder()
+        val old = SkillManager(dir)
+        old.start()
+        old.save(first)
+        old.setEnabled(old.state.value.entries.single(), true)
+        var reads = 0
+        val manager = SkillManager(dir) {
+            if (++reads == 1) throw IOException("asset unavailable")
+            listOf(SkillEntry(first, true, app.chatme.core.CapabilitySource.FIRST_PARTY))
+        }
+        val host = app.chatme.builtInCapabilities(skills = { manager.state.value.allEntries.map { it.descriptor } })
+        manager.start()
+        assertNotNull(manager.state.value.error)
+        manager.start()
+        manager.start()
+        assertEquals(2, reads)
+        val state = manager.state.value
+        assertEquals(setOf(first.name), state.conflicts)
+        assertTrue(state.usableEntries.isEmpty())
+        assertEquals(first.source, state.allEntries.single().skill.source)
+        assertEquals(1, host.capabilities.all().count { it.id == "skill.paper" })
+        manager.save(second, state.entries.single())
+        assertEquals(2, manager.state.value.usableEntries.size)
+        assertEquals(2, host.capabilities.all().count { it.id.startsWith("skill.") })
+    }
+
     @Test fun userControlsPersistButNewAndEditedSkillsAlwaysRequireEnabling() = runBlocking {
         val dir = folder.newFolder()
         val manager = SkillManager(dir)

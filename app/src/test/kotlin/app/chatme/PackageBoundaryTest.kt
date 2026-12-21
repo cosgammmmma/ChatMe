@@ -25,6 +25,7 @@ class PackageBoundaryTest {
                 area == "features" -> to.getOrNull(1) != plugin
                 area == "core" -> false
                 plugin == "web" && target == "app.chatme.net.WebSearchRunner" -> false
+                plugin == "skills" && target == "app.chatme.capability.BuiltInSkillSpec" -> false
                 else -> target !in pluginContracts
             }
         }

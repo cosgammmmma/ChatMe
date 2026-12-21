@@ -22,14 +22,16 @@ class ChatMeApp : Application() {
     lateinit var keys: Keys
     lateinit var appearance: Appearance
     val api = Api()
-    internal val capabilities by lazy { builtInCapabilities(createWebSearchRunner(db, keys)) }
+    internal val capabilities: app.chatme.capability.CapabilityHost by lazy {
+        builtInCapabilities({ skills.state.value.allEntries.map { it.descriptor } }, createWebSearchRunner(db, keys))
+    }
     internal val pendingShare = MutableStateFlow<app.chatme.ui.IncomingShare?>(null)
     internal val skills by lazy {
-        app.chatme.skills.SkillManager(File(noBackupFilesDir, "skills"), loadBuiltInSkills())
+        app.chatme.skills.SkillManager(File(noBackupFilesDir, "skills")) {
+            app.chatme.skills.loadBuiltInSkills(capabilities.specs) { path -> assets.open(path).use { it.readBytes() } }
+        }
     }
 
-    private fun loadBuiltInSkills(): List<app.chatme.skills.SkillEntry> =
-        app.chatme.skills.loadBuiltInSkills { path -> assets.open(path).use { it.readBytes() } }
     lateinit var storageReady: Deferred<String>
 
     override fun onCreate() {

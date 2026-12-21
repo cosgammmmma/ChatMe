@@ -200,7 +200,7 @@ class Phase4IntegrationTest {
         store.clearAndJoin()
         db.providers().upsert(checkNotNull(db.providers().get("p")).copy(kind = "anthropic"))
         var ready = false
-        val registry = builtInCapabilities(object : app.chatme.net.WebSearchRunner {
+        val registry = builtInCapabilities(webSearchRunner = object : app.chatme.net.WebSearchRunner {
             override suspend fun bind() = if (ready) this else null
             override suspend fun search(query: String, maxResults: Int) = error("纯文本不应执行搜索")
         }).tools

@@ -64,7 +64,7 @@ class CapabilityKernelTest {
             "web.fetch" to "fetch_webpage",
         )
         assertEquals(five, builtInTools.definitions.map { it.id to it.name })
-        assertEquals(builtInTools.definitions, builtInCapabilities(null).tools.definitions)
+        assertEquals(builtInTools.definitions, builtInCapabilities(webSearchRunner = null).tools.definitions)
         assertEquals(
             setOf("calculator", "local.units", "local.datetime", "local.checklist", "web.fetch"),
             builtInTools.defaultEnabledIds,

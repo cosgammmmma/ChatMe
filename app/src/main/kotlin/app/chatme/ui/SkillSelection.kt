@@ -78,7 +78,7 @@ internal class SkillAccess(
     fun valid(selected: SkillSelection): Boolean {
         val current = library.value
         if (!current.ready || !current.active || !selected.withinLimit) return false
-        val all = current.allEntries
+        val all = current.usableEntries
         return selected.entries.all { wanted -> wanted.enabled && all.any { it === wanted } }
     }
 
@@ -103,7 +103,7 @@ internal class SkillAccess(
         val remainingBytes = SkillMatcher.DEFAULT_MAX_BODY_BYTES - usedBytes
 
         val autoEntries = if (remainingCount > 0 && remainingBytes > 0) {
-            val candidates = current.allEntries.filter { it.enabled && it.autoMatch && it.skill.name !in manualNames }
+            val candidates = current.usableEntries.filter { it.enabled && it.autoMatch && it.skill.name !in manualNames }
             val byName = candidates.associateBy { it.skill.name }
             SkillMatcher.match(
                 candidates = candidates.map { it.toCandidate() },

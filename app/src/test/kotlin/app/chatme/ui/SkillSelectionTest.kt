@@ -112,7 +112,7 @@ class SkillSelectionTest {
 
     @Test fun bundledPresetsAreStandaloneSkillFiles() {
         val assetsRoot = File(System.getProperty("chatme.root")!!, "app/src/main/assets")
-        val loaded = app.chatme.skills.loadBuiltInSkills { path -> File(assetsRoot, path).readBytes() }
+        val loaded = app.chatme.skills.loadBuiltInSkills(app.chatme.builtInCapabilities().specs) { path -> File(assetsRoot, path).readBytes() }
         assertEquals(
             setOf("screenshot-notice", "document-summary", "web-summary", "daily-writing", "daily-translate", "daily-summary"),
             loaded.map { it.skill.name }.toSet(),
@@ -123,8 +123,8 @@ class SkillSelectionTest {
             assertTrue("${entry.skill.name} tokens=${estimateSkillTokens(entry.skill.body)}", estimateSkillTokens(entry.skill.body) in 80..2000)
         }
         // Optional showcase design samples remain valid SKILL.md assets but are NOT default built-ins.
-        assertEquals(listOf("travels-design", "rhine-design"), app.chatme.skills.optionalSampleSkillIds)
-        for (sampleId in app.chatme.skills.optionalSampleSkillIds) {
+        assertEquals(listOf("travels-design", "rhine-design"), app.chatme.features.skills.optionalSampleSkillIds)
+        for (sampleId in app.chatme.features.skills.optionalSampleSkillIds) {
             assertTrue(loaded.none { it.skill.name == sampleId })
             val parsed = SkillFormat.decode(File(assetsRoot, "skills/$sampleId/SKILL.md").readBytes())
             assertEquals(sampleId, parsed.name)
@@ -134,7 +134,7 @@ class SkillSelectionTest {
 
     @Test fun firstPartyBuiltInSkillsAutoMountForScreenshotNoticePdfDocxWithoutAffectingCustomSkills() {
         val assetsRoot = File(System.getProperty("chatme.root")!!, "app/src/main/assets")
-        val builtIns = app.chatme.skills.loadBuiltInSkills { path -> File(assetsRoot, path).readBytes() }
+        val builtIns = app.chatme.skills.loadBuiltInSkills(app.chatme.builtInCapabilities().specs) { path -> File(assetsRoot, path).readBytes() }
         val custom = SkillEntry(SkillFormat.create("my-tone", "自定义口吻", "CUSTOM-TONE-RULE"), enabled = true)
         val lib = MutableStateFlow(SkillState(ready = true, active = true, entries = listOf(custom), builtInEntries = builtIns))
         val builtInAccess = SkillAccess(lib)

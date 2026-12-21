@@ -62,6 +62,13 @@ internal data class SkillEntry(
     )
 }
 
+internal fun loadBuiltInSkills(specs: List<app.chatme.capability.BuiltInSkillSpec>, readAsset: (String) -> ByteArray) =
+    specs.map { spec ->
+        val skill = SkillFormat.decode(readAsset("skills/${spec.id}/SKILL.md"))
+        require(skill.name == spec.id) { "技能资产名与声明不同：${spec.id}" }
+        SkillEntry(skill, true, CapabilitySource.FIRST_PARTY, true, spec.attachmentTypes, spec.keywords)
+    }
+
 internal data class SkillState(
     val ready: Boolean = false,
     val active: Boolean = true,
@@ -69,13 +76,16 @@ internal data class SkillState(
     val error: String? = null,
     val builtInEntries: List<SkillEntry> = emptyList(),
 ) {
-    val allEntries: List<SkillEntry> get() = builtInEntries + entries
+    val conflicts = builtInEntries.map { it.skill.name }.intersect(entries.map { it.skill.name }.toSet())
+    val allEntries get() = builtInEntries.filterNot { it.skill.name in conflicts } + entries
+    val usableEntries get() = allEntries.filterNot { it.skill.name in conflicts }
 }
 
 /** One app-private catalog per application. Changes become visible only after the atomic rename. */
 internal class SkillManager(
     private val root: File,
-    private val builtIn: List<SkillEntry> = emptyList(),
+    builtIn: List<SkillEntry> = emptyList(),
+    private val load: () -> List<SkillEntry> = { builtIn },
 ) {
     private val gate = Mutex()
     private val catalog = File(root, "catalog")
@@ -86,18 +96,15 @@ internal class SkillManager(
     suspend fun start() = withContext(Dispatchers.IO + NonCancellable) {
         gate.withLock {
             if (current.value.ready) return@withLock
-            val disabled = readDisabledBuiltIns()
-            val initializedBuiltIns = Collections.unmodifiableList(
-                current.value.builtInEntries.map { it.copy(enabled = it.skill.name !in disabled) },
-            )
             current.value = try {
+                val disabled = readDisabledBuiltIns()
+                val initializedBuiltIns = Collections.unmodifiableList(load().map { it.copy(enabled = it.skill.name !in disabled) })
                 read().copy(builtInEntries = initializedBuiltIns)
             } catch (_: Exception) {
                 // Never overwrite or discard a damaged or temporarily unreadable catalog.
                 SkillState(
                     active = false,
                     error = "无法读取技能库，已暂停使用。请检查存储空间或文件完整性后重试。",
-                    builtInEntries = initializedBuiltIns,
                 )
             }
         }
@@ -256,7 +263,7 @@ internal class SkillManager(
     }
 
     private fun readDisabledBuiltIns(): Set<String> {
-        if (builtIn.isEmpty() || Files.notExists(builtInDisabledFile.toPath(), NOFOLLOW_LINKS)) return emptySet()
+        if (Files.notExists(builtInDisabledFile.toPath(), NOFOLLOW_LINKS)) return emptySet()
         require(Files.isRegularFile(builtInDisabledFile.toPath(), NOFOLLOW_LINKS))
         return builtInDisabledFile.readLines(Charsets.UTF_8).map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     }

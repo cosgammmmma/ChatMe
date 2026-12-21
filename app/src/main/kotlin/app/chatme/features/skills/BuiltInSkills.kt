@@ -1,16 +1,10 @@
-package app.chatme.skills
+package app.chatme.features.skills
 
-import app.chatme.core.CapabilitySource
-import app.chatme.core.SkillFormat
-
-internal data class BuiltInSkillSpec(
-    val id: String,
-    val keywords: Set<String> = emptySet(),
-    val attachmentTypes: Set<String> = emptySet(),
-)
+import app.chatme.capability.BuiltInSkillSpec
+import app.chatme.capability.CapabilityPlugin
 
 /** First-party everyday skills enabled and auto-mounted on demand by default. */
-internal val builtInSkillSpecs: List<BuiltInSkillSpec> = listOf(
+internal fun skillsPlugin() = CapabilityPlugin("skills", emptyList(), skills = listOf(
     BuiltInSkillSpec(
         id = "screenshot-notice",
         keywords = setOf("截图", "通知", "待办", "日程", "提醒", "群消息", "聊天记录", "提取信息", "提取关键信息", "整理待办", "todo", "screenshot"),
@@ -37,23 +31,10 @@ internal val builtInSkillSpecs: List<BuiltInSkillSpec> = listOf(
         id = "daily-summary",
         keywords = setOf("总结一下", "帮我总结", "概括一下", "会议纪要", "重点整理", "总结这段", "划重点", "tldr", "tl;dr", "summarize"),
     ),
-)
+))
 
 /** Optional showcase/design sample skills kept in assets for manual import, not auto-mounted by default. */
 internal val optionalSampleSkillIds: List<String> = listOf(
     "travels-design",
     "rhine-design",
 )
-
-internal fun loadBuiltInSkills(readAsset: (String) -> ByteArray): List<SkillEntry> =
-    builtInSkillSpecs.map { spec ->
-        val bytes = readAsset("skills/${spec.id}/SKILL.md")
-        SkillEntry(
-            skill = SkillFormat.decode(bytes),
-            enabled = true,
-            source = CapabilitySource.FIRST_PARTY,
-            autoMatch = true,
-            attachmentTypes = spec.attachmentTypes,
-            keywords = spec.keywords,
-        )
-    }

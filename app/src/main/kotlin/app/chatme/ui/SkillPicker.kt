@@ -106,7 +106,7 @@ private fun SkillChooser(
     library: SkillState, current: SkillSelection?, canChange: Boolean,
     manage: () -> Unit, apply: (List<SkillEntry>, Boolean) -> Unit,
 ) {
-    val options = remember(library) { library.allEntries.filter { it.enabled } }
+    val options = remember(library) { library.usableEntries.filter { it.enabled } }
     var chosen by remember(library, current) { mutableStateOf(current?.entries.orEmpty().filter { it in options }) }
     var keep by remember(current) { mutableStateOf(current?.keep == true) }
     var preview by remember(library) { mutableStateOf<SkillEntry?>(null) }

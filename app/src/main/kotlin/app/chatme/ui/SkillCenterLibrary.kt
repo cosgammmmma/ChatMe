@@ -73,6 +73,9 @@ internal fun SkillLibrary(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (state.conflicts.isNotEmpty()) item {
+            Text("与内置技能重名，已暂停挂载，请编辑自定义技能改名：${state.conflicts.joinToString()}", color = colors.error)
+        }
         item {
             Surface(shape = MaterialTheme.shapes.large, color = colors.surfaceContainer) {
                 Row(

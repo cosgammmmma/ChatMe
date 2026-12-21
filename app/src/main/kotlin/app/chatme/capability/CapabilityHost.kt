@@ -6,7 +6,11 @@ import app.chatme.core.CapabilityRegistry
 import app.chatme.net.LocalTool
 import app.chatme.net.ToolRegistry
 
-internal class CapabilityPlugin(val id: String, tools: List<LocalTool>) {
+internal data class BuiltInSkillSpec(val id: String, val keywords: Set<String>, val attachmentTypes: Set<String> = emptySet()) {
+    init { require(id.matches(Regex("[a-z0-9]+(?:-[a-z0-9]+)*")) && id.length <= 64) { "技能名无效：$id" } }
+}
+
+internal class CapabilityPlugin(val id: String, tools: List<LocalTool>, val skills: List<BuiltInSkillSpec> = emptyList()) {
     val tools = tools.toList()
 
     init {
@@ -17,9 +21,12 @@ internal class CapabilityPlugin(val id: String, tools: List<LocalTool>) {
 internal class CapabilityHost(
     plugins: List<CapabilityPlugin>,
     nonToolDescriptors: List<CapabilityDescriptor> = emptyList(),
+    private val skillDescriptors: () -> List<CapabilityDescriptor> = { emptyList() },
 ) {
     val tools: ToolRegistry
-    val capabilities: CapabilityRegistry
+    val specs = plugins.flatMap { it.skills }
+    private val staticDescriptors: List<CapabilityDescriptor>
+    val capabilities get() = CapabilityRegistry(staticDescriptors + skillDescriptors())
 
     init {
         val pluginIds = mutableMapOf<String, String>()
@@ -29,6 +36,9 @@ internal class CapabilityHost(
 
         plugins.forEachIndexed { index, plugin ->
             pluginIds.claim("插件 ID", plugin.id, "plugins[$index]")
+            plugin.skills.forEachIndexed { position, spec ->
+                capabilityIds.claim("能力 ID", "skill.${spec.id}", "${plugin.id}.skills[$position]")
+            }
             plugin.tools.forEachIndexed { position, tool ->
                 val definition = tool.definition
                 val owner = "${plugin.id}.tools[$position] (${definition.id})"
@@ -43,7 +53,7 @@ internal class CapabilityHost(
             capabilityIds.claim("能力 ID", descriptor.id, "${descriptor.kind}[$index]")
         }
         tools = ToolRegistry(entries, catalog = true)
-        capabilities = CapabilityRegistry(tools.definitions.map { it.descriptor } + nonToolDescriptors)
+        staticDescriptors = tools.definitions.map { it.descriptor } + nonToolDescriptors
     }
 }
 
