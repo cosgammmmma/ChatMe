@@ -218,4 +218,21 @@ class ChatLogicTest {
         assertNull(parseBubbleColor("zzzzzz"))
         assertEquals("#4D6BFE", hexColor(0xFF4D6BFE.toInt()))
     }
+
+    @Test fun roundBudgetAccountsForPureTextSteeringRoundsEvenWithoutTools() {
+        val model = ModelEntity("m", "p", "demo", "Demo", "NO", "manual", 120, 100, "", false, 1)
+        val plan = planChat(
+            model, "default", "sys", app.chatme.data.ChatParameters(), app.chatme.net.ToolRegistry.empty,
+            confirmed = false, path = emptyList(), attachments = emptyList(), kind = "openai", newText = "hi",
+        )
+        val initial = plan.roundBudget("openai", emptyList())!!
+        val steered = app.chatme.net.ToolRound(emptyList(), "初步回复", listOf("补充要求：请列出三点"))
+        val afterSteer = plan.roundBudget("openai", listOf(steered))!!
+        assertTrue("expected $afterSteer < $initial", afterSteer < initial)
+
+        val hugeSteer = app.chatme.net.ToolRound(emptyList(), "回复", listOf("长".repeat(300)))
+        assertThrows(IllegalArgumentException::class.java) {
+            plan.roundBudget("openai", listOf(hugeSteer))
+        }
+    }
 }

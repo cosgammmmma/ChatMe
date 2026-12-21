@@ -121,13 +121,18 @@ internal class ToolStream(private val protocol: String, private val round: Int) 
 
 data class ToolCallEntry(val result: ToolResult, val signature: String? = null)
 
-data class ToolRound(val entries: List<ToolCallEntry>, val text: String) {
+data class ToolRound(
+    val entries: List<ToolCallEntry>,
+    val text: String,
+    val steeredTexts: List<String> = emptyList(),
+) {
     init {
-        require(entries.isNotEmpty()) { "工具轮次不能为空" }
+        require(entries.isNotEmpty() || steeredTexts.isNotEmpty()) { "工具或插话轮次不能为空" }
+        require(steeredTexts.all { it.isNotBlank() }) { "插话内容不能为空" }
     }
 
     constructor(result: ToolResult, text: String, signature: String?) :
-        this(listOf(ToolCallEntry(result, signature)), text)
+        this(listOf(ToolCallEntry(result, signature)), text, emptyList())
 
     val result: ToolResult get() = entries.first().result
     val signature: String? get() = entries.first().signature
@@ -218,73 +223,113 @@ internal fun BufferedSink.writeRounds(protocol: String, rounds: List<ToolRound>)
     for (round in rounds) {
         val entries = round.entries
         val text = round.text
+        val steered = round.steeredTexts.joinToString("\n\n").trim()
         when (protocol) {
             PROVIDER_OPENAI -> {
-                writeUtf8(""",{"role":"assistant","content":""")
-                writeJsonString(text)
-                writeUtf8(""","tool_calls":[""")
-                entries.forEachIndexed { i, entry ->
-                    if (i > 0) writeByte(','.code)
-                    val call = entry.result.call
-                    val id = call.id
-                    val name = call.definition.name.quoted()
-                    writeUtf8("""{"id":"$id","type":"function","function":{"name":$name,"arguments":""")
-                    writeJsonString(call.arguments)
-                    writeUtf8("}}")
+                if (entries.isNotEmpty()) {
+                    writeUtf8(""",{"role":"assistant","content":""")
+                    writeJsonString(text)
+                    writeUtf8(""","tool_calls":[""")
+                    entries.forEachIndexed { i, entry ->
+                        if (i > 0) writeByte(','.code)
+                        val call = entry.result.call
+                        val id = call.id
+                        val name = call.definition.name.quoted()
+                        writeUtf8("""{"id":"$id","type":"function","function":{"name":$name,"arguments":""")
+                        writeJsonString(call.arguments)
+                        writeUtf8("}}")
+                    }
+                    writeUtf8("]}")
+                    for (entry in entries) {
+                        val result = entry.result
+                        writeUtf8(""",{"role":"tool","tool_call_id":"${result.call.id}","content":${result.value.quoted()}}""")
+                    }
+                } else {
+                    writeUtf8(""",{"role":"assistant","content":""")
+                    writeJsonString(text)
+                    writeUtf8("}")
                 }
-                writeUtf8("]}")
-                for (entry in entries) {
-                    val result = entry.result
-                    writeUtf8(""",{"role":"tool","tool_call_id":"${result.call.id}","content":${result.value.quoted()}}""")
+                if (steered.isNotEmpty()) {
+                    writeUtf8(""",{"role":"user","content":""")
+                    writeJsonString(steered)
+                    writeUtf8("}")
                 }
             }
             PROVIDER_ANTHROPIC -> {
                 writeUtf8(""",{"role":"assistant","content":[""")
-                if (text.isNotBlank()) {
+                if (entries.isNotEmpty()) {
+                    if (text.isNotBlank()) {
+                        writeUtf8("""{"type":"text","text":""")
+                        writeJsonString(text)
+                        writeUtf8("},")
+                    }
+                    entries.forEachIndexed { i, entry ->
+                        if (i > 0) writeByte(','.code)
+                        val call = entry.result.call
+                        writeUtf8("""{"type":"tool_use","id":"${call.id}","name":${call.definition.name.quoted()},"input":${call.arguments}}""")
+                    }
+                } else {
                     writeUtf8("""{"type":"text","text":""")
-                    writeJsonString(text)
-                    writeUtf8("},")
-                }
-                entries.forEachIndexed { i, entry ->
-                    if (i > 0) writeByte(','.code)
-                    val call = entry.result.call
-                    writeUtf8("""{"type":"tool_use","id":"${call.id}","name":${call.definition.name.quoted()},"input":${call.arguments}}""")
+                    writeJsonString(text.ifBlank { "(继续)" })
+                    writeUtf8("}")
                 }
                 writeUtf8("""]},{"role":"user","content":[""")
-                entries.forEachIndexed { i, entry ->
-                    if (i > 0) writeByte(','.code)
+                var wroteUserBlock = false
+                entries.forEach { entry ->
+                    if (wroteUserBlock) writeByte(','.code)
+                    wroteUserBlock = true
                     val result = entry.result
                     val errFlag = if (result.isError) ""","is_error":true""" else ""
                     writeUtf8("""{"type":"tool_result","tool_use_id":"${result.call.id}"$errFlag,"content":${result.value.quoted()}}""")
+                }
+                if (steered.isNotEmpty()) {
+                    if (wroteUserBlock) writeByte(','.code)
+                    writeUtf8("""{"type":"text","text":""")
+                    writeJsonString(steered)
+                    writeUtf8("}")
                 }
                 writeUtf8("]}")
             }
             PROVIDER_GEMINI -> {
                 writeUtf8(""",{"role":"model","parts":[""")
-                if (text.isNotBlank()) {
-                    writeUtf8("""{"text":""")
-                    writeJsonString(text)
-                    writeUtf8("},")
-                }
-                entries.forEachIndexed { i, entry ->
-                    if (i > 0) writeByte(','.code)
-                    val call = entry.result.call
-                    val ref = if (call.generatedId) "" else "\"id\":\"${call.id}\","
-                    writeUtf8("""{"functionCall":{${ref}"name":${call.definition.name.quoted()},"args":${call.arguments}}""")
-                    if (entry.signature != null) {
-                        writeUtf8(",\"thoughtSignature\":")
-                        writeJsonString(entry.signature)
+                if (entries.isNotEmpty()) {
+                    if (text.isNotBlank()) {
+                        writeUtf8("""{"text":""")
+                        writeJsonString(text)
+                        writeUtf8("},")
                     }
+                    entries.forEachIndexed { i, entry ->
+                        if (i > 0) writeByte(','.code)
+                        val call = entry.result.call
+                        val ref = if (call.generatedId) "" else "\"id\":\"${call.id}\","
+                        writeUtf8("""{"functionCall":{${ref}"name":${call.definition.name.quoted()},"args":${call.arguments}}""")
+                        if (entry.signature != null) {
+                            writeUtf8(",\"thoughtSignature\":")
+                            writeJsonString(entry.signature)
+                        }
+                        writeUtf8("}")
+                    }
+                } else {
+                    writeUtf8("""{"text":""")
+                    writeJsonString(text.ifBlank { "(继续)" })
                     writeUtf8("}")
                 }
                 writeUtf8("""]},{"role":"user","parts":[""")
-                entries.forEachIndexed { i, entry ->
-                    if (i > 0) writeByte(','.code)
+                var wroteUserPart = false
+                entries.forEach { entry ->
+                    if (wroteUserPart) writeByte(','.code)
+                    wroteUserPart = true
                     val result = entry.result
                     val call = result.call
                     val ref = if (call.generatedId) "" else "\"id\":\"${call.id}\","
                     val respKey = if (result.isError) "error" else "result"
                     writeUtf8("""{"functionResponse":{${ref}"name":${call.definition.name.quoted()},"response":{"$respKey":${result.value.quoted()}}}}""")
+                }
+                if (steered.isNotEmpty()) {
+                    if (wroteUserPart) writeByte(','.code)
+                    writeUtf8("""{"text":""")
+                    writeJsonString(steered)
+                    writeUtf8("}")
                 }
                 writeUtf8("]}")
             }

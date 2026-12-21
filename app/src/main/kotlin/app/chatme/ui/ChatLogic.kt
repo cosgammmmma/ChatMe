@@ -99,8 +99,8 @@ internal fun stripAttachmentPayloadForSkillMatch(text: String): String {
 }
 
 internal fun ChatPlan.roundBudget(kind: String, rounds: List<app.chatme.net.ToolRound>): Int? {
-    val hasAnyTools = tools.definitions.isNotEmpty() || nativeWebSearch != NativeWebSearchWire.NONE
-    val extra = if (hasAnyTools && model.contextWindow != null) app.chatme.net.toolTokens(kind, tools, rounds, nativeWebSearch) else 0L
+    val hasContinuation = tools.definitions.isNotEmpty() || nativeWebSearch != NativeWebSearchWire.NONE || rounds.isNotEmpty()
+    val extra = if (hasContinuation && model.contextWindow != null) app.chatme.net.toolTokens(kind, tools, rounds, nativeWebSearch) else 0L
     return ContextBuilder.outputBudget(model, turns, params.maxTokens, extra)
 }
 

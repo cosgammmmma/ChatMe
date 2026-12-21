@@ -10,6 +10,7 @@ internal const val STEP_STATUS_STOPPED = "stopped"
 internal const val STEP_KIND_TOOL = "tool"
 internal const val STEP_KIND_DOCUMENT = "document"
 internal const val STEP_KIND_SKILL = "skill"
+internal const val STEP_KIND_STEER = "steer"
 
 /** Display-only values. No runtime registry, execution arguments or authorization. */
 internal data class ToolRecord(
@@ -32,18 +33,19 @@ internal data class StepSummary(
     val skillCount: Int,
     val documentCount: Int,
     val toolCount: Int,
+    val steerCount: Int = 0,
 ) {
     val hasCompletedWork: Boolean get() = completed > 0
 }
 
 private const val MAX_TRACE_BYTES = 64 * 1024
-internal const val MAX_TRACE_RECORDS = 16
+internal const val MAX_TRACE_RECORDS = 24
 private const val MAX_ERROR_CHARS = 1024
 private val identifier = Regex("[a-zA-Z0-9_.:-]{1,128}")
 private val requiredFields = setOf("version", "source", "tool", "id", "summary", "result")
 private val allowedFields = requiredFields + setOf("status", "kind", "error")
 private val validStepStatuses = setOf(STEP_STATUS_RUNNING, STEP_STATUS_COMPLETED, STEP_STATUS_FAILED, STEP_STATUS_STOPPED)
-private val validStepKinds = setOf(STEP_KIND_TOOL, STEP_KIND_DOCUMENT, STEP_KIND_SKILL)
+private val validStepKinds = setOf(STEP_KIND_TOOL, STEP_KIND_DOCUMENT, STEP_KIND_SKILL, STEP_KIND_STEER)
 
 private fun List<ToolRecord>.validateRecords() {
     require(size <= MAX_TRACE_RECORDS && distinctBy { it.id }.size == size) { "工具记录过多或调用 ID 重复" }
@@ -121,6 +123,7 @@ internal fun List<ToolRecord>.summarizeSteps(): StepSummary = StepSummary(
     skillCount = count { it.kind == STEP_KIND_SKILL },
     documentCount = count { it.kind == STEP_KIND_DOCUMENT },
     toolCount = count { it.kind == STEP_KIND_TOOL },
+    steerCount = count { it.kind == STEP_KIND_STEER },
 )
 
 internal fun MessageEntity.normalizeInterruptedTrace(reason: String): String {

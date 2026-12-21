@@ -235,4 +235,41 @@ class ExportBackupTest {
         }
         assertEquals("wrong-name", parseKeylessBackup(badSkillJson).userSkills.single().name)
     }
+
+    @Test
+    fun steerTraceKindAndExpandedRecordLimitRoundTripThroughKeylessBackup() {
+        val records = (1..24).map { idx ->
+            if (idx % 6 == 0) {
+                ToolRecord("user", "steer", "steer-$idx", "插话 · 补充要求 $idx", "已并入下一轮", STEP_STATUS_COMPLETED, STEP_KIND_STEER)
+            } else {
+                ToolRecord("chatme", "calculator", "c-$idx", "计算 $idx", "$idx", STEP_STATUS_COMPLETED, STEP_KIND_TOOL)
+            }
+        }
+        assertEquals(4, records.summarizeSteps().steerCount)
+        assertEquals(20, records.summarizeSteps().toolCount)
+        val trace = records.traceJson()
+        assertThrows(IllegalArgumentException::class.java) {
+            (records + ToolRecord("user", "steer", "steer-25", "超限", "", STEP_STATUS_COMPLETED, STEP_KIND_STEER)).traceJson()
+        }
+
+        val backup = KeylessBackup(
+            exportedAt = 12345L,
+            providers = listOf(ProviderEntity("p1", "Demo", "https://api.example.com/v1", "openai", 1, 2, 1)),
+            models = listOf(ModelEntity("m1", "p1", "demo", "Demo", "NO", "manual", 8192, 2048, "", false, 2)),
+            conversations = listOf(ConversationEntity("c1", "插话会话", "p1", "m1", 1, 2, "default", "", "a1")),
+            messages = listOf(
+                MessageEntity("u1", "c1", null, "user", "主任务", 1, true, "complete"),
+                MessageEntity("a1", "c1", "u1", "assistant", "已完成", 2, true, "complete", toolTrace = trace),
+            ),
+            settings = emptyList(),
+            routeModes = emptyList(),
+            routeCases = emptyList(),
+            prompts = emptyList(),
+        )
+        val restored = parseKeylessBackup(serializeKeylessBackup(backup))
+        val restoredSteps = restored.messages[1].history()
+        assertEquals(24, restoredSteps.size)
+        assertEquals(4, restoredSteps.summarizeSteps().steerCount)
+        assertTrue(restoredSteps.any { it.kind == STEP_KIND_STEER && it.id == "steer-6" })
+    }
 }
