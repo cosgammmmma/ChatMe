@@ -72,7 +72,7 @@ class SkillIntegrationTest {
         }
         val picked = File(root, "picked").apply { check(mkdirs()) }
         withContext(Dispatchers.Main) {
-            vm = ChatViewModel(db, transport, { "" }, picked, { "" }, skillAccess = SkillAccess(manager.state))
+            vm = ChatViewModel(db, transport, { "" }, picked, { "" }, tools = testCapabilities().tools, skillAccess = SkillAccess(manager.state))
             store.put("chat", vm)
             vm.open("a")
         }

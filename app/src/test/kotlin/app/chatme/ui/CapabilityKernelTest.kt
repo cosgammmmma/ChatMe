@@ -15,7 +15,7 @@ import app.chatme.net.ToolRegistry
 import app.chatme.net.ToolResult
 import app.chatme.net.ToolRound
 import app.chatme.net.ToolStream
-import app.chatme.builtInCapabilities
+import app.chatme.testCapabilities
 import app.chatme.net.writeDefinition
 import app.chatme.net.writeRounds
 import app.chatme.skills.SkillEntry
@@ -56,31 +56,31 @@ class CapabilityKernelTest {
         }
     }
 
-    @Test fun builtInToolsDefaultEnabledWithRiskLevels() {
-        val builtInTools = builtInCapabilities().tools
+    @Test fun catalogToolsDefaultEnabledWithRiskLevels() {
+        val catalogTools = testCapabilities().tools
         val five = listOf(
             "calculator" to "calculator", "local.units" to "convert_units",
             "local.datetime" to "date_time", "local.checklist" to "organize_checklist",
             "web.fetch" to "fetch_webpage",
         )
-        assertEquals(five, builtInTools.definitions.map { it.id to it.name })
-        assertEquals(builtInTools.definitions, builtInCapabilities(webSearchRunner = null).tools.definitions)
+        assertEquals(five, catalogTools.definitions.map { it.id to it.name })
+        assertEquals(catalogTools.definitions, testCapabilities(webSearchRunner = null).tools.definitions)
         assertEquals(
             setOf("calculator", "local.units", "local.datetime", "local.checklist", "web.fetch"),
-            builtInTools.defaultEnabledIds,
+            catalogTools.defaultEnabledIds,
         )
-        val byId = builtInTools.definitions.associateBy { it.id }
+        val byId = catalogTools.definitions.associateBy { it.id }
         assertEquals(RiskLevel.SAFE_LOCAL, byId.getValue("calculator").riskLevel)
         assertEquals(RiskLevel.SAFE_LOCAL, byId.getValue("local.units").riskLevel)
         assertEquals(RiskLevel.SAFE_LOCAL, byId.getValue("local.datetime").riskLevel)
         assertEquals(RiskLevel.SAFE_LOCAL, byId.getValue("local.checklist").riskLevel)
         assertEquals(RiskLevel.READ_NETWORK, byId.getValue("web.fetch").riskLevel)
 
-        val production = builtInCapabilities { _, _ -> error("注册时不应发起搜索") }.tools
+        val production = testCapabilities { _, _ -> error("注册时不应发起搜索") }.tools
         val six = five + ("web.search" to "search_web")
         assertEquals(six, production.definitions.map { it.id to it.name })
         assertEquals(six.map { it.first }.toSet(), production.defaultEnabledIds)
-        assertEquals(builtInTools.definitions, production.definitions.take(5))
+        assertEquals(catalogTools.definitions, production.definitions.take(5))
         assertEquals(RiskLevel.READ_NETWORK, production.definitions.last().riskLevel)
     }
 
@@ -116,7 +116,7 @@ class CapabilityKernelTest {
     }
 
     @Test fun selectedUnitsExecuteOnceWithoutApproval(): Unit = runBlocking {
-        val tools = builtInCapabilities { _, _ -> error("换算不应执行搜索") }.tools.select(setOf("local.units"))
+        val tools = testCapabilities { _, _ -> error("换算不应执行搜索") }.tools.select(setOf("local.units"))
         val args = Json.parse("""{"value":"-40.00","from":"摄氏度","to":"华氏度"}""") as Json.Obj
         val call = tools.parse("t1", "convert_units", args)
         val started = mutableListOf<String>()

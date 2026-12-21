@@ -70,7 +70,7 @@ class RestorePageTest {
                     activity = it
                     vm = ViewModelProvider(it, object : ViewModelProvider.Factory {
                         override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
-                            modelClass.cast(ChatViewModel(db, ProviderAdapter(db, app.api) { null }, { "" }, dir, { "" }))!!
+                            modelClass.cast(ChatViewModel(db, ProviderAdapter(db, app.api) { null }, { "" }, dir, { "" }, tools = testCapabilities().tools))!!
                     })[ChatViewModel::class.java]
                 }
                 withTimeout(5000) { vm.state.first { it.conversationId == "a" && !it.loading } }

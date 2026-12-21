@@ -10,14 +10,13 @@ import app.chatme.net.fetchPublicWebpage
 
 private val fetchClient by lazy { createPublicHttpsClient() }
 
-internal fun builtInCapabilities(
-    skills: () -> List<app.chatme.core.CapabilityDescriptor> = { emptyList() },
-    webSearchRunner: WebSearchRunner? = null,
-) = CapabilityHost(
-    listOf(
+internal fun builtInPlugins(webSearchRunner: WebSearchRunner?) = listOf(
         localToolsPlugin(),
         webPlugin({ url -> fetchPublicWebpage(fetchClient, url) }, webSearchRunner),
         skillsPlugin(),
-    ),
-    skillDescriptors = skills,
 )
+
+internal fun builtInCapabilities(
+    skills: () -> List<app.chatme.core.CapabilityDescriptor>,
+    webSearchRunner: WebSearchRunner,
+) = CapabilityHost(builtInPlugins(webSearchRunner), skillDescriptors = skills)

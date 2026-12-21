@@ -17,10 +17,10 @@ import java.io.IOException
 import okhttp3.mockwebserver.SocketPolicy
 
 class ApiTest {
-    private val builtInTools = app.chatme.builtInCapabilities().tools
+    private val catalogTools = app.chatme.testCapabilities().tools
 
     @Test fun calculatorPrecisionAndOneShotExecution(): Unit = runBlocking {
-        fun divide(a: String) = builtInTools.parse("d", "calculator",
+        fun divide(a: String) = catalogTools.parse("d", "calculator",
             Json.parse("""{"a":"$a","op":"/","b":"3"}""") as Json.Obj)
         val call = divide("1")
         assertEquals("1 / 3", call.preview)
@@ -42,14 +42,14 @@ class ApiTest {
             val stream = ToolStream(kind, 0)
             val error = assertThrows(IllegalArgumentException::class.java) {
                 stream.accept(Json.parse(event) as Json.Obj)
-                stream.complete(builtInTools)
+                stream.complete(catalogTools)
             }
             assertEquals("工具请求过长", error.message)
         }
     }
 
     @Test fun calculatorProtocolsCollectFragmentsAndReturnPairedResults() = runBlocking {
-        val tools = builtInTools.select(setOf("calculator"))
+        val tools = catalogTools.select(setOf("calculator"))
         val args = """{"a":"0.1","op":"+","b":"0.2"}"""
         val events = mapOf(
             PROVIDER_OPENAI to listOf(
@@ -116,7 +116,7 @@ class ApiTest {
         for (args in listOf(valid.replace("2", "0"), valid.replace("1", "1e9"), valid.replace("\"2\"", "2"),
             valid.replace("/", "eval"), valid.replace("{", "{\"a\":\"4\","), valid.replace("{", "{\"x\":0,"))) {
             assertTrue(runCatching {
-                builtInTools.parse("c", "calculator", app.chatme.core.Json.parse(args, uniqueKeys = true) as app.chatme.core.Json.Obj)
+                catalogTools.parse("c", "calculator", app.chatme.core.Json.parse(args, uniqueKeys = true) as app.chatme.core.Json.Obj)
             }.isFailure)
         }
     }

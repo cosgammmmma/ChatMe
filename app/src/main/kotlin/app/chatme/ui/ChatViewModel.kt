@@ -7,7 +7,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import app.chatme.ChatMeApp
-import app.chatme.builtInCapabilities
 import app.chatme.data.AppDb
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.BackupSummary
@@ -56,7 +55,7 @@ class ChatViewModel internal constructor(
     ocr: suspend (Bitmap) -> String = ::recognizeTextOnDevice,
     afterReplyCommit: suspend () -> Unit = {},
     afterDocxScan: suspend () -> Unit = {},
-    internal val tools: app.chatme.net.ToolRegistry = builtInCapabilities().tools,
+    internal val tools: app.chatme.net.ToolRegistry,
     private val skillAccess: SkillAccess? = null,
     skillManager: app.chatme.skills.SkillManager? = null,
 ) : ViewModel() {

@@ -26,7 +26,7 @@ class SkillManagerTest {
             if (++reads == 1) throw IOException("asset unavailable")
             listOf(SkillEntry(first, true, app.chatme.core.CapabilitySource.FIRST_PARTY))
         }
-        val host = app.chatme.builtInCapabilities(skills = { manager.state.value.allEntries.map { it.descriptor } })
+        val host = app.chatme.testCapabilities(skills = { manager.state.value.allEntries.map { it.descriptor } })
         manager.start()
         assertNotNull(manager.state.value.error)
         manager.start()

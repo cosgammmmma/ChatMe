@@ -5,13 +5,17 @@ import app.chatme.net.LocalTool
 import app.chatme.net.PreparedTool
 import app.chatme.net.ToolDefinition
 import app.chatme.net.ToolRegistry
-import app.chatme.features.localtools.localToolsPlugin
+import app.chatme.builtInPlugins
+import app.chatme.capability.CapabilityHost
+import app.chatme.net.WebSearchRunner
 import app.chatme.net.string
 import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.atomic.AtomicInteger
 
+internal fun testCapabilities(webSearchRunner: WebSearchRunner? = null) = CapabilityHost(builtInPlugins(webSearchRunner))
+
 internal class TextToolFixture {
-    val calculator = localToolsPlugin().tools.single { it.definition.id == "calculator" }
+    val calculator = builtInPlugins(null).flatMap { it.tools }.single { it.definition.id == "calculator" }
     val input = "Hello \"雪\"\n🌙"
     val output = "转换：\nHELLO \"雪\"\n🌙\nHELLO \"雪\"\n🌙"
     val calls = AtomicInteger()

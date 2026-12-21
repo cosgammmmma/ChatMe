@@ -33,7 +33,6 @@ import app.chatme.data.recoverStorage
 import app.chatme.data.saveChatParameters
 import app.chatme.data.serializeKeylessBackup
 import app.chatme.net.Api
-import app.chatme.builtInCapabilities
 import app.chatme.skills.SkillEntry
 import app.chatme.skills.SkillState
 import kotlinx.coroutines.Dispatchers
@@ -93,7 +92,7 @@ class Phase4IntegrationTest {
     }
 
     private suspend fun createVm(
-        tools: ToolRegistry = builtInCapabilities().tools,
+        tools: ToolRegistry = testCapabilities().tools,
         skillAccess: SkillAccess? = null,
     ) = withContext(Dispatchers.Main) {
         vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" },
@@ -200,7 +199,7 @@ class Phase4IntegrationTest {
         store.clearAndJoin()
         db.providers().upsert(checkNotNull(db.providers().get("p")).copy(kind = "anthropic"))
         var ready = false
-        val registry = builtInCapabilities(webSearchRunner = object : app.chatme.net.WebSearchRunner {
+        val registry = testCapabilities(webSearchRunner = object : app.chatme.net.WebSearchRunner {
             override suspend fun bind() = if (ready) this else null
             override suspend fun search(query: String, maxResults: Int) = error("纯文本不应执行搜索")
         }).tools
@@ -237,7 +236,7 @@ class Phase4IntegrationTest {
         val greeting = SkillEntry(SkillFormat.create("greeting", "打招呼", "请简短回应"),
             enabled = true, source = CapabilitySource.FIRST_PARTY, keywords = setOf("打招呼"))
         val access = SkillAccess(MutableStateFlow(SkillState(ready = true, builtInEntries = listOf(greeting))))
-        createVm(builtInCapabilities { _, _ -> error("不应执行搜索") }.tools, access)
+        createVm(testCapabilities { _, _ -> error("不应执行搜索") }.tools, access)
         openForSend()
         events("""{"choices":[{"delta":{"content":"你好"}}]}""", "[DONE]")
         withContext(Dispatchers.Main) {
@@ -267,7 +266,7 @@ class Phase4IntegrationTest {
     @Test fun unitsGemini() = unitsReplay("gemini")
 
     @Test fun disabledUnitsRejectsUnadvertisedCall() = runBlocking {
-        val registry = builtInCapabilities { _, _ -> error("换算不应执行搜索") }.tools
+        val registry = testCapabilities { _, _ -> error("换算不应执行搜索") }.tools
         startTool("openai", registry, "convert_units", """{"value":"1","from":"米","to":"厘米"}""")
         withContext(Dispatchers.Main) {
             vm.toggleTool("local.units")
@@ -284,7 +283,7 @@ class Phase4IntegrationTest {
     }
 
     private fun unitsReplay(kind: String): Unit = runBlocking {
-        val registry = builtInCapabilities { _, _ -> error("换算不应执行搜索") }.tools
+        val registry = testCapabilities { _, _ -> error("换算不应执行搜索") }.tools
         startTool(kind, registry, "convert_units",
             """{"value":"-40.00","from":"摄氏度","to":"华氏度"}""")
         when (kind) {
@@ -627,7 +626,7 @@ class Phase4IntegrationTest {
             "high",
             app.chatme.domain.defaultSystemPromptFor(model),
             ChatParameters(null, null, null, null),
-            builtInCapabilities().tools.select(setOf("calculator")),
+            testCapabilities().tools.select(setOf("calculator")),
             true,
             emptyList(),
             emptyList(),
@@ -1070,7 +1069,7 @@ class Phase4IntegrationTest {
 
             // Key returns null -> local HTTP works without API key
             val localVm = withContext(Dispatchers.Main) {
-                ChatViewModel(db, ProviderAdapter(db, Api()) { null }, { "" }, pickedDir, { "" }).also { store.put("local", it) }
+                ChatViewModel(db, ProviderAdapter(db, Api()) { null }, { "" }, pickedDir, { "" }, tools = testCapabilities().tools).also { store.put("local", it) }
             }
             withTimeout(5000) { localVm.state.first { !it.recovering } }
             localVm.open("c-p4")

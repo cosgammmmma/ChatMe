@@ -6,24 +6,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UnitConverterTest {
-    private val builtInTools = app.chatme.builtInCapabilities().tools
-    private val units = builtInTools.select(setOf("local.units"))
+    private val catalogTools = app.chatme.testCapabilities().tools
+    private val units = catalogTools.select(setOf("local.units"))
 
     private fun parse(args: String) = units.parse("u1", "convert_units", Json.parse(args) as Json.Obj)
     private fun call(value: String, from: String, to: String) =
         parse("""{"value":"$value","from":"$from","to":"$to"}""")
 
     @Test fun independentSelectionAndApproval(): Unit = runBlocking {
-        assertEquals(listOf("calculator", "local.units", "local.datetime", "local.checklist", "web.fetch"), builtInTools.definitions.map { it.id })
+        assertEquals(listOf("calculator", "local.units", "local.datetime", "local.checklist", "web.fetch"), catalogTools.definitions.map { it.id })
         assertEquals("convert_units", units.definitions.single().name)
         val args = Json.parse("""{"value":"1","from":"米","to":"厘米"}""") as Json.Obj
         for (ids in listOf(emptySet(), setOf("calculator"))) {
-            assertThrows(IllegalArgumentException::class.java) { builtInTools.select(ids).parse("u", "convert_units", args) }
+            assertThrows(IllegalArgumentException::class.java) { catalogTools.select(ids).parse("u", "convert_units", args) }
         }
         val pending = call("001.00", "米", "厘米")
         assertEquals("001.00 米 → 厘米", pending.preview)
         assertThrows(IllegalStateException::class.java) { runBlocking { pending.execute(false) } }
-        val approved = builtInTools.parse("u", "convert_units", args)
+        val approved = catalogTools.parse("u", "convert_units", args)
         assertEquals("100 厘米", approved.execute(true).value)
         assertThrows(IllegalStateException::class.java) { runBlocking { approved.execute(true) } }
     }

@@ -30,7 +30,7 @@ class PackageBoundaryTest {
             }
         }
         if (area == "features") return !assembly
-        if (area == "builtInCapabilities" && from.first() != "ui") return true
+        if (area in setOf("builtInCapabilities", "builtInPlugins")) return true
         return when (from.first()) {
             "core" -> area != "core"
             "data", "net", "secure" -> area == "ui" || area in features || target.startsWith("androidx.compose.") ||
@@ -115,7 +115,14 @@ class PackageBoundaryTest {
                     .map { "${file.relativeTo(root).invariantSeparatorsPath} -> $it" }
             }
         }
-        assertEquals(emptyList<String>(), actual)
+        val tests = root.resolve("app/src/test")
+        val samples = tests.resolve("kotlin/app/chatme/features").walkTopDown()
+            .filter { it.extension in setOf("kt", "java") && !it.nameWithoutExtension.endsWith("Test") }
+            .flatMap { file ->
+                val path = file.relativeTo(tests).invariantSeparatorsPath
+                violations(file.readText(), file = file.nameWithoutExtension, path = path).map { "$path -> $it" }
+            }
+        assertEquals(emptyList<String>(), actual + samples)
     }
 
     @Test fun pluginsUseOnlyTheirOwnTreeAndNarrowContracts() {
@@ -148,7 +155,7 @@ class PackageBoundaryTest {
         }
         for (code in listOf(
             "import app.chatme.features.web.*", "import app.chatme.net.*", "import app.chatme.capability.*",
-            "import java.io.*", "import okhttp3.*", "import kotlin.reflect.*", "Class.forName(name)",
+            "import java.io.*", "import okhttp3.*", "import kotlin.reflect.*", "Class.forName(name)", "URL(address)",
             "val db: AppDb", "val store: OtherDao", "val read = keys::get", "val apiKey: String", "val API_KEY: String",
             "val vm: ChatViewModel", "val ctx: Context", "val host: CapabilityHost", "File(path).readText()",
         )) assertTrue(code, scan(code).isNotEmpty())

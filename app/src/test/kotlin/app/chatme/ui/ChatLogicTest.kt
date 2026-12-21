@@ -27,7 +27,7 @@ class ChatLogicTest {
         val attachments = listOf(image, image.copy(messageId = "side", localPath = "/side"))
         fun plan(rows: List<MessageEntity>, text: String? = null) = planChat(model.copy(maxOutput = 30), "high",
             "prompt", app.chatme.data.ChatParameters(0.5f, 0.8f, 80, 3),
-            app.chatme.builtInCapabilities().tools.select(setOf("calculator")), true, rows, attachments, "openai", text)
+            app.chatme.testCapabilities().tools.select(setOf("calculator")), true, rows, attachments, "openai", text)
         val send = plan(path, "next")
         val edit = plan(listOf(user.copy(text = "edited")))
         val regenerate = plan(path.dropLast(1))

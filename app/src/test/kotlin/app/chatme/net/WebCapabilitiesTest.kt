@@ -154,7 +154,7 @@ class WebCapabilitiesTest {
 
     @Test fun writeDefinitionEncodesNativeWebSearchAcrossAllProtocols() {
         val emptyTools = ToolRegistry.empty
-        val calcOnly = app.chatme.builtInCapabilities().tools.select(setOf("calculator"))
+        val calcOnly = app.chatme.testCapabilities().tools.select(setOf("calculator"))
 
         val geminiOnly = Buffer().apply {
             writeDefinition(PROVIDER_GEMINI, emptyTools, NativeWebSearchWire.GEMINI_GOOGLE_SEARCH)
@@ -191,7 +191,7 @@ class WebCapabilitiesTest {
 
     @Test fun searchToolEncodesStructuredResults() = runBlocking {
         val rUrl = makeUrl("https", "example.com", "/doc")
-        val reg = app.chatme.builtInCapabilities { q, _ ->
+        val reg = app.chatme.testCapabilities { q, _ ->
             listOf(WebSearchResult("Result for $q", rUrl, "Key snippet"))
         }.tools
         assertTrue(reg.available(TOOL_ID_WEB_SEARCH))

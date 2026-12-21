@@ -81,7 +81,7 @@ class Phase5BranchIntegrationTest {
     }
 
     private suspend fun createVm() = withContext(Dispatchers.Main) {
-        vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" })
+        vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = testCapabilities().tools)
         store.put("chat", vm)
     }
 

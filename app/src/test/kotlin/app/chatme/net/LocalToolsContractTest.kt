@@ -12,17 +12,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LocalToolsContractTest {
-    private val builtInTools = app.chatme.builtInCapabilities().tools
+    private val catalogTools = app.chatme.testCapabilities().tools
 
     @Test fun localPluginContributesTheFourReadOnlyToolsInOrder() {
         val definitions = localToolsPlugin().tools.map { it.definition }
         assertEquals(listOf("calculator", "local.units", "local.datetime", "local.checklist"), definitions.map { it.id })
-        assertEquals(definitions, builtInTools.definitions.take(4))
+        assertEquals(definitions, catalogTools.definitions.take(4))
         assertTrue(definitions.all { it.readOnly && it.defaultEnabled && it.riskLevel == RiskLevel.SAFE_LOCAL })
     }
 
     @Test fun calculatorExpressionModeEvaluatesAndReplaysCleanlyAcrossProtocols() = runBlocking {
-        val tools = builtInTools.select(setOf("calculator"))
+        val tools = catalogTools.select(setOf("calculator"))
         val exprArgs = Json.parse("""{"expression":"(12.5 + 3.5) * -2 / 4"}""") as Json.Obj
         val call = tools.parse("c_expr", "calculator", exprArgs)
         assertEquals("(12.5 + 3.5) * -2 / 4", call.preview)
@@ -71,7 +71,7 @@ class LocalToolsContractTest {
     }
 
     @Test fun checklistToolOrganizesLocallyWithOneShotExecution(): Unit = runBlocking {
-        val registry = builtInTools.select(setOf("local.checklist"))
+        val registry = catalogTools.select(setOf("local.checklist"))
         val def = registry.definitions.single()
         assertEquals("organize_checklist", def.name)
         assertEquals(RiskLevel.SAFE_LOCAL, def.riskLevel)

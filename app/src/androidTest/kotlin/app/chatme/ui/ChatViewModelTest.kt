@@ -50,7 +50,7 @@ class ChatViewModelTest {
     private lateinit var vm: ChatViewModel
     private var store = ViewModelStore()
     private lateinit var pickedDir: File
-    private val defaultTools = app.chatme.builtInCapabilities().tools.defaultEnabledIds
+    private val defaultTools = testCapabilities().tools.defaultEnabledIds
     private val model1 = ModelEntity("m1", "p", "model-one", "模型一", "UNKNOWN", "unknown", null, null, "low,high", false, 1)
     private val model2 = model1.copy(id = "m2", remoteId = "model-two", displayName = "模型二")
 
@@ -75,7 +75,7 @@ class ChatViewModelTest {
     }
 
     private suspend fun createVm() = withContext(Dispatchers.Main) {
-        vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" })
+        vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = testCapabilities().tools)
         store.put("chat", vm)
     }
 
@@ -281,7 +281,7 @@ class ChatViewModelTest {
             writeBytes(app.chatme.core.docxOf(listOf("first", "second", "third").map { app.chatme.core.DocBlock(it) }))
         }
         val a = withContext(Dispatchers.Main) {
-            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, afterDocxScan = {
+            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = testCapabilities().tools, afterDocxScan = {
                 scanned.complete(Unit); resume.await()
             }).also { store.put("parser", it); it.open("a") }
         }
@@ -507,7 +507,7 @@ class ChatViewModelTest {
         val committed = kotlinx.coroutines.CompletableDeferred<Unit>()
         val release = kotlinx.coroutines.CompletableDeferred<Unit>()
         withContext(Dispatchers.Main) {
-            vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, afterReplyCommit = {
+            vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = testCapabilities().tools, afterReplyCommit = {
                 committed.complete(Unit)
                 release.await()
             })
@@ -583,7 +583,7 @@ class ChatViewModelTest {
     @Test fun peerCannotRelabelOldInputOrEraseAttachments() = runBlocking {
         open("a")
         val peer = withContext(Dispatchers.Main) {
-            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("a") }
+            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = testCapabilities().tools).also { store.put("peer", it); it.open("a") }
         }
         withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading && !it.recovering } }
         withContext(Dispatchers.Main) { peer.editDraft("latest") }
@@ -606,7 +606,7 @@ class ChatViewModelTest {
     @Test fun twoViewModelsShareAdmissionAndStartupFence() = runBlocking {
         open("a")
         val other = withContext(Dispatchers.Main) {
-            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("other", it); it.open("b") }
+            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = testCapabilities().tools).also { store.put("other", it); it.open("b") }
         }
         withTimeout(5000) { other.state.first { !it.loading && !it.recovering && it.model != null } }
         server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
@@ -829,7 +829,7 @@ class ChatViewModelTest {
             val catalog = File(skillDir, "catalog")
             val original = catalog.readBytes()
             val peer = withContext(Dispatchers.Main) {
-                ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, skillManager = manager)
+                ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = testCapabilities().tools, skillManager = manager)
                     .also { store.put("peer", it); it.open("a") }
             }
             withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading } }
@@ -888,7 +888,7 @@ class ChatViewModelTest {
             store.clearAndJoin()
             store = ViewModelStore()
             val backupVm = withContext(Dispatchers.Main) {
-                ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, skillManager = manager)
+                ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = testCapabilities().tools, skillManager = manager)
             }
             store.put("chat", backupVm)
             vm = backupVm
@@ -1123,7 +1123,7 @@ class ChatViewModelTest {
     @Test fun checkpointPersistsBeforeStreamCompletes() = runBlocking {
         open("a")
         val peer = withContext(Dispatchers.Main) {
-            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("a") }
+            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = testCapabilities().tools).also { store.put("peer", it); it.open("a") }
         }
         withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading } }
         // MockWebServer applies throttleBody to the request body too, so first must exceed the tool-enabled request size.

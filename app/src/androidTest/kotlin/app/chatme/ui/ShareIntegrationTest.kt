@@ -107,7 +107,7 @@ class ShareIntegrationTest {
         }
 
         val vm = withContext(Dispatchers.Main) {
-            ChatViewModel(db, transport, { "" }, pickedDir, { "" }).also {
+            ChatViewModel(db, transport, { "" }, pickedDir, { "" }, tools = testCapabilities().tools).also {
                 store.put("share", it)
                 it.open("conv-1")
             }
