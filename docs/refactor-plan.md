@@ -224,7 +224,7 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 #### 2D · 清理与接入证明
 
 - [x] **S2.11 删除过渡路径并封边界**：依赖 S2.10，高风险。清理 `net/BuiltInTools.kt` 残留、根清单桥、VM 默认旧表和测试直取旧单例；更新 `PackageBoundaryTest`、`CapabilityKernelTest`、`ApiTest`、`LocalToolsContractTest`、`UnitConverterTest`、`TextToolFixture.kt` 及所有引用。将已有测试组装集中到一处，边界扫描也覆盖测试源码的 `features/` 插件实现（测试断言与实现分文件）。保留 `ToolRegistry.empty`、自定义预算和故障注入，禁止测试复制生产表。验收：全仓查调用者无旧工厂/双清单，改名移包反例仍失败，运行时无具体工具分支。跑两模块 JVM 与 `Phase4IntegrationTest`；回退仅恢复桥，不换生产来源。
-- [ ] **S2.12 验证最小接入成本**：依赖 S2.11，低风险。新 `app/src/test/kotlin/app/chatme/features/probe/`，以纯本地字符串计数工具与同包测试为例；只在测试组装清单加一条，使用生产宿主构造、字段投影、`ToolStream`、`executeToolBatch` 与 `writeRounds`。新 `ProbePluginTest` 验发现、开关、错误输入、单次执行、三协议结果关联、撤销及移除后消失；`PackageBoundaryTest` 对样例也执行同一规则。对照 `git diff --name-only`，除样例目录和一处测试清单外不改文件（任务记录除外），Release 不含样例。回退删样例和登记行。
+- [x] **S2.12 验证最小接入成本**：依赖 S2.11，低风险。新 `app/src/test/kotlin/app/chatme/features/probe/`，以纯本地字符串计数工具与同包测试为例；只在测试组装清单加一条，使用生产宿主构造、字段投影、`ToolStream`、`executeToolBatch` 与 `writeRounds`。新 `ProbePluginTest` 验发现、开关、错误输入、单次执行、三协议结果关联、撤销及移除后消失；`PackageBoundaryTest` 对样例也执行同一规则。对照 `git diff --name-only`，除样例目录和一处测试清单外不改文件（任务记录除外），Release 不含样例。回退删样例和登记行。
 
 #### Session 分组
 

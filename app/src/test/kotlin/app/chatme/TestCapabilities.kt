@@ -10,4 +10,5 @@ internal fun testCapabilities(
 ) = CapabilityHost(builtInPlugins(webSearchRunner), skillDescriptors = skills)
 
 internal val testPlugins = listOf<app.chatme.capability.CapabilityPlugin>(
+    app.chatme.features.probe.probePlugin(),
 )
