@@ -183,6 +183,20 @@ class Phase4IntegrationTest {
         assertTrue(app.capabilities.tools.available("web.search"))
     }
 
+    @Test fun changingNativeSearchStopsAnInFlightReply() = runBlocking {
+        store.clearAndJoin()
+        db.providers().upsert(checkNotNull(db.providers().get("p")).copy(kind = "anthropic"))
+        createVm(ToolRegistry.empty)
+        openForSend()
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        withContext(Dispatchers.Main) { vm.editDraft("hello"); vm.send() }
+        assertTrue(body("anthropic").getJSONArray("tools").toString().contains("web_search_20250305"))
+        app.chatme.data.saveWebSearchSettings(db, app.chatme.secure.Keys(context), db.admission.ticket(),
+            app.chatme.core.WebSearchConfig(nativeWebSearch = false), null)
+        assertEquals("stopped", waitFor { !it.sending }.messages.last().status)
+        assertEquals(1, server.requestCount)
+    }
+
     @Test fun searchReadinessFiltersDeclarationsWithoutChangingSelectionOrNativeSearch() = runBlocking {
         store.clearAndJoin()
         db.providers().upsert(checkNotNull(db.providers().get("p")).copy(kind = "anthropic"))
@@ -421,7 +435,7 @@ class Phase4IntegrationTest {
     @Test fun textConflicts() {
         for (other in listOf(fixture.definition.copy(name = "other"), fixture.definition.copy(id = "other"))) {
             assertThrows(IllegalArgumentException::class.java) {
-                ToolRegistry(listOf(fixture.tool, app.chatme.net.LocalTool(other, fixture.tool.prepare)))
+                ToolRegistry(listOf(fixture.tool, app.chatme.net.LocalTool(other, prepare = fixture.tool.prepare)))
             }
         }
     }

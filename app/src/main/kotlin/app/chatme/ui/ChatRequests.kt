@@ -26,6 +26,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
+import app.chatme.data.providerWrites
 import java.io.File
 import java.util.UUID
 import app.chatme.data.ReplyCreation
@@ -131,7 +133,7 @@ internal class ChatRequests(
         } else {
             enabledTools
         }
-        val plan = planChat(model, effort, systemPrompt, params, tools.select(effectiveTools), confirmed, path, attachments,
+        val plan = planChat(model, effort, systemPrompt, params, tools.bindForRequest(effectiveTools), confirmed, path, attachments,
             binding.provider.kind, text, files, skills, skillAccess, nativeWebSearch)
         validateRequest(plan.turns, pickedDir)
         plan
@@ -146,6 +148,7 @@ internal class ChatRequests(
         val input = stateAtClick.draftWrite(id, if (send) stateAtClick.draft else "", if (send) files else null)
         val paths = files.flatMap { it.allLocalPaths() } + stateAtClick.attachments.map { it.localPath }
         val enabled = stateAtClick.enabledTools
+        val generation = db.admission.webGeneration
         val epoch = stateAtClick.restoreEpoch
         pipeline.startReply(id, stateAtClick.currentLeafId, epoch, paths, input.takeIf { send }, {
             updateSession(id) {
@@ -153,7 +156,19 @@ internal class ChatRequests(
                     pending = (it.pending + files).distinctBy { file -> file.path })
             }
         }, onClaim = { state.update { it.copy(sending = true, notice = "") } }) { run ->
-            prepare(run, input.row, files, enabled, epoch).also { it.plan.tools.releaseAfter(run.job) }
+            prepare(run, input.row, files, enabled, epoch).also { prepared ->
+                val plan = prepared.plan
+                plan.tools.releaseAfter(run.job)
+                if (plan.nativeWebSearch != NativeWebSearchWire.NONE || plan.tools.available(TOOL_ID_WEB_SEARCH)) {
+                    providerWrites.withLock {
+                        check(generation == db.admission.webGeneration) { "联网配置已变化，请重新发送" }
+                        run.revokeWeb = {
+                            plan.tools.revoke()
+                            run.job.cancel()
+                        }
+                    }
+                }
+            }
         }
     }
 

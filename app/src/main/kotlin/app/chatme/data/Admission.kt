@@ -11,6 +11,7 @@ import kotlinx.coroutines.NonCancellable
 import java.util.UUID
 
 internal class ReplyRun(val session: String, val leaf: String?, val job: Job) {
+    var revokeWeb: (() -> Unit)? = null // guarded by providerWrites
     val replyId = UUID.randomUUID().toString()
     var visible: MessageEntity? = null
 }
@@ -25,6 +26,13 @@ internal data class PendingDraft(val row: ConversationEntity, val quick: Boolean
 internal class Admission {
     var hasSearchSecret: () -> Boolean = { false }
     @Volatile var searchBlocked = false
+    @Volatile var webGeneration = 0L
+        private set
+
+    fun invalidateWeb() {
+        webGeneration++
+        active.value?.revokeWeb?.invoke()
+    }
     val writes = SessionWrites(this)
     val restored = MutableStateFlow(0L)
     private var writers = 0

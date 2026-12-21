@@ -8,6 +8,7 @@ import app.chatme.core.ListedModel
 import app.chatme.net.Api
 import app.chatme.secure.Keys
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockWebServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -25,6 +26,39 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class Phase2DataTest {
+    @Test fun boundSearchCannotFollowTargetChangesOrLateResponses() = runBlocking {
+        val epoch = db.admission.ticket()
+        val a = app.chatme.core.WebSearchConfig.parse(false, "searxng", "https://a.example.org/")
+        val b = a.copy(endpoint = "https://b.example.org/")
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val count = java.util.concurrent.atomic.AtomicInteger()
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor {
+            count.incrementAndGet()
+            entered.complete(Unit)
+            check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            okhttp3.Response.Builder().request(it.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"results":[]}""".toResponseBody()).build()
+        }.build()
+        val runner = createWebSearchRunner(db, keys, app.chatme.net.PublicWebSearchClient(http))
+        saveWebSearchSettings(db, keys, epoch, a, null)
+        val old = checkNotNull(runner.bind())
+        saveWebSearchSettings(db, keys, epoch, b, null)
+        saveWebSearchSettings(db, keys, epoch, a, null)
+        assertTrue(runCatching { old.search("test", 1) }.exceptionOrNull() is IllegalStateException)
+        assertEquals(0, count.get())
+        val fresh = checkNotNull(runner.bind())
+        val late = async { runCatching { fresh.search("test", 1) } }
+        try {
+            withTimeout(3000) {
+                entered.await()
+                saveWebSearchSettings(db, keys, epoch, a, null, clearSecret = true)
+            }
+        } finally { release.countDown() }
+        assertTrue(late.await().exceptionOrNull() is IllegalStateException)
+        assertEquals(1, count.get())
+    }
+
     @Test fun searchWritesRespectTicketsTargetsAndRoomRollback() = runBlocking {
         val epoch = db.admission.ticket()
         val config = app.chatme.core.WebSearchConfig.parse(true, "tavily", "https://example.org/" + "path/".repeat(20))

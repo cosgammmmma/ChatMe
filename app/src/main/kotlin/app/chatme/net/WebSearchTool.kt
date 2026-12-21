@@ -9,6 +9,7 @@ internal const val TOOL_NAME_WEB_SEARCH = "search_web"
 
 internal fun createWebSearchTool(
     runner: WebSearchRunner,
+    bound: Boolean = false,
 ): LocalTool = LocalTool(
     ToolDefinition(
         id = TOOL_ID_WEB_SEARCH,
@@ -21,6 +22,7 @@ internal fun createWebSearchTool(
         source = CapabilitySource.FIRST_PARTY,
         readOnly = true,
     ),
+    bind = if (bound) null else suspend { runner.bind()?.let { createWebSearchTool(it, bound = true) } },
 ) { args ->
     require(args.map.keys.all { it in setOf("query", "max_results") } && "query" in args.map) {
         "搜索参数无效，仅支持 query 与可选 max_results"

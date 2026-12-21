@@ -83,6 +83,7 @@ private suspend fun <T> AppDb.changeProvider(action: suspend () -> T) = admissio
 }
 
 internal suspend fun resetKeys(db: AppDb, keys: Keys) = db.changeProvider {
+    db.admission.invalidateWeb()
     db.admission.keyEpoch++
     withContext(Dispatchers.IO + NonCancellable) { keys.reset() }
     db.admission.searchBlocked = false

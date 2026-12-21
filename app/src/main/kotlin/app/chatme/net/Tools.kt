@@ -45,7 +45,8 @@ internal data class ToolDefinition(
 
 /** Preparation is pure. Capture only validated immutable inputs for the approved operation. */
 internal class PreparedTool(val preview: String, val execute: suspend () -> String)
-internal class LocalTool(val definition: ToolDefinition, val prepare: (Json.Obj) -> PreparedTool) {
+internal class LocalTool(val definition: ToolDefinition, val bind: (suspend () -> LocalTool?)? = null,
+                         val prepare: (Json.Obj) -> PreparedTool) {
     private val invalidated = kotlinx.coroutines.CompletableDeferred<Unit>()
     val revoked get() = invalidated.isCompleted
     fun revoke() { invalidated.complete(Unit) }
@@ -78,8 +79,18 @@ class ToolRegistry internal constructor(
         require(selected.size == ids.size) { "工具未注册" }
         // Only the host catalog supplies templates. Subsets and injected registries keep run identity.
         check(selected.none { it.revoked }) { "工具已失效" }
-        val handles = if (catalog) selected.map { LocalTool(it.definition, it.prepare) } else selected
+        val handles = if (catalog) selected.map { LocalTool(it.definition, it.bind, it.prepare) } else selected
         return ToolRegistry(handles, budget, requestOwned = catalog || requestOwned)
+    }
+
+    internal suspend fun bindForRequest(ids: Set<String>): ToolRegistry {
+        val selected = select(ids)
+        if (selected.byName.values.none { it.bind != null }) return selected
+        val bound = selected.byName.values.mapNotNull { tool ->
+            val bind = tool.bind ?: return@mapNotNull tool
+            bind()?.also { check(it.definition == tool.definition) }
+        }
+        return ToolRegistry(bound, budget, requestOwned = selected.requestOwned)
     }
 
     internal fun releaseAfter(run: kotlinx.coroutines.Job) {

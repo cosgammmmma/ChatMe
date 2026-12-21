@@ -123,16 +123,16 @@ class WebCapabilitiesTest {
         }
         val searchClient = PublicWebSearchClient(client)
 
-        val tavilyHits = searchClient.search(WebSearchConfig.parse(true, "tavily", ""), "chatme", 3) { "tvly-secret-123" }
+        val tavilyHits = searchClient.search(WebSearchConfig.parse(true, "tavily", ""), "chatme", 3) { it("tvly-secret-123") }
         assertEquals("Bearer tvly-secret-123", capturedAuth)
         assertEquals(listOf(WebSearchResult("Tavily Hit", hitUrl, "Summary")), tavilyHits)
 
-        val serperHits = searchClient.search(WebSearchConfig.parse(true, "serper", ""), "chatme", 3) { "serper-secret-456" }
+        val serperHits = searchClient.search(WebSearchConfig.parse(true, "serper", ""), "chatme", 3) { it("serper-secret-456") }
         assertEquals("serper-secret-456", capturedAuth)
         assertEquals(listOf(WebSearchResult("Serper Hit", hitUrl, "Snippet")), serperHits)
 
         val searxCfg = WebSearchConfig.parse(true, "searxng", makeUrl("https", "example.org", ""))
-        val searxHits = searchClient.search(searxCfg, "chatme", 3) { null }
+        val searxHits = searchClient.search(searxCfg, "chatme", 3) { it(null) }
         assertEquals(listOf(WebSearchResult("SearX Hit", hitUrl, "Local")), searxHits)
 
         // Secret must be scrubbed if echoed in an exception.
@@ -143,7 +143,7 @@ class WebCapabilitiesTest {
                     WebSearchConfig.parse(true, "tavily", ""),
                     "chatme",
                     3,
-                ) { "tvly-secret-999" }
+                ) { it("tvly-secret-999") }
             }
         }
         assertFalse(err.message.orEmpty().contains("tvly-secret-999"))

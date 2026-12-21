@@ -75,6 +75,7 @@ internal suspend fun saveWebSearchSettings(
                 require(loadWebSearchConfig(db).target == config.target) { "更换目标须重新填写密钥或先清除旧密钥" }
                 searchSecret(db, keys, config)
             }
+            if (replacing || loadWebSearchConfig(db) != config) db.admission.invalidateWeb()
             try {
                 if (replacing) keys.replaceSearch(WEB_SEARCH_SECRET_SLOT, if (clearSecret) null else cleanedSecret,
                     if (clearSecret) null else config.target)
@@ -101,12 +102,25 @@ internal fun createWebSearchRunner(
     db: AppDb,
     keys: Keys,
     client: PublicWebSearchClient = PublicWebSearchClient(),
-): WebSearchRunner = WebSearchRunner { query, maxResults ->
-    val config = loadWebSearchConfig(db)
-    client.search(config, query, maxResults) {
-        withContext(Dispatchers.IO) { providerWrites.withLock {
-            check(loadWebSearchConfig(db) == config) { "搜索配置已变化" }
-            searchSecret(db, keys, config)
+): WebSearchRunner = object : WebSearchRunner {
+    override suspend fun search(query: String, maxResults: Int) = error("搜索尚未绑定")
+
+    override suspend fun bind(): WebSearchRunner? = withContext(Dispatchers.IO) {
+        val ticket = db.admission.ticket()
+        db.admission.write(ticket) { providerWrites.withLock {
+            val generation = db.admission.webGeneration
+            val config = loadWebSearchConfig(db)
+            if (!config.isSearchApiReady(searchSecret(db, keys, config) != null)) return@withLock null
+            WebSearchRunner { query, maxResults ->
+                val hits = client.search(config, query, maxResults) { enqueue ->
+                    db.admission.write(ticket) { providerWrites.withLock {
+                        check(generation == db.admission.webGeneration && loadWebSearchConfig(db) == config) { "搜索授权已变化" }
+                        enqueue(searchSecret(db, keys, config))
+                    } }
+                }
+                check(generation == db.admission.webGeneration && db.admission.ticket() == ticket) { "搜索授权已变化" }
+                hits
+            }
         } }
     }
 }

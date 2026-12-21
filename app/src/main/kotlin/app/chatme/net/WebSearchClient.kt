@@ -10,6 +10,11 @@ import app.chatme.core.parseTavilyResults
 import app.chatme.core.validatePublicHttpsUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -19,6 +24,7 @@ import java.io.IOException
 
 fun interface WebSearchRunner {
     suspend fun search(query: String, maxResults: Int): List<WebSearchResult>
+    suspend fun bind(): WebSearchRunner? = this
 }
 
 private val SEARCH_JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
@@ -35,24 +41,20 @@ class PublicWebSearchClient(
         config: WebSearchConfig,
         query: String,
         maxResults: Int = 5,
-        authProvider: suspend () -> String?,
+        admit: suspend ((String?) -> Unit) -> Unit,
     ): List<WebSearchResult> = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim()
         require(cleanQuery.isNotEmpty() && cleanQuery.length <= 256) { "搜索关键词为空或过长" }
         require(config.backend != WebSearchBackend.NONE) { "尚未在高级设置中配置搜索服务" }
         val limit = maxResults.coerceIn(1, 8)
         val endpoint = validatePublicHttpsUrl(config.resolvedEndpoint)
-        val auth = authProvider()?.trim()?.takeIf { it.isNotEmpty() }
-        if (config.backend.requiresSecret && auth == null) {
-            error("尚未配置 ${config.backend.label} 密钥，请在高级设置中填写")
-        }
 
         val safeClient = client.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
 
-        val request = when (config.backend) {
+        fun request(auth: String?): Request = when (config.backend) {
             WebSearchBackend.TAVILY -> {
                 val payload = Json.Obj(
                     linkedMapOf(
@@ -102,8 +104,7 @@ class PublicWebSearchClient(
             WebSearchBackend.NONE -> error("尚未配置搜索服务")
         }
 
-        try {
-            safeClient.newCall(request).execute().use { response ->
+        fun read(response: okhttp3.Response): List<WebSearchResult> {
                 if (response.code in 300..399) {
                     throw IOException("搜索服务返回重定向（HTTP ${response.code}），已拒绝跳转")
                 }
@@ -111,18 +112,42 @@ class PublicWebSearchClient(
                     throw IOException("搜索服务请求失败（HTTP ${response.code}）")
                 }
                 val body = readLimitedUtf8(response, MAX_SEARCH_RESPONSE_BYTES)
-                when (config.backend) {
+                return when (config.backend) {
                     WebSearchBackend.TAVILY -> parseTavilyResults(body, limit)
                     WebSearchBackend.SERPER -> parseSerperResults(body, limit)
                     WebSearchBackend.SEARXNG -> parseSearxngResults(body, limit)
                     WebSearchBackend.NONE -> emptyList()
                 }
+        }
+        coroutineScope {
+            suspendCancellableCoroutine { continuation ->
+                launch {
+                    try {
+                        admit { auth ->
+                            check(!config.backend.requiresSecret || !auth.isNullOrBlank()) { "搜索密钥不可用" }
+                            val call = safeClient.newCall(request(auth))
+                            continuation.invokeOnCancellation { call.cancel() }
+                            if (continuation.isActive) call.enqueue(object : okhttp3.Callback {
+                                override fun onFailure(call: okhttp3.Call, e: IOException) {
+                                    continuation.resumeWithException(IOException("搜索服务请求失败"))
+                                }
+
+                                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                                    val hits = try {
+                                        response.use(::read)
+                                    } catch (e: Exception) {
+                                        continuation.resumeWithException(IOException("搜索服务响应无效"))
+                                        return
+                                    }
+                                    continuation.resume(hits)
+                                }
+                            })
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        continuation.cancel(e)
+                    }
+                }
             }
-        } catch (e: Exception) {
-            if (auth != null && e.message?.contains(auth) == true) {
-                throw IOException("搜索服务请求失败")
-            }
-            throw e
         }
     }
 }
