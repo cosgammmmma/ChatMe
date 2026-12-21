@@ -1,10 +1,13 @@
-package app.chatme.net
+package app.chatme.features.localtools
 
 import app.chatme.core.LocalDateTimeEngine
 import app.chatme.core.RiskLevel
+import app.chatme.net.LocalTool
+import app.chatme.net.PreparedTool
+import app.chatme.net.ToolDefinition
 import java.time.Clock
 
-internal fun createDateTimeTool(clock: Clock = Clock.systemDefaultZone()): LocalTool = LocalTool(
+internal fun createDateTimeTool(clock: Clock): LocalTool = LocalTool(
     ToolDefinition(
         id = "local.datetime",
         name = "date_time",
@@ -17,5 +20,3 @@ internal fun createDateTimeTool(clock: Clock = Clock.systemDefaultZone()): Local
     val prepared = LocalDateTimeEngine.prepare(args, clock)
     PreparedTool(prepared.preview) { prepared.execute() }
 }
-
-internal val dateTimeTool: LocalTool = createDateTimeTool()

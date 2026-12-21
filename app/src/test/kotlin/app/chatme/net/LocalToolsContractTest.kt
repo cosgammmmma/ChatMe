@@ -2,6 +2,7 @@ package app.chatme.net
 
 import app.chatme.core.Json
 import app.chatme.core.RiskLevel
+import app.chatme.features.localtools.localToolsPlugin
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
@@ -12,6 +13,13 @@ import org.junit.Test
 
 class LocalToolsContractTest {
     private val builtInTools = app.chatme.builtInCapabilities().tools
+
+    @Test fun localPluginContributesTheFourReadOnlyToolsInOrder() {
+        val definitions = localToolsPlugin().tools.map { it.definition }
+        assertEquals(listOf("calculator", "local.units", "local.datetime", "local.checklist"), definitions.map { it.id })
+        assertEquals(definitions, builtInTools.definitions.take(4))
+        assertTrue(definitions.all { it.readOnly && it.defaultEnabled && it.riskLevel == RiskLevel.SAFE_LOCAL })
+    }
 
     @Test fun calculatorExpressionModeEvaluatesAndReplaysCleanlyAcrossProtocols() = runBlocking {
         val tools = builtInTools.select(setOf("calculator"))
@@ -40,7 +48,7 @@ class LocalToolsContractTest {
 
     @Test fun dateTimeToolSupportsAllActionsWithInjectedClockAndOneShotExecution(): Unit = runBlocking {
         val fixedClock = Clock.fixed(Instant.parse("2026-12-20T07:00:00Z"), ZoneId.of("Asia/Shanghai"))
-        val registry = ToolRegistry(listOf(createDateTimeTool(fixedClock)))
+        val registry = ToolRegistry(localToolsPlugin(fixedClock).tools).select(setOf("local.datetime"))
         val def = registry.definitions.single()
         assertEquals("local.datetime", def.id)
         assertEquals(RiskLevel.SAFE_LOCAL, def.riskLevel)

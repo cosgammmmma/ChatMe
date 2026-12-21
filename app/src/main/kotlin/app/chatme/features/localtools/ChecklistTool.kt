@@ -1,7 +1,10 @@
-package app.chatme.net
+package app.chatme.features.localtools
 
 import app.chatme.core.LocalChecklistEngine
 import app.chatme.core.RiskLevel
+import app.chatme.net.LocalTool
+import app.chatme.net.PreparedTool
+import app.chatme.net.ToolDefinition
 
 internal val checklistTool: LocalTool = LocalTool(
     ToolDefinition(

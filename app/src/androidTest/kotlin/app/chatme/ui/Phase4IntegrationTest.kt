@@ -658,7 +658,7 @@ class Phase4IntegrationTest {
     @Test fun fourthCalculationIsBlocked() = runBlocking {
         store.clearAndJoin()
         val tightRegistry = ToolRegistry(
-            listOf(app.chatme.net.calculator),
+            listOf(fixture.calculator),
             app.chatme.core.CapabilityBudget(softStepBudget = 2, maxSteps = 3),
         )
         createVm(tightRegistry)

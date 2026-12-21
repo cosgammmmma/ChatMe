@@ -1,6 +1,5 @@
 package app.chatme.features.localtools
 
-import app.chatme.capability.CapabilityPlugin
 import app.chatme.core.Json
 import app.chatme.core.LocalUnitConverter
 import app.chatme.core.RiskLevel
@@ -10,13 +9,11 @@ import app.chatme.net.ToolDefinition
 import app.chatme.net.encoded
 import app.chatme.net.string
 
-internal fun localToolsPlugin(): CapabilityPlugin = CapabilityPlugin("localtools", listOf(unitConverter))
-
 private val unitField = LocalUnitConverter.canonicalUnits.joinToString(",", """{"type":"string","enum":[""", "]}") {
     Json.Str(it).encoded()
 }
 
-private val unitConverter = LocalTool(
+internal val unitConverter = LocalTool(
     ToolDefinition(
         "local.units",
         "convert_units",

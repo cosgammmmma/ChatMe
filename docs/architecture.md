@@ -20,7 +20,7 @@
 | `domain/` | 与 UI 解耦的纯规划与上下文构建（`ChatPlanning`、`ContextBuilder`） | 不依赖 Compose 或具体 UI 控件 |
 | `data/` | Room、事务、写准入、文件、备份恢复、设置与传输适配 | 不反向依赖 UI；`data → net` 仅限白名单 |
 | `net/` / `secure/` | 三协议 API、工具协议、内置工具 / 加密凭据 | 不依赖 UI；`net` 不反向依赖 `data` 或 `secure` |
-| `capability/` / `features/localtools/` | `CapabilityHost` 校验清单并派生目录和执行索引；`UnitConverter.kt` 适配单位换算 | 仅根清单 `BuiltInCapabilities.kt` 引用能力包，其余五项沿用 `net/` 定义 |
+| `capability/` / `features/localtools/` | `CapabilityHost` 校验清单并派生目录和执行索引；`LocalTools.kt` 按序注册计算器、单位换算、日期时间、清单 | 生产仅根清单 `BuiltInCapabilities.kt` 引用能力包，网页抓取与搜索沿用 `net/` 定义 |
 | `documents/` | PDF / DOCX 解析与离线 OCR 管线 | 仅通过受控接口交付提取文本与页面图 |
 | `skills/` | 技能库存储、内置 `SKILL.md` 加载与管理 | 聊天只扩展请求副本，不授予工具权限 |
 
