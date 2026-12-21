@@ -325,8 +325,19 @@ internal class ChatPipeline(
             }
             try {
                 var completedSteps = 0
+                var roundIndex = 1
+                val maxSteps = target.tools.budget.maxSteps
                 var budgetWarned = false
+                fun setLoopPhase(phase: app.chatme.data.LoopPhase) {
+                    pending.run.loopStatus.value = pending.run.loopStatus.value.copy(
+                        phase = phase,
+                        roundIndex = roundIndex,
+                        completedSteps = completedSteps,
+                        maxSteps = maxSteps,
+                    )
+                }
                 while (true) {
+                    setLoopPhase(app.chatme.data.LoopPhase.PLANNING)
                     var requestedCalls: List<Pair<ToolCall, String?>> = emptyList()
                     val roundTurns = target.turnsForRound()
                     val budget = if (rounds.isEmpty()) target.params.maxTokens else withContext(Dispatchers.Default) {
@@ -334,6 +345,7 @@ internal class ChatPipeline(
                     }
                     val previous = usageRef.get()
                     var started = false
+                    var deliveringSet = false
                     val text = adapter.stream(
                         binding, target.model, roundTurns, target.effort,
                         onReasoningDelta = { piece ->
@@ -359,17 +371,25 @@ internal class ChatPipeline(
                             usageRef.set(ChatUsage())
                         },
                         onDelta = { piece ->
+                            if (!deliveringSet && piece.isNotEmpty()) {
+                                deliveringSet = true
+                                setLoopPhase(app.chatme.data.LoopPhase.DELIVERING)
+                            }
                             full.append(piece)
                             if (firstToken.compareAndSet(true, false)) launch { flushUi() } else uiDirty.set(true)
                         },
                     )
-                    if (requestedCalls.isEmpty()) break
+                    if (requestedCalls.isEmpty()) {
+                        setLoopPhase(app.chatme.data.LoopPhase.DELIVERING)
+                        break
+                    }
                     val existingIds = rounds.flatMapTo(hashSetOf()) { round -> round.entries.map { it.result.call.id } }
                     val batchIds = HashSet<String>()
                     for ((call, _) in requestedCalls) {
                         check(call.id !in existingIds && batchIds.add(call.id)) { "工具调用 ID 重复" }
                     }
                     ensureActive()
+                    setLoopPhase(app.chatme.data.LoopPhase.EXECUTING)
                     val outcome = executeToolBatch(
                         calls = requestedCalls,
                         tools = target.tools,
@@ -403,6 +423,8 @@ internal class ChatPipeline(
                     ensureActive()
                     if (outcome.allBudgetBlocked && budgetWarned) {
                         full.append("\n\n（已达到本次回复工具调用上限，已停止继续调用。）")
+                        setLoopPhase(app.chatme.data.LoopPhase.DELIVERING)
+                        saveCheckpoint()
                         break
                     }
                     if (outcome.allBudgetBlocked) budgetWarned = true
@@ -417,8 +439,10 @@ internal class ChatPipeline(
                     )
                     if (text.isNotBlank()) full.append("\n\n")
                     val softNotice = if (outcome.softBudgetReached && !outcome.allBudgetBlocked) {
-                        "已接近工具步数预算（$completedSteps/${target.tools.budget.maxSteps}）"
+                        "已接近工具步数预算（$completedSteps/$maxSteps）"
                     } else null
+                    roundIndex++
+                    setLoopPhase(app.chatme.data.LoopPhase.PLANNING)
                     publish(sessionKey, pending.run.visible, softNotice)
                     saveCheckpoint()
                 }

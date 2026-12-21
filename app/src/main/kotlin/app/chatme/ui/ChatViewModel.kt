@@ -114,7 +114,28 @@ class ChatViewModel internal constructor(
             }
         }
         viewModelScope.launch {
-            activeRun.collect { run -> _state.update { it.copy(sending = run != null) } }
+            var statusJob: kotlinx.coroutines.Job? = null
+            activeRun.collect { run ->
+                statusJob?.cancel()
+                if (run == null) {
+                    _state.update { it.copy(sending = false, activeRunSession = null, loopStatus = null) }
+                } else {
+                    _state.update { current ->
+                        current.copy(
+                            sending = true,
+                            activeRunSession = run.session,
+                            loopStatus = run.loopStatus.value.takeIf { current.sessionKey == run.session },
+                        )
+                    }
+                    statusJob = viewModelScope.launch {
+                        run.loopStatus.collect { status ->
+                            _state.update { current ->
+                                current.copy(loopStatus = status.takeIf { current.sessionKey == run.session })
+                            }
+                        }
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             db.admission.approval.collect { prompt ->

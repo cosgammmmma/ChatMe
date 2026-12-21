@@ -10,10 +10,26 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.NonCancellable
 import java.util.UUID
 
+enum class LoopPhase {
+    PLANNING,
+    EXECUTING,
+    STEERED,
+    DELIVERING,
+}
+
+data class LoopStatus(
+    val phase: LoopPhase = LoopPhase.PLANNING,
+    val roundIndex: Int = 1,
+    val completedSteps: Int = 0,
+    val maxSteps: Int = 12,
+    val queuedSteers: Int = 0,
+)
+
 internal class ReplyRun(val session: String, val leaf: String?, val job: Job) {
     var revokeWeb: (() -> Unit)? = null // guarded by providerWrites
     val replyId = UUID.randomUUID().toString()
     var visible: MessageEntity? = null
+    val loopStatus = MutableStateFlow(LoopStatus())
 }
 
 internal class Approval(val run: ReplyRun, val call: ToolCall) {

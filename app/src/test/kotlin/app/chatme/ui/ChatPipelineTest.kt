@@ -404,4 +404,61 @@ class ChatPipelineTest {
             assertTrue(publishedError.orEmpty().contains("技能中心已停用"))
         }
     }
+
+    @Test fun loopStatusTracksPhasesRoundsAndCheckpointsAcrossToolContinuation(): Unit = runBlocking {
+        withTimeout(5000) {
+            val phases = mutableListOf<app.chatme.data.LoopStatus>()
+            val toolReady = CompletableDeferred<Unit>()
+            val toolRelease = CompletableDeferred<Unit>()
+            val stepTool = LocalTool(
+                ToolDefinition("local.step", "run_step", "执行步骤", "step", """{"type":"object","properties":{}}""", readOnly = true),
+            ) {
+                PreparedTool("步骤预览") {
+                    toolReady.complete(Unit)
+                    toolRelease.await()
+                    "step-ok"
+                }
+            }
+            val reg = ToolRegistry(listOf(stepTool))
+            var round = 0
+            val stagedTransport = object : ModelTransport {
+                override suspend fun bind(id: String, ticket: Long) = binding
+                override suspend fun checkCurrent(binding: Binding, model: ModelEntity) = Unit
+                override suspend fun stream(
+                    binding: Binding, model: ModelEntity, messages: List<ChatTurn>, effort: String, options: ChatOptions,
+                    onUsage: (ChatUsage) -> Unit, onReasoningDelta: (String) -> Unit, onDelta: (String) -> Unit, beforeSend: () -> Unit,
+                ): String {
+                    round++
+                    beforeSend()
+                    store.admission.active.value?.loopStatus?.value?.let { phases += it }
+                    return if (round == 1) {
+                        options.onTools?.invoke(listOf(options.tools.parse("s1", "run_step", Json.Obj(emptyMap())) to null))
+                        ""
+                    } else {
+                        onDelta("最终答复")
+                        store.admission.active.value?.loopStatus?.value?.let { phases += it }
+                        "最终答复"
+                    }
+                }
+            }
+
+            val pipeline = ChatPipeline(store, stagedTransport, this, { _, _, _ -> })
+            assertTrue(start(pipeline, plan.copy(tools = reg)))
+            toolReady.await()
+            val run = checkNotNull(store.admission.active.value)
+            assertEquals(app.chatme.data.LoopPhase.EXECUTING, run.loopStatus.value.phase)
+            assertEquals(1, run.loopStatus.value.roundIndex)
+            assertTrue(store.rows.last().history().any { it.id == "s1" && it.status == STEP_STATUS_RUNNING })
+            toolRelease.complete(Unit)
+            run.job.join()
+
+            assertEquals("complete", store.rows.last().status)
+            assertEquals(app.chatme.data.LoopPhase.DELIVERING, run.loopStatus.value.phase)
+            assertEquals(2, run.loopStatus.value.roundIndex)
+            assertEquals(1, run.loopStatus.value.completedSteps)
+            assertTrue(phases.any { it.phase == app.chatme.data.LoopPhase.PLANNING && it.roundIndex == 1 })
+            assertTrue(phases.any { it.phase == app.chatme.data.LoopPhase.PLANNING && it.roundIndex == 2 && it.completedSteps == 1 })
+            assertTrue(phases.any { it.phase == app.chatme.data.LoopPhase.DELIVERING && it.roundIndex == 2 })
+        }
+    }
 }

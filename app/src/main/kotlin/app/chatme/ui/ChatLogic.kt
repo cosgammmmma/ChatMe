@@ -63,6 +63,8 @@ data class ChatState(
     // A fresh projection is created on open/newChat, even when reopening the same ID.
     val sessionInstance: Any = Any(),
     val skillSelection: SkillSelection? = null,
+    val activeRunSession: String? = null,
+    val loopStatus: app.chatme.data.LoopStatus? = null,
 ) {
     /** Unified single-target view of the current model selection. */
     val modelTarget: ModelTarget
