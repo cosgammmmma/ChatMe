@@ -219,7 +219,7 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 #### 2C · 技能与设置消费
 
 - [x] **S2.9 接入静态技能与动态库**：依赖 S2.8，高风险。将 `skills/BuiltInSkills.kt` 六项规格移至新 `features/skills/`，改 `BuiltInCapabilities.kt`、`CapabilityHost.kt`、`ChatMeApp.kt`、`SkillManager.kt`、`ui/SkillSelection.kt`；资产读取留宿主，技能规格值放中立契约包，避免 `features → skills`。从唯一规格加载一次，目录消费同一状态对象；无第二份启用表。`SkillFormatTest`、`SkillMatcherTest`、`SkillManagerTest`、`SkillSelectionTest`、`SkillIntegrationTest`、`ChatViewModelTest` 验六内置两示例、配额、重名升级、暂停/重导、重启、备份合并、试用隔离、逐轮失效及原文不污染；坏资产/库可诊断。无 `activate_skill`。回退原规格加载，用户文件原样可读。
-- [ ] **S2.10 工具开关由声明派生**：依赖 S2.9，中风险。新 `ui/ToolSettingsFields.kt`，改 `CapabilityHost.kt`、`Root.kt`、`SettingsScreen.kt`、`AdvancedSettingsPane.kt` 的投影传递，沿原 `toggleTool`。仅 Boolean，复用现有行样式和状态，不重写搜索、服务商或技能页面。`CapabilityHostTest`、`RestorePageTest`、`ChatViewModelTest` 验字段地址冲突、顺序、旋转、切换重置、忙时拒绝、搜索未就绪不改变显式选择。回退原 definitions 渲染，无存储回滚。
+- [x] **S2.10 工具开关由声明派生**：依赖 S2.9，中风险。新 `ui/ToolSettingsFields.kt`，改 `CapabilityHost.kt`、`Root.kt`、`SettingsScreen.kt`、`AdvancedSettingsPane.kt` 的投影传递，沿原 `toggleTool`。仅 Boolean，复用现有行样式和状态，不重写搜索、服务商或技能页面。`CapabilityHostTest`、`RestorePageTest`、`ChatViewModelTest` 验字段地址冲突、顺序、旋转、切换重置、忙时拒绝、搜索未就绪不改变显式选择。回退原 definitions 渲染，无存储回滚。
 
 #### 2D · 清理与接入证明
 

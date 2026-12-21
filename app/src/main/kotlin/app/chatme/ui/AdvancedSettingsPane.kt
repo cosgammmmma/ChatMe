@@ -29,7 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.chatme.ChatMeApp
@@ -64,7 +63,7 @@ internal fun AdvancedSettingsPane(
     allRouteCases: List<RouteCaseEntity>,
     advancedSection: Int,
     onAdvancedSectionChange: (Int) -> Unit,
-    tools: List<app.chatme.net.ToolDefinition>,
+    tools: List<app.chatme.capability.ToolSettingField>,
     enabledTools: Set<String>,
     toolToggleEnabled: Boolean,
     onToggleTool: (String) -> Unit,
@@ -414,7 +413,7 @@ private fun AdvancedParamsAndWebTab(app: ChatMeApp) {
 
 @Composable
 private fun AdvancedToolsAndSkillsTab(
-    tools: List<app.chatme.net.ToolDefinition>,
+    tools: List<app.chatme.capability.ToolSettingField>,
     enabledTools: Set<String>,
     toolToggleEnabled: Boolean,
     onToggleTool: (String) -> Unit,
@@ -436,30 +435,7 @@ private fun AdvancedToolsAndSkillsTab(
         if (tools.isEmpty()) {
             Text("当前未加载内置工具列表。", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            tools.forEach { tool ->
-                val enabled = tool.id in enabledTools
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(tool.label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            tool.description,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Switch(
-                        checked = enabled,
-                        onCheckedChange = { onToggleTool(tool.id) },
-                        enabled = toolToggleEnabled,
-                    )
-                }
-            }
+            ToolSettingsFields(tools, enabledTools, toolToggleEnabled, onToggleTool)
         }
 
         HorizontalDivider(Modifier.padding(vertical = 8.dp))

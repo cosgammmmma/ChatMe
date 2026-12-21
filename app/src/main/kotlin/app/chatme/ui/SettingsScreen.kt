@@ -48,7 +48,7 @@ internal fun SettingsScreen(
     restore: suspend (RestorePreview, ConflictChoice?) -> BackupSummary,
     initialTab: Int = SETTINGS_TAB_APPEARANCE,
     initialAdvancedSection: Int = ADVANCED_SECTION_PARAMS_WEB,
-    tools: List<app.chatme.net.ToolDefinition> = emptyList(),
+    tools: List<app.chatme.capability.ToolSettingField> = emptyList(),
     enabledTools: Set<String> = emptySet(),
     toolToggleEnabled: Boolean = true,
     onToggleTool: (String) -> Unit = {},

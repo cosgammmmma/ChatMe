@@ -120,9 +120,9 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                     initialTab = settingsInitialTab,
                     initialAdvancedSection = settingsAdvancedSection,
                     restore = vm::restoreBackup,
-                    tools = vm.tools.definitions,
+                    tools = app.capabilities.fields,
                     enabledTools = state.enabledTools,
-                    toolToggleEnabled = !state.sending && !state.loading,
+                    toolToggleEnabled = run == null && !state.sending && !state.loading,
                     onToggleTool = { id -> dispatch { vm.toggleTool(id) } },
                     onSkills = {
                         skillsFromChat = false

@@ -42,6 +42,7 @@ class CapabilityHostTest {
         val host = CapabilityHost(listOf(local, CapabilityPlugin("other", others)))
         val expected = (listOf(units) + others).map { it.definition }
         assertEquals(expected, host.tools.definitions)
+        assertEquals(expected.map { ToolSettingField(it.id, it.label, it.description) }, host.fields)
         assertEquals(expected.map { it.descriptor }, host.capabilities.all())
     }
 

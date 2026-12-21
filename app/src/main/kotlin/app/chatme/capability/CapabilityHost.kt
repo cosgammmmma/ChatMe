@@ -18,12 +18,15 @@ internal class CapabilityPlugin(val id: String, tools: List<LocalTool>, val skil
     }
 }
 
+internal data class ToolSettingField(val id: String, val label: String, val description: String)
+
 internal class CapabilityHost(
     plugins: List<CapabilityPlugin>,
     nonToolDescriptors: List<CapabilityDescriptor> = emptyList(),
     private val skillDescriptors: () -> List<CapabilityDescriptor> = { emptyList() },
 ) {
     val tools: ToolRegistry
+    val fields: List<ToolSettingField>
     val specs = plugins.flatMap { it.skills }
     private val staticDescriptors: List<CapabilityDescriptor>
     val capabilities get() = CapabilityRegistry(staticDescriptors + skillDescriptors())
@@ -53,6 +56,7 @@ internal class CapabilityHost(
             capabilityIds.claim("能力 ID", descriptor.id, "${descriptor.kind}[$index]")
         }
         tools = ToolRegistry(entries, catalog = true)
+        fields = tools.definitions.map { ToolSettingField(it.id, it.label, it.description) }
         staticDescriptors = tools.definitions.map { it.descriptor } + nonToolDescriptors
     }
 }

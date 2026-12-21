@@ -384,6 +384,30 @@ class RestorePageTest {
         }
     }
 
+    @Test fun toolFieldFollowsWindowAcrossRecreation() = page {
+        val fields = app.capabilities.fields
+        val field = fields.single { it.id == "local.units" }
+        suspend fun display() = show {
+            val state by vm.state.collectAsState()
+            androidx.compose.foundation.layout.Column {
+                ToolSettingsFields(fields, state.enabledTools, !state.loading, vm::toggleTool)
+            }
+        }
+        display()
+        click(button(field.label))
+        assertFalse(field.id in vm.state.value.enabledTools)
+        window.recreate()
+        window.onActivity { activity = it; assertSame(vm, ViewModelProvider(it)[ChatViewModel::class.java]) }
+        display()
+        find(field.label) { c ->
+            c.getOrNull(SemanticsProperties.ToggleableState)?.takeIf {
+                it == androidx.compose.ui.state.ToggleableState.Off && c.getOrNull(SemanticsProperties.Text)?.any { t -> t.text == field.label } == true
+            }
+        }
+        click(button(field.label))
+        assertTrue(field.id in vm.state.value.enabledTools)
+    }
+
     @Test fun documentResultSurvivesActivityRecreation() = page {
         val file = File.createTempFile("recreate", ".txt", context.cacheDir).apply { writeText("selected") }
         try {
