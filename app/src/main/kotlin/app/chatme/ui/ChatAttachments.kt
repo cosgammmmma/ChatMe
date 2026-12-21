@@ -1,6 +1,9 @@
 package app.chatme.ui
 
 import app.chatme.core.Cap
+import app.chatme.core.MAX_SHARED_FILES
+import app.chatme.core.mergeSharedDraft
+import app.chatme.core.normalizeSharePayload
 import app.chatme.documents.*
 
 import android.content.Context
@@ -20,21 +23,57 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-internal class ChatAttachmentManager(
+internal class AttachmentController(
     private val db: AppDb,
     private val pickedDir: File,
     private val ocr: suspend (Bitmap) -> String,
     private val afterDocxScan: suspend () -> Unit,
     private val scope: CoroutineScope,
-    private val writes: app.chatme.data.SessionWrites,
     private val state: MutableStateFlow<ChatState>,
-    private val inputs: MutableMap<String, SessionInput>,
-    private val deletedSessions: Set<String>,
+    private val inputs: Map<String, SessionInput>,
+    private val isSendingSession: (String) -> Boolean,
+    private val openBlankDraft: (resume: () -> Unit) -> Boolean,
+    private val editDraft: (String) -> Unit,
     private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
     private val notice: (String, String) -> Unit,
     private val saveInput: suspend (String, ChatState, SessionInput) -> Unit,
 ) {
+    private val writes = db.admission.writes
+    private val deletedSessions = db.admission.deleted
     private var imports = 0
+
+    fun receiveShare(context: Context, share: IncomingShare) {
+        val snapshot = state.value
+        if (!db.admission.ready || db.admission.restoring || snapshot.recovering || snapshot.loading) return
+        val normalized = try {
+            normalizeSharePayload(
+                mode = share.mode,
+                declaredMime = share.declaredMime,
+                subject = share.subject,
+                text = share.text,
+                rawUris = share.uris,
+            )
+        } catch (e: IllegalArgumentException) {
+            notice(snapshot.sessionKey, "无法导入分享内容：${e.message}")
+            return
+        }
+
+        val needsNewSession = isSendingSession(snapshot.sessionKey) ||
+            snapshot.messages.isNotEmpty() ||
+            snapshot.pending.size + normalized.uris.size > MAX_SHARED_FILES
+        if (needsNewSession && !openBlankDraft { receiveShare(context, share) }) return
+
+        val target = state.value
+        if (normalized.text.isNotEmpty()) {
+            editDraft(mergeSharedDraft(target.draft, normalized.text))
+        }
+        if (normalized.uris.isNotEmpty()) {
+            importFiles(target.sessionKey, context, normalized.uris.map(Uri::parse), image = false, fallbackMime = normalized.declaredMime)
+        }
+        if (normalized.warnings.isNotEmpty()) {
+            notice(target.sessionKey, normalized.warnings.joinToString("；"))
+        }
+    }
 
     private fun currentVision(): Cap = when (state.value.model?.vision) {
         "YES" -> Cap.YES

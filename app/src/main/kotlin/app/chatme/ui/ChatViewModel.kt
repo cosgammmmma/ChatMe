@@ -1,8 +1,5 @@
 package app.chatme.ui
 
-import app.chatme.core.MAX_SHARED_FILES
-import app.chatme.core.mergeSharedDraft
-import app.chatme.core.normalizeSharePayload
 import app.chatme.documents.*
 import app.chatme.data.ProviderAdapter
 
@@ -111,16 +108,24 @@ class ChatViewModel internal constructor(
     private val inputs = mutableMapOf<String, SessionInput>()
     private val deletedSessions = db.admission.deleted
 
-    private val attachments = ChatAttachmentManager(
+    private val streamer = ChatPipeline(app.chatme.data.RoomReplyStore(db), adapter, viewModelScope,
+        replyProjection(db.admission), afterReplyCommit)
+    private val attachments = AttachmentController(
         db = db,
         pickedDir = pickedDir,
         ocr = ocr,
         afterDocxScan = afterDocxScan,
         scope = viewModelScope,
-        writes = writes,
         state = _state,
         inputs = inputs,
-        deletedSessions = deletedSessions,
+        isSendingSession = streamer::isSendingSession,
+        openBlankDraft = { resume ->
+            if (!leaveConversation(resume)) false else {
+                startBlankDraftSession()
+                true
+            }
+        },
+        editDraft = ::editDraft,
         updateSession = ::project,
         notice = ::notice,
         saveInput = { id, selection, input -> db.saveDraft(selection.draftWrite(id, input.text, input.files)) },
@@ -129,8 +134,6 @@ class ChatViewModel internal constructor(
     internal val skillLibrary = skillAccess?.library
     internal val hostModels = HostModelService(db, adapter, state, skillAccess)
     private val backup = BackupController(db, _state, skillManager)
-    private val streamer = ChatPipeline(app.chatme.data.RoomReplyStore(db), adapter, viewModelScope,
-        replyProjection(db.admission), afterReplyCommit)
     private val requests = ChatRequests(streamer, db, tools, adapter, pickedDir, _state, skillAccess, sessionProjection(db.admission), isWebSearchReady)
 
     init {
@@ -674,43 +677,7 @@ class ChatViewModel internal constructor(
     fun importFiles(session: String, context: Context, uris: List<Uri>, image: Boolean) =
         attachments.importFiles(session, context, uris, image)
 
-    internal fun receiveShare(context: Context, share: IncomingShare) {
-        val snapshot = _state.value
-        if (!db.admission.ready || db.admission.restoring || snapshot.recovering || snapshot.loading) return
-        val normalized = try {
-            normalizeSharePayload(
-                mode = share.mode,
-                declaredMime = share.declaredMime,
-                subject = share.subject,
-                text = share.text,
-                rawUris = share.uris,
-            )
-        } catch (e: IllegalArgumentException) {
-            notice(snapshot.sessionKey, "无法导入分享内容：${e.message}")
-            return
-        }
-
-        val needsNewSession = streamer.isSendingSession(snapshot.sessionKey) ||
-            snapshot.messages.isNotEmpty() ||
-            snapshot.pending.size + normalized.uris.size > MAX_SHARED_FILES
-        if (needsNewSession) {
-            if (!leaveConversation { receiveShare(context, share) }) return
-            startBlankDraftSession()
-        }
-
-        val target = _state.value
-        val targetSession = target.sessionKey
-        if (normalized.text.isNotEmpty()) {
-            editDraft(mergeSharedDraft(target.draft, normalized.text))
-        }
-        if (normalized.uris.isNotEmpty()) {
-            val uris = normalized.uris.map(Uri::parse)
-            attachments.importFiles(targetSession, context, uris, image = false, fallbackMime = normalized.declaredMime)
-        }
-        if (normalized.warnings.isNotEmpty()) {
-            notice(targetSession, normalized.warnings.joinToString("；"))
-        }
-    }
+    internal fun receiveShare(context: Context, share: IncomingShare) = attachments.receiveShare(context, share)
 
     fun attach(session: String, file: PendingFile) = attachments.attach(session, file)
 

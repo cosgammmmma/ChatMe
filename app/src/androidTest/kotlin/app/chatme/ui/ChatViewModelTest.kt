@@ -270,6 +270,7 @@ class ChatViewModelTest {
     @Test fun pausedDocxCannotUndoDelete() = pausedDocx("delete")
     @Test fun pausedDocxCannotUndoNewSelection() = pausedDocx("replace")
     @Test fun pausedDocxCannotCrossRestore() = pausedDocx("restore")
+    @Test fun pausedDocxKeepsOriginalSessionAndLatestDraft() = pausedDocx("switch")
 
     private fun pausedDocx(operation: String): Unit = runBlocking {
         open("b")
@@ -290,6 +291,23 @@ class ChatViewModelTest {
                 a.state.first { it.pending.isNotEmpty() }
                 withContext(Dispatchers.Main) { a.configureDocument(source.path, PdfMode.TEXT, "2") }
                 scanned.await()
+                if (operation == "switch") {
+                    withContext(Dispatchers.Main) {
+                        a.editDraft("latest A")
+                        a.open("b")
+                    }
+                    a.state.first { !it.loading && it.sessionKey == "b" }
+                    withContext(Dispatchers.Main) { a.editDraft("independent B") }
+                    resume.complete(Unit)
+                    val current = a.state.first { !it.importing }
+                    assertEquals("independent B", current.draft)
+                    assertTrue(current.pending.isEmpty())
+                    assertTrue(db.chat().attachments("b").isEmpty())
+                    open("a")
+                    assertEquals("latest A", vm.state.value.draft)
+                    assertEquals(listOf(2), vm.state.value.pending.single().doc!!.selectedUnits)
+                    return@withTimeout
+                }
                 if (operation == "remove") {
                     withContext(Dispatchers.Main) { vm.editDraft("independent") }
                     db.admission.writes.withLock { assertEquals("independent", db.chat().conversation("b")!!.draftText) }
