@@ -125,8 +125,9 @@ class Phase4IntegrationTest {
         .setHeader("Content-Type", "text/event-stream").setBody(chunks.joinToString("") { "data: $it\n\n" }))
 
     private suspend fun startText(kind: String = "openai", text: String = fixture.input,
-        name: String = "repeat_upper", enabled: Boolean = true, copies: Int = 2) {
-        startTool(kind, fixture.registry, name, JSONObject().put("text", text).put("copies", copies).toString())
+        name: String = "repeat_upper", enabled: Boolean = true, copies: Int = 2,
+        registry: ToolRegistry = fixture.registry) {
+        startTool(kind, registry, name, JSONObject().put("text", text).put("copies", copies).toString())
         withContext(Dispatchers.Main) {
             if (enabled) vm.toggleTool("test.upper") else vm.toggleTool("calculator")
             vm.editDraft("转换")
@@ -163,12 +164,19 @@ class Phase4IntegrationTest {
     @Test fun productionWindowsShareTheApplicationRegistry() = runBlocking {
         val app = context.applicationContext as app.chatme.ChatMeApp
         val factory = ChatViewModel.factory(app)
+        val ids = setOf("local.units")
         withContext(Dispatchers.Main) {
-            repeat(2) { index ->
+            val selections = List(2) { index ->
                 val window = factory.create(ChatViewModel::class.java)
                 store.put("window-$index", window)
                 assertSame(app.capabilities.tools, window.tools)
+                window.tools.select(ids)
             }
+            val job = kotlinx.coroutines.Job()
+            selections.first().releaseAfter(job)
+            job.complete()
+            assertTrue(selections.first().isRevoked)
+            assertFalse(selections.last().isRevoked)
         }
         assertEquals(6, app.capabilities.tools.definitions.size)
         assertTrue(app.capabilities.tools.available("local.units"))
@@ -426,6 +434,56 @@ class Phase4IntegrationTest {
     @Test fun textCancelledDuringExecution() = textBlocked("pause")
     @Test fun textExecutionFailure() = textBlocked("fail")
     @Test fun textResultTooLong() = textBlocked("large")
+
+    @Test fun revokedApprovalCannotApproveANewCallWithTheSameId() = runBlocking {
+        startText()
+        val old = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
+        fixture.tool.revoke()
+        val stopped = waitFor { !it.sending }
+        assertNull(stopped.toolRequest)
+        assertEquals("stopped", stopped.messages.last().status)
+        assertTrue(old.registry.isRevoked)
+        assertEquals(1, server.requestCount)
+
+        val fresh = TextToolFixture()
+        startText(registry = fresh.registry)
+        val current = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
+        assertEquals(old.id, current.id)
+        events("""{"choices":[{"delta":{"content":"denied"}}]}""", "[DONE]")
+        withContext(Dispatchers.Main) {
+            vm.decideTool(old, true)
+            vm.decideTool(current, false)
+        }
+        val reply = waitFor { !it.sending }.messages.last()
+        assertEquals("denied", reply.text)
+        assertTrue(reply.toolTrace.contains("user_denied"))
+        assertEquals(0, fixture.calls.get())
+        assertEquals(0, fresh.calls.get())
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun revocationStopsInFlightModelReplayAndKeepsCompletedTool() = runBlocking {
+        startText()
+        val call = checkNotNull(waitFor { it.toolRequest != null }.toolRequest)
+        assertTrue(body().has("tools"))
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        withContext(Dispatchers.Main) { vm.decideTool(call, true) }
+        val turns = body().getJSONArray("messages")
+        val result = turns.getJSONObject(turns.length() - 1)
+        assertEquals(call.id, result.getString("tool_call_id"))
+        assertEquals(fixture.output, result.getString("content"))
+        fixture.tool.revoke()
+        val end = waitFor { !it.sending }
+        assertNull(end.toolRequest)
+        val reply = end.messages.last()
+        assertEquals("stopped", reply.status)
+        assertEquals(reply, db.chat().messages("c1").single { it.id == reply.id })
+        val record = reply.history().single()
+        assertEquals("completed", record.status)
+        assertEquals(fixture.output, record.result)
+        assertEquals(1, fixture.calls.get())
+        assertEquals(2, server.requestCount)
+    }
 
     @Test fun modelChangeWhileApprovingPreventsExecution() = runBlocking {
         startText()

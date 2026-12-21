@@ -1,8 +1,11 @@
 package app.chatme.capability
 
 import app.chatme.core.CapabilityKind
+import app.chatme.core.Json
 import app.chatme.net.LocalTool
+import app.chatme.net.PreparedTool
 import app.chatme.net.ToolDefinition
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -15,6 +18,24 @@ class CapabilityHostTest {
 
     private val units = tool("local.units", "convert_units")
     private val local = CapabilityPlugin("localtools", listOf(units))
+
+    @Test fun revocationIsPermanentOnlyForTheSelectedRun() = runBlocking {
+        val entry = LocalTool(units.definition) { PreparedTool("preview") { "ok" } }
+        val catalog = CapabilityHost(listOf(CapabilityPlugin("test", listOf(entry)))).tools
+        val ids = setOf(entry.definition.id)
+        fun request() = catalog.select(ids)
+        val first = request()
+        val peer = request()
+        val nested = first.select(ids)
+        val pending = nested.parse("t1", entry.definition.name, Json.Obj(emptyMap()))
+        first.revoke()
+        assertThrows(IllegalStateException::class.java) { runBlocking { pending.execute(true) } }
+        assertThrows(IllegalStateException::class.java) { first.select(ids) }
+        assertEquals(ids, catalog.defaultEnabledIds)
+        for (active in listOf(peer, request())) {
+            assertEquals("ok", active.parse("t1", entry.definition.name, Json.Obj(emptyMap())).execute(true).value)
+        }
+    }
 
     @Test fun bothRegistriesFollowDeclarationOrder() {
         val others = listOf(tool("other.z", "z"), tool("other.a", "a"))

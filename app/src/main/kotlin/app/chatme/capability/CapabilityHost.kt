@@ -42,7 +42,7 @@ internal class CapabilityHost(
             require(descriptor.kind != CapabilityKind.TOOL) { "工具必须由插件提供：${descriptor.id}" }
             capabilityIds.claim("能力 ID", descriptor.id, "${descriptor.kind}[$index]")
         }
-        tools = ToolRegistry(entries)
+        tools = ToolRegistry(entries, catalog = true)
         capabilities = CapabilityRegistry(tools.definitions.map { it.descriptor } + nonToolDescriptors)
     }
 }

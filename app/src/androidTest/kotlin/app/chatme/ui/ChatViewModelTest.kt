@@ -789,6 +789,11 @@ class ChatViewModelTest {
         withContext(Dispatchers.Main) {
             vm.toggleTool("calculator")
             assertEquals(defaultTools, peer.state.value.enabledTools)
+            peer.toggleTool("calculator")
+            assertEquals(defaultTools - "calculator", peer.state.value.enabledTools)
+            peer.toggleTool("calculator")
+            assertEquals(defaultTools, peer.state.value.enabledTools)
+            assertEquals(defaultTools - "calculator", vm.state.value.enabledTools)
             peer.toggleTool("local.units")
             vm.editDraft("本机草稿")
             assertEquals(defaultTools - "calculator", vm.state.value.enabledTools)

@@ -153,7 +153,7 @@ internal class ChatRequests(
                     pending = (it.pending + files).distinctBy { file -> file.path })
             }
         }, onClaim = { state.update { it.copy(sending = true, notice = "") } }) { run ->
-            prepare(run, input.row, files, enabled, epoch)
+            prepare(run, input.row, files, enabled, epoch).also { it.plan.tools.releaseAfter(run.job) }
         }
     }
 

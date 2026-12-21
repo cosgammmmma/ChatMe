@@ -56,6 +56,8 @@ internal class LocalTool(val definition: ToolDefinition, val prepare: (Json.Obj)
 class ToolRegistry internal constructor(
     entries: List<LocalTool>,
     val budget: CapabilityBudget = CapabilityBudget(),
+    private val catalog: Boolean = false,
+    private val requestOwned: Boolean = false,
 ) {
     private val byName = entries.associateBy { it.definition.name }
     internal val definitions = java.util.Collections.unmodifiableList(entries.map { it.definition })
@@ -74,7 +76,19 @@ class ToolRegistry internal constructor(
     internal fun select(ids: Set<String>): ToolRegistry {
         val selected = byName.values.filter { it.definition.id in ids }
         require(selected.size == ids.size) { "工具未注册" }
-        return ToolRegistry(selected, budget).also { it.checkActive() }
+        // Only the host catalog supplies templates. Subsets and injected registries keep run identity.
+        check(selected.none { it.revoked }) { "工具已失效" }
+        val handles = if (catalog) selected.map { LocalTool(it.definition, it.prepare) } else selected
+        return ToolRegistry(handles, budget, requestOwned = catalog || requestOwned)
+    }
+
+    internal fun releaseAfter(run: kotlinx.coroutines.Job) {
+        if (requestOwned) run.invokeOnCompletion { revoke() }
+    }
+
+    internal fun revoke() {
+        check(!catalog) { "不能撤销共享目录" }
+        byName.values.forEach { it.revoke() }
     }
 
     internal fun checkActive() = check(!isRevoked) { "工具已失效" }

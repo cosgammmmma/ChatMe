@@ -1,7 +1,10 @@
 package app.chatme.ui
 
+import app.chatme.core.CapabilityBudget
+import app.chatme.core.Json
 import app.chatme.data.*
 import app.chatme.net.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
@@ -60,7 +63,7 @@ class ChatPipelineTest {
         }
     }
 
-    private fun start(pipeline: ChatPipeline): Boolean {
+    private fun start(pipeline: ChatPipeline, plan: ChatPlan = this.plan): Boolean {
         var claimed = false
         pipeline.startReply("s", "old", 0, emptyList(), null, { error("no draft") }, { claimed = true }) { run ->
             val row = MessageEntity(run.replyId, "s", "q", "assistant", "", 2, true, "streaming")
@@ -110,6 +113,80 @@ class ChatPipelineTest {
         }
     }
 
+    private fun toolTransport(names: List<String>) = object : ModelTransport {
+        override suspend fun bind(id: String, ticket: Long) = binding
+        override suspend fun checkCurrent(binding: Binding, model: ModelEntity) = Unit
+        override suspend fun stream(
+            binding: Binding, model: ModelEntity, messages: List<ChatTurn>, effort: String, options: ChatOptions,
+            onUsage: (ChatUsage) -> Unit, onReasoningDelta: (String) -> Unit, onDelta: (String) -> Unit, beforeSend: () -> Unit,
+        ): String {
+            sends++
+            beforeSend()
+            onDelta("正在处理…")
+            options.onTools?.invoke(names.mapIndexed { index, name ->
+                options.tools.parse("t${index + 1}", name, Json.Obj(emptyMap())) to null
+            })
+            return "正在处理…"
+        }
+    }
+
+    @Test fun revokingQueuedToolPreventsExecution() = checkRevocation(queued = true)
+
+    @Test fun revokingRunningToolDiscardsLateResult() = checkRevocation(queued = false)
+
+    private fun checkRevocation(queued: Boolean): Unit = runBlocking {
+        withTimeout(5000) {
+            val started = CompletableDeferred<Unit>()
+            val lateReturn = CompletableDeferred<Unit>()
+            val queuedStarted = CompletableDeferred<Unit>()
+            val definition = ToolDefinition("slow_step", "slow_step", "慢速工具", "等待撤销",
+                """{"type":"object","properties":{}}""")
+            val running = LocalTool(definition) {
+                PreparedTool("执行中") {
+                    started.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } catch (e: CancellationException) {
+                        // Simulate a tool that returns a value despite cancellation.
+                        lateReturn.complete(Unit)
+                        "late-result"
+                    }
+                }
+            }
+            val waiting = LocalTool(definition.copy(id = "queued_step", name = "queued_step")) {
+                PreparedTool("排队中") {
+                    queuedStarted.complete(Unit)
+                    "queued-result"
+                }
+            }
+            val tools = if (queued) listOf(running, waiting) else listOf(running)
+            val registry = ToolRegistry(tools, CapabilityBudget(maxConcurrentReadOnly = 1))
+            val shown = mutableListOf<MessageEntity>()
+            val pipeline = ChatPipeline(store, toolTransport(tools.map { it.definition.name }), this,
+                { _, row, _ -> row?.let { shown.add(it) } })
+            assertTrue(start(pipeline, plan.copy(tools = registry)))
+            started.await()
+            val run = checkNotNull(store.admission.active.value)
+            val ids = tools.indices.map { "t${it + 1}" }
+            assertEquals(ids, store.rows.last().history().filter { it.status == STEP_STATUS_RUNNING }.map { it.id })
+            assertFalse(queuedStarted.isCompleted)
+            (if (queued) waiting else running).revoke()
+            run.job.join()
+
+            assertTrue(run.job.isCancelled)
+            assertTrue(lateReturn.isCompleted)
+            assertFalse(queuedStarted.isCompleted)
+            assertNull(store.admission.active.value)
+            assertEquals(1, sends)
+            val terminal = store.rows.single { it.status == "stopped" }
+            assertEquals(ids, terminal.history().filter { it.status == STEP_STATUS_STOPPED }.map { it.id })
+            for (row in store.rows + shown) {
+                assertTrue(row.history().all { it.result.isEmpty() })
+                assertFalse(row.text.contains("-result"))
+            }
+        }
+    }
+
     @Test fun stoppingDuringToolExecutionNormalizesRunningStepAndPreservesInitialSteps(): Unit = runBlocking {
         withTimeout(5000) {
             val started = CompletableDeferred<Unit>()
@@ -137,36 +214,16 @@ class ChatPipelineTest {
                 model, "default", listOf(ChatTurn("user", "分析")), ChatParameters(), registry,
                 initialSteps = listOf(initialStep),
             )
-            var callCount = 0
-            val toolTransport = object : ModelTransport {
-                override suspend fun bind(id: String, ticket: Long) = binding
-                override suspend fun checkCurrent(binding: Binding, model: ModelEntity) = Unit
-                override suspend fun stream(
-                    binding: Binding, model: ModelEntity, messages: List<ChatTurn>, effort: String, options: ChatOptions,
-                    onUsage: (ChatUsage) -> Unit, onReasoningDelta: (String) -> Unit, onDelta: (String) -> Unit, beforeSend: () -> Unit,
-                ): String {
-                    beforeSend()
-                    callCount++
-                    onDelta("正在处理…")
-                    val call = options.tools.parse("t1", "slow_step", app.chatme.core.Json.Obj(emptyMap()))
-                    options.onTools?.invoke(listOf(call to null))
-                    return "正在处理…"
-                }
-            }
-            val memStore = MemoryStore()
-            val pipeline = ChatPipeline(memStore, toolTransport, this, { _, _, _ -> })
-            pipeline.startReply("s", "old", 0, emptyList(), null, { error("no draft") }, {}) { run ->
-                val row = MessageEntity(run.replyId, "s", "q", "assistant", "", 2, true, "streaming")
-                PreparedReply(binding, toolPlan, { ReplyCreation(row, null, listOf("q", row.id), emptyList()) }) {}
-            }
+            val pipeline = ChatPipeline(store, toolTransport(listOf("slow_step")), this, { _, _, _ -> })
+            assertTrue(start(pipeline, toolPlan))
             started.await()
-            val run = checkNotNull(memStore.admission.active.value)
+            val run = checkNotNull(store.admission.active.value)
             // Verify running step was checkpointed before stop
-            assertTrue(memStore.rows.last().history().any { it.id == "t1" && it.status == STEP_STATUS_RUNNING })
+            assertTrue(store.rows.last().history().any { it.id == "t1" && it.status == STEP_STATUS_RUNNING })
             pipeline.stop(run)
             run.job.join()
 
-            val finalRow = memStore.rows.last()
+            val finalRow = store.rows.last()
             assertEquals("stopped", finalRow.status)
             assertEquals("正在处理…", finalRow.text)
             val steps = finalRow.history()
@@ -175,7 +232,7 @@ class ChatPipelineTest {
             assertEquals(STEP_KIND_DOCUMENT, steps[0].kind)
             assertEquals(STEP_STATUS_STOPPED, steps[1].status)
             assertEquals("已手动停止", steps[1].error)
-            assertEquals(1, callCount)
+            assertEquals(1, sends)
         }
     }
 }
