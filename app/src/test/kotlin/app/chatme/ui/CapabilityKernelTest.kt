@@ -58,6 +58,13 @@ class CapabilityKernelTest {
 
     @Test fun builtInToolsDefaultEnabledWithRiskLevels() {
         val builtInTools = builtInCapabilities().tools
+        val five = listOf(
+            "calculator" to "calculator", "local.units" to "convert_units",
+            "local.datetime" to "date_time", "local.checklist" to "organize_checklist",
+            "web.fetch" to "fetch_webpage",
+        )
+        assertEquals(five, builtInTools.definitions.map { it.id to it.name })
+        assertEquals(builtInTools.definitions, builtInCapabilities(null).tools.definitions)
         assertEquals(
             setOf("calculator", "local.units", "local.datetime", "local.checklist", "web.fetch"),
             builtInTools.defaultEnabledIds,
@@ -68,6 +75,13 @@ class CapabilityKernelTest {
         assertEquals(RiskLevel.SAFE_LOCAL, byId.getValue("local.datetime").riskLevel)
         assertEquals(RiskLevel.SAFE_LOCAL, byId.getValue("local.checklist").riskLevel)
         assertEquals(RiskLevel.READ_NETWORK, byId.getValue("web.fetch").riskLevel)
+
+        val production = builtInCapabilities { _, _ -> error("注册时不应发起搜索") }.tools
+        val six = five + ("web.search" to "search_web")
+        assertEquals(six, production.definitions.map { it.id to it.name })
+        assertEquals(six.map { it.first }.toSet(), production.defaultEnabledIds)
+        assertEquals(builtInTools.definitions, production.definitions.take(5))
+        assertEquals(RiskLevel.READ_NETWORK, production.definitions.last().riskLevel)
     }
 
     @Test fun toolStreamParsesMultiCallBatchesAndEncodesErrorFlags() {

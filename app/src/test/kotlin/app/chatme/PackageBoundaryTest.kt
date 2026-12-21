@@ -9,10 +9,26 @@ class PackageBoundaryTest {
     private val reference = Regex("""\b(?:app\.chatme|android|androidx|okhttp3)(?:\.(?:\w+|\*))+""")
     private val features = setOf("feature", "features", "builtin", "builtins", "plugin", "plugins", "skills")
 
-    private fun forbidden(source: String, target: String): Boolean {
+    private val pluginContracts = setOf(
+        "app.chatme.capability.CapabilityPlugin", "app.chatme.net.ToolDefinition",
+        "app.chatme.net.LocalTool", "app.chatme.net.PreparedTool", "app.chatme.net.string",
+        "app.chatme.net.encoded",
+    )
+
+    private fun forbidden(source: String, target: String, assembly: Boolean): Boolean {
         val from = source.removePrefix("app.chatme.").split('.')
         val to = target.removePrefix("app.chatme.").split('.')
         val area = to.first()
+        if (from.first() == "features") {
+            val plugin = from[1]
+            return when {
+                area == "features" -> to.getOrNull(1) != plugin
+                area == "core" -> false
+                plugin == "web" && target == "app.chatme.net.WebSearchRunner" -> false
+                else -> target !in pluginContracts
+            }
+        }
+        if (area == "features") return !assembly
         if (area == "builtInCapabilities" && from.first() != "ui") return true
         return when (from.first()) {
             "core" -> area != "core"
@@ -40,9 +56,15 @@ class PackageBoundaryTest {
         "WebSearchSettings" to setOf("PublicWebSearchClient", "WebSearchRunner"),
     )
 
-    // shortcut: lexical guard, not symbol resolution; use compiler analysis if aliases or comments cause noise.
-    private fun violations(text: String, coreModule: Boolean = false, file: String = ""): List<String> {
+    // shortcut: lexical guard, not symbol resolution; use compiler analysis if comments or indirect references cause noise.
+    private fun violations(text: String, coreModule: Boolean = false, file: String = "", path: String = ""): List<String> {
         val source = checkNotNull(declaration.find(text)) { "Missing package declaration" }.groupValues[1]
+        if (path.isNotEmpty() && path.substringBeforeLast('/').substringAfter('/', "").replace('/', '.') != source) {
+            return listOf("package $source")
+        }
+        if (source == "app.chatme.features") return listOf("missing plugin name")
+        val plugin = source.startsWith("app.chatme.features.")
+        val assembly = !coreModule && path == "kotlin/app/chatme/BuiltInCapabilities.kt"
         if (coreModule) check(source == "app.chatme.core" || source.startsWith("app.chatme.core.")) { source }
         val controller = file == "ChatPipeline" || Regex("""\bclass\s+ChatPipeline\b""").containsMatchIn(text)
         val tools = file in setOf("Tools", "BuiltInTools", "ToolProtocol") || Regex("""\bLocalTool\s*\(""").containsMatchIn(text)
@@ -51,7 +73,7 @@ class PackageBoundaryTest {
             "ChatRequests", "HostModelService", "Admission", "ReplyStore",
         ) || Regex("""\bclass\s+(ChatPlan|ReplyRun|HostModelService)\b""").containsMatchIn(text)
         val bad = reference.findAll(text).map { it.value }.filter { target ->
-            target != source && (forbidden(source, target) ||
+            target != source && (forbidden(source, target, assembly) ||
                 ((source == "app.chatme.data" || source.startsWith("app.chatme.data.")) && target.startsWith("app.chatme.net.") &&
                     target.removePrefix("app.chatme.net.").substringBefore('.') !in networkEdges[file].orEmpty()) ||
                 (controller && (target.startsWith("android") || target.startsWith("app.chatme.plugins."))) ||
@@ -62,23 +84,89 @@ class PackageBoundaryTest {
             Regex(pattern).find(text)?.let { bad.add(it.value) }
         }
         if (runtime || file in setOf("Api", "ToolProtocol", "Tools")) reject("""\b(calculator|builtInTools|builtInCapabilities|Calculator|unitConverter|convert_units|dateTimeTool|date_time|checklistTool|organize_checklist|webFetchTool|fetch_webpage|search_web)\b""")
-        if (runtime || tools) reject("""\b(Keys|apiKey|keyFor|providerCredentials|credential|ProviderInput|ChatMeApp|ProviderAdapter|keyReader)\b|\b(val|var)\s+(key|secret|token)\b|\bkeys\s*(::|\.)\s*get\b""")
-        if (tools || controller) reject("""\b(ChatViewModel|ChatState|AppDb|\w+Dao|Api|RoomReplyStore)\b""")
-        if (file !in setOf("ReplyStore", "ChatPipeline", "ExportBackup")) reject("""\.(insertMessage|upsertMessage|checkpoint|finish|consumeDraft)\s*\(""")
+        if (runtime || tools || plugin) reject("""\b(Keys|apiKey|keyFor|providerCredentials|credential|ProviderInput|ChatMeApp|ProviderAdapter|keyReader)\b|\b(val|var)\s+(key|secret|token)\b|\bkeys\s*(::|\.)\s*get\b""")
+        if (tools || controller || plugin) reject("""\b(ChatViewModel|ChatState|AppDb|\w+Dao|Api|RoomReplyStore)\b""")
+        if (plugin) {
+            reject("""\b(Context|Application|Activity|ViewModel|CapabilityHost|ToolRegistry|ModelTransport|MainActivity|SessionController|HostModelService|ChatPipeline|PluginContext)\b""")
+            reject("""(?i)\b(\w*dao|\w*api[_-]?key)\b""")
+            reject("""\b(java\.(io|nio\.file|net|lang\.reflect)|javax\.net|kotlin\.(io|reflect)|kotlinx\.io|okio|io\.ktor|retrofit2)\.""")
+            reject("""\b(File|Files|Path|FileInputStream|FileOutputStream|URL|Socket|OkHttpClient|HttpClient|ClassLoader|forName|getDeclared\w+|javaClass|readText|writeText|readBytes|writeBytes)\b|::class\.java\b""")
+        }
+        if ("$source.$file" !in setOf("app.chatme.data.ReplyStore", "app.chatme.ui.ChatPipeline", "app.chatme.data.ExportBackup")) {
+            reject("""\.(insertMessage|upsertMessage|checkpoint|finish|consumeDraft)\s*\(""")
+        }
         return bad
     }
 
     @Test fun productionReferencesStayWithinBoundaries() {
         val root = File(requireNotNull(System.getProperty("chatme.root")))
         val actual = listOf("app", "core").flatMap { module ->
-            val files = root.resolve("$module/src/main").walkTopDown()
+            val main = root.resolve("$module/src/main")
+            val files = main.walkTopDown()
                 .filter { it.extension in setOf("kt", "java") }.toList()
             check(files.isNotEmpty()) { "No production sources for $module" }
             files.flatMap { file ->
-                violations(file.readText(), module == "core", file.nameWithoutExtension).map { "${file.relativeTo(root).invariantSeparatorsPath} -> $it" }
+                val path = file.relativeTo(main).invariantSeparatorsPath
+                violations(file.readText(), module == "core", file.nameWithoutExtension, path)
+                    .map { "${file.relativeTo(root).invariantSeparatorsPath} -> $it" }
             }
         }
         assertEquals(emptyList<String>(), actual)
+    }
+
+    @Test fun pluginsUseOnlyTheirOwnTreeAndNarrowContracts() {
+        val path = "kotlin/app/chatme/features/localtools/nested/Renamed.kt"
+        val header = "package app.chatme.features.localtools.nested\n"
+        fun scan(code: String) = violations(header + code, path = path)
+        val allowed = listOf(
+            "app.chatme.core.Json", "app.chatme.core.LocalUnitConverter", "app.chatme.core.RiskLevel",
+            "app.chatme.capability.CapabilityPlugin", "app.chatme.net.LocalTool", "app.chatme.net.ToolDefinition",
+            "app.chatme.net.PreparedTool", "app.chatme.net.encoded", "app.chatme.features.localtools.other.Helper",
+        )
+        for (target in allowed) assertEquals(target, emptyList<String>(), scan("import $target as Alias"))
+        assertTrue(scan("val plan = app.chatme.core.LocalUnitConverter.prepare(raw, from, to)").isEmpty())
+        assertTrue(scan("import app.chatme.net.string\nfun value(args: app.chatme.core.Json.Obj) = args.string(\"value\")").isEmpty())
+        assertTrue(scan("import app.chatme.core.*").isEmpty())
+        assertTrue(violations("package app.chatme.features.web\nimport app.chatme.net.WebSearchRunner").isEmpty())
+        assertTrue(scan("import app.chatme.features.localtools.other.*").isEmpty())
+
+        for (target in listOf(
+            "app.chatme.features.localtools2.Helper", "app.chatme.features.web.Fetch", "app.chatme.data.ChatDao",
+            "app.chatme.secure.Keys", "app.chatme.ui.Screen", "app.chatme.skills.SkillManager", "app.chatme.ChatMeApp",
+            "app.chatme.capability.CapabilityHost", "app.chatme.net.WebSearchRunner", "app.chatme.net.PublicHttp",
+            "app.chatme.net.PublicWebSearchClient", "app.chatme.net.ToolStream", "android.content.Context",
+            "java.io.RandomAccessFile", "java.nio.file.Paths", "kotlin.io.path.readText", "okio.FileSystem",
+            "java.net.URI", "javax.net.SocketFactory", "okhttp3.Request", "io.ktor.client.HttpClient",
+            "java.lang.reflect.Method", "kotlin.reflect.full.memberProperties",
+        )) {
+            assertTrue(target, scan("import $target as Alias").isNotEmpty())
+            assertTrue(target, scan("val value: $target").isNotEmpty())
+        }
+        for (code in listOf(
+            "import app.chatme.features.web.*", "import app.chatme.net.*", "import app.chatme.capability.*",
+            "import java.io.*", "import okhttp3.*", "import kotlin.reflect.*", "Class.forName(name)",
+            "val db: AppDb", "val store: OtherDao", "val read = keys::get", "val apiKey: String", "val API_KEY: String",
+            "val vm: ChatViewModel", "val ctx: Context", "val host: CapabilityHost", "File(path).readText()",
+        )) assertTrue(code, scan(code).isNotEmpty())
+    }
+
+    @Test fun onlyRootAssemblyCanReferencePluginsAndPathsMustMatchPackages() {
+        val target = "app.chatme.features.localtools.unitConverter"
+        val root = "kotlin/app/chatme/"
+        val assembly = "package app.chatme\nimport $target as units"
+        assertTrue(violations(assembly, path = root + "BuiltInCapabilities.kt").isEmpty())
+        assertEquals(listOf(target), violations(assembly, path = "java/app/chatme/BuiltInCapabilities.java"))
+        assertEquals(listOf(target), violations(assembly, path = root + "Renamed.kt"))
+        for (area in listOf("ui", "capability", "net", "other")) {
+            val path = root + "$area/BuiltInCapabilities.kt"
+            assertEquals(listOf(target), violations("package app.chatme.$area\nval x = $target", path = path))
+        }
+        val moved = root + "features/web/Moved.kt"
+        assertTrue(violations("package app.chatme.features.web", path = moved).isEmpty())
+        assertTrue(violations("package app.chatme.features.localtools", path = moved).isNotEmpty())
+        assertTrue(violations("package app.chatme.ui", path = moved).isNotEmpty())
+        assertTrue(violations("package app.chatme.features.web", path = root + "ui/Moved.kt").isNotEmpty())
+        assertTrue(violations("package app.chatme.features", path = root + "features/Moved.kt").isNotEmpty())
     }
 
     @Test fun rejectsSamePackageAndNewCrossLayerEdges() {
@@ -106,6 +194,7 @@ class PackageBoundaryTest {
         blocked("Tools", "net", "val read = keys::get")
         blocked("HostModelService", "ui", "val keyFor: (String) -> String?")
         blocked("Root", "ui", "db.chat().finish(row)")
+        blocked("ReplyStore", "features.web", "store.finish(row)")
     }
 
     @Test fun bindingHasOnlyProviderAndGenerations() {

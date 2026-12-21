@@ -19,6 +19,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.chatme.MainActivity
+import app.chatme.core.CapabilitySource
+import app.chatme.core.SkillFormat
 import app.chatme.data.AppDb
 import app.chatme.data.ChatParameters
 import app.chatme.data.ConversationEntity
@@ -32,6 +34,8 @@ import app.chatme.data.saveChatParameters
 import app.chatme.data.serializeKeylessBackup
 import app.chatme.net.Api
 import app.chatme.builtInCapabilities
+import app.chatme.skills.SkillEntry
+import app.chatme.skills.SkillState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -88,8 +92,13 @@ class Phase4IntegrationTest {
         createVm()
     }
 
-    private suspend fun createVm(tools: ToolRegistry = builtInCapabilities().tools) = withContext(Dispatchers.Main) {
-        vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = tools)
+    private suspend fun createVm(
+        tools: ToolRegistry = builtInCapabilities().tools,
+        skillAccess: SkillAccess? = null,
+        searchReady: suspend () -> Boolean = { false },
+    ) = withContext(Dispatchers.Main) {
+        vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" },
+            tools = tools, skillAccess = skillAccess, isWebSearchReady = searchReady)
         store.put("chat", vm)
     }
 
@@ -104,6 +113,11 @@ class Phase4IntegrationTest {
 
     private suspend fun waitFor(predicate: (ChatState) -> Boolean): ChatState =
         withTimeout(5000) { vm.state.first(predicate) }
+
+    private suspend fun openForSend(): ChatState {
+        withContext(Dispatchers.Main) { vm.open("c1") }
+        return waitFor { it.conversationId == "c1" && !it.loading && !it.recovering }
+    }
 
     private val fixture = TextToolFixture()
 
@@ -124,8 +138,7 @@ class Phase4IntegrationTest {
         store.clearAndJoin()
         db.providers().upsert(checkNotNull(db.providers().get("p")).copy(kind = kind))
         createVm(registry)
-        withContext(Dispatchers.Main) { vm.open("c1") }
-        assertEquals(registry.defaultEnabledIds, waitFor { it.conversationId == "c1" && !it.loading }.enabledTools)
+        assertEquals(registry.defaultEnabledIds, openForSend().enabledTools)
         when (kind) {
             "openai" -> events("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t1","function":{"name":"$name","arguments":${JSONObject.quote(args)}}}]},"finish_reason":"tool_calls"}]}""", "[DONE]")
             "anthropic" -> events("""{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"$name","id":"t1","input":$args}}""",
@@ -160,6 +173,65 @@ class Phase4IntegrationTest {
         assertEquals(6, app.capabilities.tools.definitions.size)
         assertTrue(app.capabilities.tools.available("local.units"))
         assertTrue(app.capabilities.tools.available("web.search"))
+    }
+
+    @Test fun searchReadinessFiltersDeclarationsWithoutChangingSelectionOrNativeSearch() = runBlocking {
+        store.clearAndJoin()
+        db.providers().upsert(checkNotNull(db.providers().get("p")).copy(kind = "anthropic"))
+        val registry = builtInCapabilities { _, _ -> error("纯文本不应执行搜索") }.tools
+        var ready = false
+        createVm(registry, searchReady = { ready })
+        openForSend()
+
+        suspend fun reply(expected: List<String>) {
+            val before = server.requestCount
+            val answer = "reply-${before + 1}"
+            events("""{"type":"content_block_delta","delta":{"type":"text_delta","text":"$answer"}}""", """{"type":"message_stop"}""")
+            withContext(Dispatchers.Main) { vm.editDraft("你好"); vm.send() }
+            val end = waitFor { !it.sending }
+            assertEquals(answer, end.messages.last().text)
+            assertEquals("complete", end.messages.last().status)
+            assertEquals(before + 1, server.requestCount)
+            val declarations = functionToolDeclarations("anthropic", body("anthropic").getJSONArray("tools"))
+            assertEquals(expected, declarations.map { it.getString("name") })
+        }
+
+        val names = registry.definitions.map { it.name }
+        val withoutSearch = names - "search_web"
+        reply(withoutSearch)
+        assertTrue("web.search" in vm.state.value.enabledTools)
+        withContext(Dispatchers.Main) { vm.toggleTool("web.search") }
+        ready = true
+        reply(withoutSearch)
+        assertFalse("web.search" in vm.state.value.enabledTools)
+        withContext(Dispatchers.Main) { vm.toggleTool("web.search") }
+        reply(names)
+    }
+
+    @Test fun plainChatWithAllToolsDeselectedAndAMatchedSkillUsesOneRequest() = runBlocking {
+        store.clearAndJoin()
+        val greeting = SkillEntry(SkillFormat.create("greeting", "打招呼", "请简短回应"),
+            enabled = true, source = CapabilitySource.FIRST_PARTY, keywords = setOf("打招呼"))
+        val access = SkillAccess(MutableStateFlow(SkillState(ready = true, builtInEntries = listOf(greeting))))
+        createVm(builtInCapabilities { _, _ -> error("不应执行搜索") }.tools, access, searchReady = { true })
+        openForSend()
+        events("""{"choices":[{"delta":{"content":"你好"}}]}""", "[DONE]")
+        withContext(Dispatchers.Main) {
+            vm.state.value.enabledTools.forEach { vm.toggleTool(it) }
+            vm.editDraft("打招呼")
+            vm.send()
+        }
+        val end = waitFor { !it.sending }
+        assertTrue(end.enabledTools.isEmpty())
+        assertEquals("你好", end.messages.last().text)
+        assertEquals("complete", end.messages.last().status)
+        assertEquals(1, server.requestCount)
+        val request = body()
+        assertFalse(request.has("tools"))
+        val messages = request.getJSONArray("messages")
+        assertTrue((0 until messages.length()).map(messages::getJSONObject).any {
+            it.getString("role") == "system" && greeting.skill.body in it.getString("content")
+        })
     }
 
     @Test fun textOpenAi() = textReplay("openai")
@@ -209,7 +281,10 @@ class Phase4IntegrationTest {
         assertEquals(1, items.size)
         val definition = items[0].let { if (kind == "openai") it.getJSONObject("function") else it }
         assertEquals("convert_units", definition.getString("name"))
-        val fields = definition.getJSONObject(if (kind == "anthropic") "input_schema" else "parameters").getJSONObject("properties")
+        val schema = definition.getJSONObject(if (kind == "anthropic") "input_schema" else "parameters")
+        val required = schema.getJSONArray("required")
+        assertEquals(setOf("value", "from", "to"), (0 until required.length()).map(required::getString).toSet())
+        val fields = schema.getJSONObject("properties")
         assertEquals("string", fields.getJSONObject("value").getString("type"))
         val expectedUnits = app.chatme.core.LocalUnitConverter.canonicalUnits.size
         for (field in listOf("from", "to")) assertEquals(expectedUnits, fields.getJSONObject(field).getJSONArray("enum").length())
@@ -222,7 +297,12 @@ class Phase4IntegrationTest {
     }
 
     private fun functionToolDeclarations(kind: String, tools: org.json.JSONArray): List<JSONObject> = when (kind) {
-        "gemini" -> tools.getJSONObject(0).getJSONArray("functionDeclarations").let { arr -> (0 until arr.length()).map(arr::getJSONObject) }
+        "gemini" -> {
+            val groups = (0 until tools.length()).map(tools::getJSONObject)
+            assertTrue(groups.first().has("functionDeclarations"))
+            val functions = groups.single { it.has("functionDeclarations") }.getJSONArray("functionDeclarations")
+            (0 until functions.length()).map(functions::getJSONObject)
+        }
         "anthropic" -> {
             val all = (0 until tools.length()).map(tools::getJSONObject)
             assertTrue(all.any { it.optString("type") == "web_search_20250305" })
@@ -274,7 +354,9 @@ class Phase4IntegrationTest {
             "openai" -> {
                 assertEquals(output, result.getString("content"))
                 assertEquals("t1", result.getString("tool_call_id"))
-                val fn = request.getJSONArray("tool_calls").getJSONObject(0).getJSONObject("function")
+                val toolCall = request.getJSONArray("tool_calls").getJSONObject(0)
+                assertEquals("t1", toolCall.getString("id"))
+                val fn = toolCall.getJSONObject("function")
                 assertEquals(name, fn.getString("name"))
                 JSONObject(fn.getString("arguments"))
             }
@@ -283,6 +365,7 @@ class Phase4IntegrationTest {
                 assertEquals("t1", response.getString("tool_use_id"))
                 assertEquals(output, response.getString("content"))
                 val fn = request.getJSONArray("content").getJSONObject(0)
+                assertEquals("t1", fn.getString("id"))
                 assertEquals(name, fn.getString("name"))
                 fn.getJSONObject("input")
             }
@@ -293,12 +376,17 @@ class Phase4IntegrationTest {
                 assertEquals(output, response.getJSONObject("response").getString("result"))
                 val part = request.getJSONArray("parts").getJSONObject(0)
                 assertEquals("s", part.getString("thoughtSignature"))
-                part.getJSONObject("functionCall").getJSONObject("args")
+                val fn = part.getJSONObject("functionCall")
+                assertFalse(fn.has("id"))
+                assertEquals(name, fn.getString("name"))
+                fn.getJSONObject("args")
             }
         }
         checkArgs(args)
         assertEquals(row, db.chat().messages("c1").single { it.id == row.id })
         val record = row.history().single()
+        assertEquals(if (kind == "gemini") "gemini-0" else "t1", record.id)
+        assertEquals("completed", record.status)
         assertEquals(id, record.tool)
         assertEquals(output, record.result)
         assertEquals("$label · $preview", record.summary)

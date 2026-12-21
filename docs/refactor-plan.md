@@ -13,43 +13,106 @@
 
 ## 二、总体目标架构
 
+**当前（`chatme_core` / `7a8610e`，Slice 1 后）**：详见[源码索引与写点](architecture.md)。箭头表示调用或数据流，插件没有通往数据库或传输层的特权路径。
+
 ```text
-L4 交互壳层（瘦身后的 ChatScreen / 分域设置页 / 卡片插槽 / 实时状态条）
-   ↓ 发送指令、柔和插话、订阅状态流
-L3 循环运行时（AgentLoop / 柔和插话队列 / 轮次状态发布 / 每轮落盘检查点）
-   ↓ 统一查询与按需激活
-L2 统一能力中心（CapabilityHost / CapabilityRegistry / PluginContext / 声明式设置渲染）
-   ↓ 单点注册（listOf(DocumentsPlugin, WebPlugin, LocalToolsPlugin, RoutingPlugin, ...)）
-L1 独立业务能力包（features/*：按业务闭环封装 Tool + Skill + InputProcessor + SettingSchema + Card）
-   ↓ 读写准入与三协议传输
-L0 可靠底座（AppDb / Admission / SessionWrites / ReplyStore / ModelTransport / Api / Keys）
+ChatMeApp → db / keys / api / SkillManager ← MainActivity.onCreate 启动技能库
+ChatViewModel → createBuiltInTools(search runner) → ToolRegistry → 窗口选择
+              → AttachmentController → Picked / DocumentParser → 会话草稿
+              → ChatRequests → planChat（工具子集、技能、材料、模型）
+                             → ChatPipeline ⇄ ModelTransport → ProviderAdapter → Api
+                                            → ReplyStore → Room
+```
+
+**目标（虚线为后续里程碑）**：只统一发现、选择和授权入口。原生联网、模型路由、文件生命周期和最终写入都属于宿主。
+
+```mermaid
+flowchart TD
+  A[ChatMeApp 组装] --> L[唯一清单：本地工具 / 联网 / 日常技能]
+  L --> H[CapabilityHost：校验和派生视图]
+  H --> C[CapabilityRegistry 静态目录]
+  H --> T[ToolRegistry 请求子集]
+  H --> S[SkillManager 内置来源与动态用户库]
+  H --> U[高级设置：工具字段]
+  T --> P[ChatRequests / planChat]
+  S --> P
+  D[宿主附件与路由] --> P
+  P --> R[ChatPipeline]
+  R --> M[ModelTransport]
+  R --> W[ReplyStore]
+  R -. Slice 3 .-> F[柔和插话 / 按需技能 / 每轮检查点]
+  F -. Slice 4 .-> G[上下文授权 / Artifact 与交互卡片]
 ```
 
 ## 三、四大核心改造模块
 
 ### 1. 统一能力内核（注册即上线）
 
-彻底结束当前工具（`BuiltInTools`）、技能（`SkillManager`）、文档解析（`DocumentParser`）、路由（`ModelResolver`）四套系统割裂的状态。
+#### 1.1 源码事实与迁移落点
 
-- **统一宿主 `CapabilityHost`**（由 `ChatMeApp` 持有唯一实例）：
-  - 真正启用 `core/Capability.kt` 中的 `CapabilityRegistry`，启动时一次性注册全部能力并校验 ID 唯一性。
-  - 统一管理 5 类标准插槽：`TOOL`、`SKILL`、`INPUT_PROCESSOR`、`SETTING_SCHEMA`、`RESULT_CARD`（外加可选扩展如 `ModelResolver`）。
-  - 所有能力的开关状态收口到统一配置键空间（`cap.enabled.<id>`），消除分散开关。
-- **受控上下文 `PluginContext`**：
-  - 替代 `createBuiltInTools(webSearchRunner = ...)` 这类不断膨胀的硬传参工厂。
-  - 只暴露受控安全接口：只读设置读取（`readSetting`）、公网 HTTPS 客户端工厂（`publicHttpClient`）、只读 Asset 读取（`openAsset`）、受限会话产物读写。
-  - **严禁暴露 `Keys`、原始 `AppDb` 或 Android `Context`**，守住密钥与数据隔离底线。
-- **能力包 `CapabilityPlugin` 契约**：
-  - 每个业务能力包在 `app/src/main/kotlin/app/chatme/features/<name>/` 独立成目录，实现 `register(ctx: PluginContext, sink: CapabilitySink)`，一次性注册自己的工具、内置 `SKILL.md`、输入处理器、设置项声明与自定义卡片。
-  - 上新功能原则：**按“能独立办成一件用户事”定粒度**（避免拆成过碎的函数级积木）；新增功能只需新建目录并在总清单添加一行注册。
+路径相对 [App](../app/src/main/kotlin/app/chatme/) 和 [Core](../core/src/main/kotlin/app/chatme/core/)。以下是现状，1.2 起是设计。
+
+- **目录还没有生产消费者，执行内核已经有了。** [Capability.kt](../core/src/main/kotlin/app/chatme/core/Capability.kt) 的 `CapabilityRegistry` 是纯描述符索引，跨 kind 拒绝重 ID，当前仅 `CapabilityTest` 构造；`INPUT_PROCESSOR`、`OPTIONAL_EXTENSION` 仅枚举。`net/Tools.kt` 的 `ToolDefinition : Capability` 从定义派生 descriptor，`SkillEntry.descriptor` 也是投影，后者尚未被生产目录消费。保留 ID、来源、风险、只读、默认值契约，不让插件再抄一份。`RiskPolicy.evaluate/canRunConcurrently`、`CapabilityBudget` 已实用；`canAutoExecute` 是便捷判断，不另建策略层。`ToolRegistry` 还持有可执行项、同名校验、选择、预算、解析和撤销，描述符不能取代它。
+- **定义到发包。** `net/BuiltInTools.kt` 有五项 `builtInTools` 与可加搜索的 `createBuiltInTools` 两张手写表；`ChatViewModel(app)` 每窗口调后者注入 `createWebSearchRunner`，测试及默认构造常用前者。顺序 `calculator/calculator`、`local.units/convert_units`、`local.datetime/date_time`、`local.checklist/organize_checklist`、`web.fetch/fetch_webpage`、`web.search/search_web`（ID/协议名）。四项本地复用 Core 引擎，两项网络显式 `defaultEnabled=true`，六项默认选中不等于自动批准。`Root → SettingsScreen → AdvancedSettingsPane` 已按 definitions 渲染。`ChatRequests` 捕获点击集合，发送/编辑/重生共用 `SendTarget.prepareHistory`，硬编码减掉未就绪 `web.search`，再 `select → planChat`。原生联网由 `resolveNativeWebSearchWire` 按服务、模型、开关决定，独立于两工具。
+- **发包到终写。** `ChatPipeline → ProviderAdapter.stream → Api.streamChat`，`net/ToolProtocol.kt` 的 `writeDefinition/writeRounds` 编三协议，`ToolStream.accept/completeBatch → ToolRegistry.parse` 合片、验名称/参数/预览，纯 prepare。管线查跨轮调用 ID，`executeToolBatch` 先查注册身份和有效性，才以 `enabled=true` 评估；本地自动，网络及外部变更逐次确认，`Admission.approval → ChatDialogs → decideTool → decide` 对原 run/session/call。批准后 `checkCurrent`，`ToolCall.execute` 单次消费、前后查撤销。只读可并行，结果按原序；默认软 6、硬 12、单轮 4、并发 4。拒绝、执行失败和预算不足用结构化结果，取消/撤销不伪装成功。`ToolRound` 保留 ID/签名，续轮 `roundBudget` 计声明与结果；`ToolRecord → traceJson → RoomReplyStore.checkpoint/finish` 记录初始技能/文档、执行中及结果，历史只读。保留参数 1024、预览合计 512、结果 8192 字符及轨迹 64 KiB 限制。
+- **技能是指令数据。** `ChatMeApp.skills` 懒装 `skills/BuiltInSkills.kt` 的六份，`MainActivity` 启动 `SkillManager.start`；两份设计示例不自动装。`SkillManager.save/change` 校验、串行临时写、原子替换后发布；`SkillAccess.resolveForRequest` 手选优先，再用 `SkillMatcher` 按剥离附件正文后的文字和 MIME 补位。`SkillSelection.applyTo` 只插请求副本的 system 槽，轨迹存摘要，原消息和分支不展开。`validateContext` 创建及逐轮发包检查条目身份；`HostModelService.trial` 确认后只发预览，复查来源、票及绑定，返回用量摘要，**不写聊天或用量**。
+- **材料有多入口。** `ShareIntake.extractShareIntent → AttachmentController.receiveShare/importFiles → Picked.copyPicked/inspectPicked`，另有 `configureDocument` 直调 `inspectPdf/inspectDocx`，`DocumentDraft`、`AttachmentPreview`、`ChatRequests` 也复检。按大小、图片 MIME、拒绝 docm/doc、PDF 扩展/MIME/条件头探测、DOCX 扩展/MIME、通用 MIME 图片头、受限文本的原顺序处理。`documents/DocumentParser.kt` 管 ZIP/XML 检查、页段、渲染和离线 OCR。只替换初次选择分支会漏重选和恢复。
+- **路由不是工具。** `ModelTarget.kt` 的 `ModelResolver` 在 `ChatLogic.applyCatalogSnapshot/currentSelectionIssue` 用 `domain/ChatPlanning.kt` 的 `RouteModelResolver` 投影；`ChatRequests` 发前另查库、核路由和选择，再 `bind`。`data/ProviderSettings.kt` 的 `Binding.admit` 按原票、密钥代次、服务代次、服务和模型复核；`data/ModelTransport.kt` 的 `ProviderAdapter` 在准入内取密钥、执行 `beforeSend` 和入队，锁外等响应。不可用不改投。`ProviderSettingsPane` 的保存、刷新、重置仍走宿主，不给插件选模或试用入口。
+
+#### 1.2 最小目标与所有权
+
+保留 `:app → :core`，用 Kotlin 包、显式构造、固定顺序清单。不增加模块、DI 框架、扫描、反射加载、生成器或动态代码。下列为**拟建布局**，不是现有路径：
+
+```text
+app/src/main/kotlin/app/chatme/
+  BuiltInCapabilities.kt       唯一认识各业务包的组装清单，由 ChatMeApp 调用
+  capability/                  CapabilityPlugin 值、CapabilityHost、工具开关投影
+  features/localtools/         精确计算、换算、时间、清单的工具适配
+  features/web/                查找与阅读网页的两种工具声明和参数/结果映射
+  features/skills/             六份场景指导的声明与匹配提示；正文仍在 assets/skills
+  skills/                      宿主资产加载、SkillManager、用户库
+  net/ data/ documents/ domain/ ui/ secure/   原有协议、存储、材料、路由、界面、凭据
+```
+
+| 概念 | 决策、生命周期与依赖 |
+|---|---|
+| `CapabilityPlugin` | `:app` 内部只读值：稳定包 ID + 有序工具贡献、内置技能规格；按消费者分步加字段。包函数返回值，不设 start/stop。一个包可提供多个工具、技能及派生设置；按同一任务族、权限与维护边界合包，既不按按钮拆，也不要求每包填满插槽。 |
+| `CapabilityHost` | `ChatMeApp` 在依赖就绪后首次组装一次，进程结束释放；只收集、校验、提供只读目录/字段和请求选择。不得持有 Activity、VM、会话、批准、作业或密钥。无后台监听常驻；重启重建，恢复重读动态状态，不重注册。 |
+| `CapabilityRegistry` | 保留 Core 纯 JVM，宿主由同一批声明派生静态索引，用于跨类查重、按种类列出与标签查询；工具执行仍从同源 `ToolRegistry` 选择，不用 `defaultEnabledIds()` 覆盖实时选择。动态技能按 `SkillManager.state` 读时合并，静态项只出现一次，不缓存另一套可变表。 |
+| `CapabilitySink` / `PluginContext` | 不建。不可变返回值代替逐条写入和半注册；受控上下文是每个工厂**实际需要**的窄参数，非通用服务查询器。无依赖的本地包不收参数。 |
+
+**注册过程**：清单按顺序构造 → 校验稳定插件 ID（如 `localtools`、`web`、`skills`）、全局能力 ID、协议名、设置地址 `(作用域, 键)` 各自唯一 → 同源生成目录、执行索引、内置规格和 UI 顺序 → 一次发布。保留旧 ID/顺序/名称/schema，`skill.<name>` 命名空间预留（不得给工具）；技能资产名与解析 name 必须一致。字段引用真实能力，禁止重复绑定及覆盖宿主保留键。冲突报两方来源，不能用 `distinctBy` 或最后写入者胜出。无外部 I/O 的声明错误、非法 schema、重复项、工厂内部错误在测试及构造阶段直接失败；不捕获成空表。打包资产逐个在测试解码；运行时资产/技能库 I/O 失败明确显示不可用、保留原文件并允许重试，普通聊天仍可用，不能静默启用被停用项。
+
+**插槽取舍**：Slice 2 只接 `TOOL`、静态 `SKILL` 和工具设置投影。用户技能只统一发现，不注册代码。`SETTING_SCHEMA` 不是可执行 kind。`INPUT_PROCESSOR` 保留原枚举，等出现第二种需要同一分派契约的独立实现，再统一初检、重选、重开、预览、发送，先测 MIME 优先级；不建空 `features/documents`。`MODEL_RESOLVER` 保持宿主策略，无 `features/routing`。按需激活和状态属 Slice 3；`RESULT_CARD`、产物与上下文自动放行属 Slice 4。新增已有风险和协议可表达的工具、同格式技能和工具开关可单点注册；新权限、端点类型、持久化键、交互页面、解析协议或模型协议需先改宿主及回归。
+
+#### 1.3 配置、撤销与安全边界
+
+| 所有者 | 现状与目标行为 |
+|---|---|
+| 应用 / 包 | APK 清单内默认可发现。包没有现成用户总开关，不新增全局偏好；禁用整个包用组装时排除（下次构建/测试重组），不删除设置和历史。运行时只走已有工具选择、技能停用和宿主授权失效。全关仍可纯聊天、读历史和恢复。 |
+| 窗口 / 当前会话实例 | `ChatState.enabledTools` 初始化、`SessionController.startBlankDraftSession` 及加载会话重置为可用默认值；`toggleTool` 拒绝 loading、sending 或库有运行时更改。用户取消选择优先于默认，配置变为可用不替用户勾回。切换、重开、恢复沿用原重建路径，不写 Room、不备份，不在多个 VM 间同步选择。 |
+| 请求 / 运行 | 点击集合 ∩ 有效注册 ∩ 就绪条件；未知 ID 仍报错，未配置搜索按原规则不声明。固定声明、预算、原始绑定和来源，运行中只能收紧。每库一个 `ReplyRun` 归发起 VM，切会话不转移，清 VM 只结束其拥有的运行。 |
+| 应用 / 搜索 | `WebSearchSettings` 保持 `web_native_search`（缺省开）、`web_search_backend`（缺省 NONE）、`web_search_endpoint` 和 v2 白名单；`web_search:api_key` 只在 `Keys`。未配置与配置损坏要区分，后者提示修复并阻断该项；恢复不携带凭据。原生透传不是 `web.search` 的替代授权。 |
+| 应用 / 技能；窗口 / 选择 | `noBackupFilesDir/skills/catalog` 存中心 active、用户原文和 enabled；`builtin-disabled.txt` 存内置停用名。内置默认开且自动匹配，用户新建/编辑默认关、开启后手选。`chooseSkills` 认窗口实例，`afterSkillUse` 按身份消费单次，keep 不跨新会话。导入、停用、删除、重导、中心暂停后按原对象失效，不同名替换。 |
+
+**设置决策**：不用 `cap.enabled.<id>`，无键迁移、双读双写或新备份格式。`SettingField` 先只表达 Boolean 工具开关：由工具 ID、label、description 自动派生，地址为窗口域下的工具 ID，值只来自 `enabledTools`。`AdvancedSettingsPane` 委托小型 `ToolSettingsFields` 渲染，沿原回调经 `Root.dispatch → toggleTool` 校验，不开放插件 Compose。Text 端点、Select 后端、Boolean 原生联网与密钥编辑已有联动与整体保存，继续用宿主专表单、`WebSearchConfig.parse` 和 `saveWebSearchSettings`；Number 采样值归 `ChatParameters`，服务商凭据归 `ProviderSettings`。不做通用表单、自定义页或可读密钥引用。若以后有第二个持久化消费者，先定类型、作用域、旧值优先、撤销、白名单及回滚，再扩字段。
+
+**运行边界**：
+
+1. 工具贡献复用 `ToolDefinition` 和纯 prepare，按需附就绪/绑定工厂。只让联网包获得受限网页读取操作和 `WebSearchRunner`，不给 OkHttp、任意 URL 请求工厂、密钥读取或配置 Map。`fetchPublicWebpage`、`PublicWebSearchClient`、`PublicHttp` 留受信端，强制公网 HTTPS、URL 与 DNS 全地址校验、禁两类重定向、限制正文、脱敏错误；模型服务的本地策略不得复用到公网工具。宿主按固定资产根和合法 slug 读技能，不提供 `openAsset(path)`。无模型、文件或产物端口。
+2. `LocalTool.revoke()` 的 deferred 不可复位，生产目前没有调用点。宿主共享定义，不把可撤销实例当跨窗口偏好；按运行从定义生成独立句柄，`select` 保留当次句柄身份。禁选只影响新计划。真正失效（如搜索授权变化）使相关旧句柄永久失效，复启生成新句柄；`watchRevocations` 取消持有它的 run，撤掉待批，检查准备、批准后、并发排队出队、实际入队与续轮，旧批准无效。已发请求尽力取消、丢弃迟到结果，不宣称能撤回对外发送。停止、撤销仍条件终写，重试只保存。
+3. **需先验证的现有缺口**：`saveWebSearchSettings` 在 `write(epoch)` 前改密钥，runner 执行时重读目标；`ExportBackup.kt` 的 `parseKeylessBackup` 对非全局提示设置 `take(64)`，`applyRestore` 直接 upsert 搜索配置。`PublicWebSearchClient` 连可选认证后端也可能带旧密钥。不能把旧批准或密钥转给新目标。以原票进入准入，序列化设置、清钥、`resetKeys` 与短入队；绑定后端、完整规范端点、恢复票与凭据代次，变更即失效（含 A→B→A）。在受信端核对并入队，锁外等待，不能只在准备时查一次或持锁包住同步 `execute()`。数据库失败补偿密钥，补偿失败明确禁用并报告。恢复按字段完整解析、校验合并后配置；已有本机密钥且目标改变时拒绝冲突并提示先处理本机配置，手动改目标须明确重新授权，不自动复用。保留合法旧值与未知键过滤；这些是明确的保护性修正，先写失败用例，不把旧缺陷固化为等价基线。
+4. `BackupSettingsPane.currentBackupSkills` 仅导出自定义原文/启用值；`BackupController → mergeRestored` 保留同名冲突选择、跳过内置、原配额。升级后旧用户条目若撞新内置名，保留可编辑的用户原文，暂停冲突项挂载并提示改名，不覆盖或按顺序胜出。`applyRestore` 在 Room 提交后才合并独立文件，`Admission.restore` 当前只在整体成功时推进代次；必须验证文件失败时已提交库仍使旧票失效、刷新各窗口并明确报告部分结果，禁止假称跨存储原子回滚。
+5. 文件权限、`Context`、URI、私有路径、OCR/Bitmap、临时页图归宿主。复制和解析在锁外，按发起会话、修订、恢复票及原附件复核后交接，失败清未交接文件，移除查全库引用、待写与读者。将来确需处理器也只给一次授权的限量输入和受管输出，不给任意路径。插件间仅由宿主传标准值、模型在既有下一轮读 `ToolResult` 后再选择；技能只提供指导。禁止互持实例、服务定位器和全局事件总线，产物共享另议。
+6. **同 APK 同进程不是安全沙箱。** 类型限制可见参数，运行时负责准入、授权、预算、绑定与目标校验。`PackageBoundaryTest` 已扫两模块 main 的 kt/java、部分全限定名、插件跨包、`data → net` 白名单、写点、Binding 形状；依赖文件名、包名和 `LocalTool(` 的词法规则会漏改名、非工具文件、Java IO/网络等。按目录与声明包一致、插件首段、契约白名单和唯一组装入口补正反例：禁跨插件、宿主反向特判、UI/VM、AppDb/DAO、Keys、Context、文件/网络客户端、反射及宿主实例，覆盖别名、星号、全限定和移动文件。仅放行所需工具值、纯规则和窄操作契约；保留写点检查。词法测试不能证明任意代码安全，仍须审查实现与实际出站内容。
 
 ### 2. 宿主大文件拆分（降低维护成本）
 
-当前 3 个超大文件是后续迭代的最大阻力，按职责渐进拆分（每步保持回归测试通过）：
+以下为 Slice 1 拆分动机与长期收益；完成记录见第五章，字段与卡片按上文分期：
 
 | 当前巨石文件 | 拆分目标 | 收益 |
 |---|---|---|
-| `ui/SettingsScreen.kt`（~98 KB） | 拆为 `ProviderSettingsPane`、`AppearanceSettingsPane`、`BackupSettingsPane`、`AdvancedSettingsPane` + **插件声明式设置渲染器**（支持开关/文本/下拉/密钥引用） | 以后新增带配置的能力包，只需声明 `SettingField`，无需修改设置页代码 |
+| `ui/SettingsScreen.kt`（~98 KB） | 拆为 `ProviderSettingsPane`、`AppearanceSettingsPane`、`BackupSettingsPane`、`AdvancedSettingsPane` | 同类工具开关由声明驱动，复杂表单保留分域处理 |
 | `ui/ChatViewModel.kt`（~50 KB） | 保留轻量状态容器与协程作用域，逻辑抽为 3 个协作者：`SessionController`（会话/分支/搜索）、`AttachmentController`（选文件/系统分享/文档解析）、`BackupController`（备份与恢复） | 解除多业务域状态纠缠，便于单测 |
 | `ui/ChatScreen.kt`（~50 KB） | 拆为顶部栏、消息流（预留通用 `ResultCard` 插槽）、底部输入与中途插话栏 | 聊天流可按类型挂载清单、摘要等交互卡片，不再堆 `if/else` |
 
@@ -77,7 +140,7 @@ L0 可靠底座（AppDb / Admission / SessionWrites / ReplyStore / ModelTranspor
 
 ## 四、`SKILL.md` 规范与能力准入
 
-- **单文件格式**：UTF-8 Markdown，顶部 YAML frontmatter 包含 `name`（1–64 小写字母/数字/连字符）、`description`（1–1024 UTF-16 单元），可选 `keywords` 与 `attachmentTypes`（不再硬编码在 Kotlin 中）；正文不能为空。
+- **单文件格式**：UTF-8 Markdown，顶部 frontmatter 由 `SkillFormat` 解析 `name`（1–64 小写字母/数字/连字符）、`description`（1–1024 UTF-16 单元），正文不能为空。Slice 2 沿用内置规格的 `keywords` 与 `attachmentTypes`；未来扩展头字段须另定准入，不能让用户文件自行取得自动挂载权。
 - **配额与安全**：单文件 ≤ 64 KiB，本地库最多 100 份；单轮最多激活 4 份、正文合计 ≤ 64 KiB。不加载外部脚本/ZIP，字段不授予任何工具或网络权限。
 - **独立试用**：支持在技能中心脱离旧对话与工具独立预览/试用，不写会话记录。
 
@@ -128,9 +191,72 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 - [x] 按[开发指南](development-guide.md)实跑 Core 与 App 全部 JVM 测试并核对结果，构建 Debug APK 与 AndroidTest APK。XML：Core 48、App 128（含边界测试 4），均无失败、错误或跳过；两个 APK 已安装。
 - [x] 在专用测试设备执行相关插桩与交互回归，覆盖设置与旋转、流式滚动、草稿与分享、切会话与停止、分支与备份恢复。API 37 专用 AVD 全量插桩 163 项通过；实测设置子页旋转与系统分享，Compose 合成流式内容配合滑动验证跟随与回底，切换、停止、分支和恢复由插桩覆盖。
 
+### Slice 2：统一能力注册，保留领域所有权
+
+**交付边界**：六个生产工具、六份自动挂载技能、工具设置由一张清单派生；动态用户技能从原库投影。文档解析、路由、原生联网是宿主回归面。第三章为目标契约，以下任务均未实施。先做最小生产试点，再收紧跨窗口和联网边界；安全缺口独立验证，不以迁移为由推迟到发布后。
+
+#### 迁移与回退规则
+
+- 遵循本章开头的逐项门禁。每项一个独立可编译变更，先跑现状再改，保留旧测试断言；新增保护行为须在同一项先复现再修复。每项列出的测试是额外重点，按[验证矩阵](development-guide.md)取并集；单测和插桩同名时按源码集区分。拟新增文件/测试以“新”标明。涉及写点同步 [architecture.md](architecture.md)。
+- 只在组装处过渡：S2.2 把旧表按原序拆为前段、试点、后段，同一工具只能来自一处，最终只生成一个执行索引。五项测试变体与六项生产变体由同一清单注入不同依赖生成，禁止拼两张完整表后去重。S2.3 清本地尾项，S2.8 清网络尾项，S2.9 清旧技能清单，S2.11 删除剩余桥和测试捷径。
+- 回退单位为该项完整差异（含调用者、测试及索引），有后继依赖时逆序撤回。切换注册来源与移除原条目必须同项完成；回退恢复原来源，不留双开标志。无数据库版本、文件格式或开关键迁移；安全修正独立保留，不能以回退为由重新开放已知不安全路径，无法安全降级则停发。
+
+#### 2A · 生产试点与本地能力
+
+- [x] **S2.1 固定现状与边界反例**：无前置，低风险。只改测试；以 `BuiltInTools.kt`、`Tools.kt`、`SessionController.kt`、`ChatRequests.kt` 为输入，扩 `CapabilityKernelTest`、`PackageBoundaryTest`、`ChatViewModelTest` 和 `Phase4IntegrationTest`。用假 runner 区分五/六项表，固定 ID/顺序/默认、就绪过滤、切换与重开重置、双 VM 隔离、纯文本一次请求，复跑 `CapabilityTest`、`ApiTest`、`ChatPipelineTest`。为未来目录补合法契约与违规引用样本，证明能抓跨包、原始 IO、Context 和反向依赖；不建宿主、不迁工具。验收：基线和新增断言通过，记录三协议换算请求与轨迹对照。
+  - 2A 实测（`7a8610e` 工作树）：Core 48、App 130，API 37 专用 AVD 五组插桩 120 全过。普通文本一次请求；三协议仅声明一个 `convert_units` 函数，自动换算后共两次请求、一条完成轨迹（`-40.00 摄氏度 → 华氏度`，结果 `-40 华氏度`），最终回复落库。OpenAI / Anthropic 调用与结果同为 `t1`；Gemini 保留签名 `s`，内部轨迹 `gemini-0`，不向协议补发生成 ID。
+- [x] **S2.2 单位换算贯通生产**：依赖 S2.1，高风险。`net/UnitConverter.kt` 移到新 `features/localtools/`，保留 `LocalUnitConverter.prepare`；新 `capability/CapabilityHost.kt`（含最小包值）、`BuiltInCapabilities.kt`。从 `net/BuiltInTools.kt` 移出组装至根清单，`ChatMeApp` 持有、`ChatViewModel` 注入；测试调用者改从同源夹具取表，禁止 `net → features`。只迁 `local.units`，其余五项借旧定义；先不加技能、配置或撤销框架。新 `CapabilityHostTest` 查插件 ID、跨类 ID、协议名冲突；`UnitConverterTest`、`LocalUnitConverterTest`、`Phase4IntegrationTest.unitsOpenAi/unitsAnthropic/unitsGemini` 走实际清单：仅选换算时声明一次、无弹窗、执行一次、两次请求、原 ID 回传及轨迹；关掉后不可调用。回退恢复单项和原工厂。
+- [ ] **S2.3 收齐本地工具**：依赖 S2.2，中风险。移 `BuiltInTools.kt` 的计算器、`DateTimeTool.kt`、`ChecklistTool.kt` 至 `features/localtools/`，改 `BuiltInCapabilities.kt` 和关联夹具，删本地桥；不改 Core 引擎或三协议。`LocalToolsContractTest`、`Local*Test`、`UnitConverterTest`、`ApiTest`、`CapabilityKernelTest` 验四项原序、旧二元计算参数、时钟注入、只读清单、坏参数及一次消费。回退只还原这三项。
+
+#### 2B · 生命周期与授权
+
+- [ ] **S2.4 隔离运行句柄与撤销**：依赖 S2.3，高风险。改 `capability/CapabilityHost.kt`、`net/Tools.kt`、`ChatRequests.kt`、`ChatViewModel.kt`，复用 `ChatPipeline` 调用的 `ToolRegistry.watchRevocations`；从同源定义按请求创建可撤销项，保留测试注入的注册身份。仅切生命周期，不改配置写入。扩 `CapabilityHostTest`、`ChatPipelineTest`、`ChatViewModelTest`、`Phase4IntegrationTest`：两个 VM 同 ID 不串选，待批、排队、执行、续轮各撤销一次，旧调用不能重用，新运行可重新选择；切会话不转移、失败只重试保存。回退到单次选择旧实例的适配。
+- [ ] **S2.5 封住恢复后的旧票**：依赖 S2.4，高风险。先在 `BackupRecoveryTest`、`ChatViewModelTest` 注入技能合并失败，再聚焦 `data/ExportBackup.kt:applyRestore`、`Admission.kt:restore`、`ui/BackupController.kt`，区分库提交前回滚和提交后文件失败。验收：提交前失败无半写；提交后合并失败仍推进恢复代次一次、窗口重载、旧保存/批准无效、用户看见部分结果且可重试合并；`RestorePageTest`、`SkillManagerTest` 验互斥和原库保全。不改备份格式、合并策略和普通写入。回退仅恢复原提交信号路径，已复现问题阻断发布。
+- [ ] **S2.6 搜索配置与凭据一致性**：依赖 S2.5，高风险。先测长端点、恢复换目标、旧票清钥和写失败；改 `data/WebSearchSettings.kt`、`ProviderSettings.kt`、`ExportBackup.kt`、`ui/AdvancedSettingsPane.kt`，按第三章处理原票写、清钥、重置、失败补偿和目标冲突，保留旧键及合法缺省。`WebPolicyTest`、`ExportBackupTest`、`BackupRecoveryTest`、`Phase2DataTest`、`RestorePageTest` 验超过 64 字符端点往返、旧 v2 和部分设置、非法值拒绝、恢复不改投本机密钥、重开值一致及无密钥导出。不迁移工具开关。与注册独立，失败保留原配置，禁止回退到可错投的发布包。
+- [ ] **S2.7 搜索绑定与实际入队复核**：依赖 S2.6，高风险。改 `WebSearchSettings.kt`、`net/WebSearchClient.kt`、`ChatRequests.kt`、`capability/CapabilityHost.kt`，从原 runner 接入就绪和请求绑定，原生联网开关变化也须使旧透传计划停止新增发送。复用 S2.4 句柄，锁只覆盖校验、取钥和入队；不引入第二个模型传输。`WebCapabilitiesTest`、`ChatPipelineTest`、`Phase4IntegrationTest`、`ChatViewModelTest` 用可暂停假传输验证批准前后、实际入队前、清钥、重置、换回同地址、在途取消及续轮：失效后零新出站、无迟到回传、凭据不进插件及错误。无法核实绑定时阻断该项，回退不撤 S2.6。
+- [ ] **S2.8 联网工具切至单点注册**：依赖 S2.7，高风险。新 `features/web/` 收 `WebFetchTool.kt`、`WebSearchTool.kt` 的声明与适配，`fetchPublicWebpage` 和受信客户端留 `net/`；改根清单、`ChatMeApp`、`ChatRequests`、`ChatViewModel`，删旧网络拼装、`TOOL_ID_WEB_SEARCH` 分支和 VM 专用就绪回调。就绪条件随贡献绑定，原生 wire 仍归宿主。`WebPolicyTest`、`WebCapabilitiesTest`、`ApiTest`、`ChatLogicTest`、`Phase4IntegrationTest` 验三后端、混合 DNS 拒绝、禁跳转、内容限制、无配置不声明搜索、两工具逐次批准与拒绝；六工具仅一套来源。回退还原网络适配位置，保留绑定保护。
+
+#### 2C · 技能与设置消费
+
+- [ ] **S2.9 接入静态技能与动态库**：依赖 S2.8，高风险。将 `skills/BuiltInSkills.kt` 六项规格移至新 `features/skills/`，改 `BuiltInCapabilities.kt`、`CapabilityHost.kt`、`ChatMeApp.kt`、`SkillManager.kt`、`ui/SkillSelection.kt`；资产读取留宿主，技能规格值放中立契约包，避免 `features → skills`。从唯一规格加载一次，目录消费同一状态对象；无第二份启用表。`SkillFormatTest`、`SkillMatcherTest`、`SkillManagerTest`、`SkillSelectionTest`、`SkillIntegrationTest`、`ChatViewModelTest` 验六内置两示例、配额、重名升级、暂停/重导、重启、备份合并、试用隔离、逐轮失效及原文不污染；坏资产/库可诊断。无 `activate_skill`。回退原规格加载，用户文件原样可读。
+- [ ] **S2.10 工具开关由声明派生**：依赖 S2.9，中风险。新 `ui/ToolSettingsFields.kt`，改 `CapabilityHost.kt`、`Root.kt`、`SettingsScreen.kt`、`AdvancedSettingsPane.kt` 的投影传递，沿原 `toggleTool`。仅 Boolean，复用现有行样式和状态，不重写搜索、服务商或技能页面。`CapabilityHostTest`、`RestorePageTest`、`ChatViewModelTest` 验字段地址冲突、顺序、旋转、切换重置、忙时拒绝、搜索未就绪不改变显式选择。回退原 definitions 渲染，无存储回滚。
+
+#### 2D · 清理与接入证明
+
+- [ ] **S2.11 删除过渡路径并封边界**：依赖 S2.10，高风险。清理 `net/BuiltInTools.kt` 残留、根清单桥、VM 默认旧表和测试直取旧单例；更新 `PackageBoundaryTest`、`CapabilityKernelTest`、`ApiTest`、`LocalToolsContractTest`、`UnitConverterTest`、`TextToolFixture.kt` 及所有引用。将已有测试组装集中到一处，边界扫描也覆盖测试源码的 `features/` 插件实现（测试断言与实现分文件）。保留 `ToolRegistry.empty`、自定义预算和故障注入，禁止测试复制生产表。验收：全仓查调用者无旧工厂/双清单，改名移包反例仍失败，运行时无具体工具分支。跑两模块 JVM 与 `Phase4IntegrationTest`；回退仅恢复桥，不换生产来源。
+- [ ] **S2.12 验证最小接入成本**：依赖 S2.11，低风险。新 `app/src/test/kotlin/app/chatme/features/probe/`，以纯本地字符串计数工具与同包测试为例；只在测试组装清单加一条，使用生产宿主构造、字段投影、`ToolStream`、`executeToolBatch` 与 `writeRounds`。新 `ProbePluginTest` 验发现、开关、错误输入、单次执行、三协议结果关联、撤销及移除后消失；`PackageBoundaryTest` 对样例也执行同一规则。对照 `git diff --name-only`，除样例目录和一处测试清单外不改文件（任务记录除外），Release 不含样例。回退删样例和登记行。
+
+#### Session 分组
+
+一个 Session 同时只做一个编号；每行均独立跑公共门禁和上列专项，风险项不得夹带下一行。最后一行必须新开上下文，从工作树和本轮实测重新判断。
+
+| Session | 执行切片 | 目标 | 风险 | 验收重点 |
+|---|---|---|---|---|
+| 2A | S2.1 | 对照基线 | 低 | 五/六项、双窗口、三协议、边界反例 |
+| 2B | S2.2 | 首次切生产 | 高 | 单位换算全链、零重复 |
+| 2C | S2.3 | 本地收口 | 中 | 参数、顺序、精度、时间 |
+| 2D | S2.4 | 运行生命周期 | 高 | 在途撤销、再启用、归属 |
+| 2E | S2.5 | 恢复提交边界 | 高 | 文件故障、旧票和窗口重载 |
+| 2F | S2.6 | 配置与凭据 | 高 | 旧值、端点、补偿、恢复 |
+| 2G | S2.7 | 运行授权 | 高 | 入队竞态、拒绝改投、取消 |
+| 2H | S2.8 | 联网生产替换 | 高 | 公网策略、逐次确认、原生透传 |
+| 2I | S2.9 | 技能来源 | 高 | 对象失效、配额、备份和试用 |
+| 2J | S2.10 | 设置消费 | 中 | 真机或 AVD 开关与旋转 |
+| 2K | S2.11 | 清理旧路 | 高 | 全量 JVM、边界与协议插桩 |
+| 2L | S2.12 | 扩展演练 | 低 | 单登记、宿主零改动、样例不发布 |
+| 2M（全新） | 集成验收 | 独立复核 | 高 | 下列全部证据；失败退回所属切片 |
+
+#### Slice 2 集成验收
+
+- [ ] 逐项核对 S2.1～S2.12、变更清单、源码索引与写点。生产六工具、六内置技能只从一处发现；动态库无重复项；注册时四类冲突和初始化错误可定位。无旧表、全局偏好副本、空扩展框架或新增依赖。
+- [ ] 复演 probe：仅新目录和一行测试清单，`ChatMeApp`、`ChatViewModel`、`ChatRequests`、`ChatPipeline`、`ChatScreen`、`SettingsScreen`、`AdvancedSettingsPane`、其他插件、协议、传输、数据库和构建脚本零改动。检查发布输入及 R8 产物无 probe。另对照真实 `local.units` 链路，防止只在模拟宿主成立。
+- [ ] 模拟服务对照基线：无工具调用的普通聊天一次请求；单次换算成功后一次续轮共两次；关闭全部可选项仍可聊天。三协议声明、分片、多调用、ID/签名、拒绝、失败、超预算、上下文和用量、轨迹恢复一致。无暗中规划请求或自动放行联网。
+- [ ] 多 VM、多会话、旋转、进程重开、启停与再启用、旧票、配置竞态、断网和取消均验证。凭据只到绑定目标；公开契约形状、插件依赖正反例、提示/日志/错误/轨迹/备份用假密钥哨兵核查。公网 HTTPS、DNS、禁跳转及权限逐次确认保持。
+- [ ] 内置与用户技能手动优先、配额、同名、试用、停用、恢复合并及失败均通过。回归文件分享、PDF/DOCX/OCR、页图清理、草稿修订、分支、切换停止、删除等待、检查点、终写失败只保存和启动不重放；含 `DocumentIntegrationTest`、`ShareIntegrationTest`、`Phase5BranchIntegrationTest`、`BackupRecoveryTest`。
+- [ ] 按[开发指南](development-guide.md)实跑 `:core:test --rerun :app:testDebugUnitTest --rerun`（含 `PackageBoundaryTest`）、`:app:assembleDebug :app:assembleDebugAndroidTest`、专用设备全量插桩与交互、`:app:assembleRelease :app:lintRelease`。核 XML、设备 API/ABI 与 runner 结果、R8 实际执行、lint 错误及新增警告、冷启与首字对照、`git diff --check`。记录实际命令、报告路径、失败/跳过及原因；缺证据不勾选，不沿用 Slice 1 成绩。
+
 ### 后续里程碑
 
-- **Slice 2（建立统一能力底座）**：落地 `CapabilityHost`、`PluginContext`、`CapabilityPlugin` 与声明式 `SettingField`；将现有工具、技能、文档解析、路由迁入 `features/*` 能力包，激活 `CapabilityRegistry`。
 - **Slice 3（升级 Agent Loop 与柔和插话）**：在 `ChatPipeline` 接入 `PendingSteerQueue`、轮次状态流与每轮检查点；接入 `activate_skill` 两段式按需加载；聊天页支持运行中输入插话。
 - **Slice 4（体验打磨与会话产物）**：落地 `ExecutionContext`（自贴链接自动抓网页）与 `ArtifactEntity`（可原地更新的待办清单卡片），完成真机验收。
 

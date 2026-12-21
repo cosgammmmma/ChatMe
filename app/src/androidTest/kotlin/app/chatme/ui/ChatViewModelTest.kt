@@ -50,6 +50,7 @@ class ChatViewModelTest {
     private lateinit var vm: ChatViewModel
     private var store = ViewModelStore()
     private lateinit var pickedDir: File
+    private val defaultTools = app.chatme.builtInCapabilities().tools.defaultEnabledIds
     private val model1 = ModelEntity("m1", "p", "model-one", "模型一", "UNKNOWN", "unknown", null, null, "low,high", false, 1)
     private val model2 = model1.copy(id = "m2", remoteId = "model-two", displayName = "模型二")
 
@@ -373,9 +374,29 @@ class ChatViewModelTest {
         } finally { resume.complete(Unit) }
     }
 
+    @Test fun toolSelectionResetsOnSwitchAndReturnAndCannotChangeWhileLoading() = runBlocking {
+        assertEquals(defaultTools, waitFor { it.conversationId == "b" && !it.loading }.enabledTools)
+        withContext(Dispatchers.Main) {
+            vm.toggleTool("calculator")
+            assertEquals(defaultTools - "calculator", vm.state.value.enabledTools)
+            vm.open("a")
+            assertTrue(vm.state.value.loading)
+            assertEquals(defaultTools, vm.state.value.enabledTools)
+            vm.toggleTool("local.units")
+            assertEquals(defaultTools, vm.state.value.enabledTools)
+        }
+        assertEquals(defaultTools, waitFor { it.conversationId == "a" && !it.loading }.enabledTools)
+        withContext(Dispatchers.Main) { vm.toggleTool("local.units") }
+        assertEquals(defaultTools - "local.units", vm.state.value.enabledTools)
+        open("b")
+        assertEquals(defaultTools, vm.state.value.enabledTools)
+    }
+
     @Test fun startupRestoresLastOpenedBeforeDraftAndNewChatUsesDefaults() = runBlocking {
         waitFor { it.conversationId == "b" && !it.loading }
         open("a")
+        withContext(Dispatchers.Main) { vm.toggleTool("calculator") }
+        assertEquals(defaultTools - "calculator", vm.state.value.enabledTools)
         db.chat().updateDraft("b", "另一段草稿", 999)
         store.clearAndJoin()
         saveChatDefaults(db, ChatDefaults("m2", "low"))
@@ -384,8 +405,14 @@ class ChatViewModelTest {
         val restored = waitFor { it.conversationId == "a" && !it.loading }
         assertEquals("m1", restored.model?.id)
         assertEquals("high", restored.effort)
-        withContext(Dispatchers.Main) { vm.newChat("默认配置") }
+        assertEquals(defaultTools, restored.enabledTools)
+        withContext(Dispatchers.Main) {
+            vm.toggleTool("calculator")
+            assertEquals(defaultTools - "calculator", vm.state.value.enabledTools)
+            vm.newChat("默认配置")
+        }
         val fresh = waitFor { it.conversationTitle == "默认配置" && !it.loading }
+        assertEquals(defaultTools, fresh.enabledTools)
         assertEquals("m2", fresh.model?.id)
         assertEquals("low", db.chat().conversation(fresh.sessionKey)?.effort)
         assertEquals("另一段草稿", db.chat().conversation("b")?.draftText)
@@ -591,6 +618,11 @@ class ChatViewModelTest {
             assertEquals(null, vm.activeRun.value)
             db.admission.ready = true
             vm.send()
+            assertTrue(vm.state.value.sending)
+            vm.toggleTool("calculator")
+            assertEquals(defaultTools, vm.state.value.enabledTools)
+            other.toggleTool("calculator")
+            assertEquals(defaultTools, other.state.value.enabledTools)
             other.send()
             assertEquals("a", other.activeRun.value?.session)
         }
@@ -658,8 +690,13 @@ class ChatViewModelTest {
             vm.editDraft("旧草稿")
         }
         attach("a", "old.txt")
-        withContext(Dispatchers.Main) { vm.newChat() }
+        withContext(Dispatchers.Main) {
+            vm.toggleTool("calculator")
+            assertEquals(defaultTools - "calculator", vm.state.value.enabledTools)
+            vm.newChat()
+        }
         val fresh = vm.state.value
+        assertEquals(defaultTools, fresh.enabledTools)
         assertNull(fresh.conversationId)
         assertEquals("", fresh.conversationTitle)
         assertEquals("p", fresh.providerId)
@@ -749,7 +786,14 @@ class ChatViewModelTest {
                 .also { store.put("peer", it); it.open("a") }
         }
         withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading } }
-        withContext(Dispatchers.Main) { vm.editDraft("本机草稿") }
+        withContext(Dispatchers.Main) {
+            vm.toggleTool("calculator")
+            assertEquals(defaultTools, peer.state.value.enabledTools)
+            peer.toggleTool("local.units")
+            vm.editDraft("本机草稿")
+            assertEquals(defaultTools - "calculator", vm.state.value.enabledTools)
+            assertEquals(defaultTools - "local.units", peer.state.value.enabledTools)
+        }
         db.admission.writes.withLock { assertEquals("本机草稿", db.chat().conversation("a")!!.draftText) }
         val backup = app.chatme.data.exportKeylessBackup(db)
         val edited = backup.copy(
@@ -760,6 +804,8 @@ class ChatViewModelTest {
         val restored = waitFor { !it.loading && it.currentLeafId == "m" }
         assertEquals("本机草稿", restored.draft)
         val other = withTimeout(5000) { peer.state.first { !it.loading && it.currentLeafId == "m" } }
+        assertEquals(defaultTools, restored.enabledTools)
+        assertEquals(defaultTools, other.enabledTools)
         assertEquals(restored.messages, other.messages)
         assertEquals(restored.draft, other.draft)
         assertTrue(restored.exportSnapshot().format(BuiltInFormat.MARKDOWN).content.contains("恢复消息"))
