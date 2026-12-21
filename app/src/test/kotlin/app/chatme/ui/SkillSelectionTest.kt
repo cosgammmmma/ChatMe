@@ -245,4 +245,70 @@ class SkillSelectionTest {
         state.value = state.value.copy(builtInEntries = listOf(autoBuiltIn.copy()))
         assertFalse(skillAccess.valid(resolved))
     }
+
+    @Test fun twoStageCatalogModeDirectInjectsManualAndAttachmentAndCatalogsRemainingEnabledSkills() {
+        val manual = item("custom-guide", "CUSTOM-GUIDE-BODY")
+        val imgSkill = SkillEntry(
+            skill = SkillFormat.create("screenshot-notice", "截图通知待办提取", "IMG-BODY-SECRET"),
+            enabled = true,
+            source = app.chatme.core.CapabilitySource.FIRST_PARTY,
+            autoMatch = true,
+            attachmentTypes = setOf("image"),
+            keywords = setOf("群通知"),
+        )
+        val kwSkill = SkillEntry(
+            skill = SkillFormat.create("daily-writing", "日常写作润色", "WRITING-BODY-SECRET"),
+            enabled = true,
+            source = app.chatme.core.CapabilitySource.FIRST_PARTY,
+            autoMatch = true,
+            keywords = setOf("请假条"),
+        )
+        val disabledSkill = item("disabled-one", "DISABLED-BODY").copy(enabled = false)
+        val state = MutableStateFlow(
+            SkillState(ready = true, active = true, entries = listOf(manual, disabledSkill), builtInEntries = listOf(imgSkill, kwSkill)),
+        )
+        val skillAccess = SkillAccess(state)
+
+        // 1. Plain prompt with enableSkillCatalog=true: no direct body injection, lightweight catalog injected without bodies
+        val plainCatalogPlan = planChat(
+            model.copy(contextWindow = 4096), "default", "host-system",
+            ChatParameters(), app.chatme.testCapabilities().tools.select(emptySet()), true,
+            emptyList(), emptyList(), "openai", "帮我写请假条", emptyList(),
+            skills = null, skillAccess = skillAccess, enableSkillCatalog = true,
+        )
+        assertNull(plainCatalogPlan.directSkills)
+        assertEquals(listOf("custom-guide", "daily-writing", "screenshot-notice"), plainCatalogPlan.skillCatalog.entries.map { it.name })
+        val systemText = plainCatalogPlan.turns.filter { it.role == "system" }.joinToString("\n") { it.text }
+        assertTrue(systemText.contains("daily-writing"))
+        assertTrue(systemText.contains("screenshot-notice"))
+        assertFalse(systemText.contains("WRITING-BODY-SECRET"))
+        assertFalse(systemText.contains("IMG-BODY-SECRET"))
+        assertFalse(systemText.contains("disabled-one"))
+
+        // 2. Manual + image attachment: both direct-injected, remaining skill stays in catalog
+        val mixedPlan = planChat(
+            model.copy(vision = "YES", contextWindow = 4096), "default", "host-system",
+            ChatParameters(), app.chatme.testCapabilities().tools.select(emptySet()), true,
+            emptyList(), emptyList(), "openai", "看看这张图", listOf(PendingFile("a.png", "image/png", "/a.png")),
+            skills = SkillSelection(listOf(manual), keep = false), skillAccess = skillAccess, enableSkillCatalog = true,
+        )
+        assertEquals(listOf("custom-guide", "screenshot-notice"), mixedPlan.directSkills!!.entries.map { it.skill.name })
+        assertEquals(listOf("daily-writing"), mixedPlan.skillCatalog.entries.map { it.name })
+        val mixedSystem = mixedPlan.turns.filter { it.role == "system" }.joinToString("\n") { it.text }
+        assertTrue(mixedSystem.contains("CUSTOM-GUIDE-BODY"))
+        assertTrue(mixedSystem.contains("IMG-BODY-SECRET"))
+        assertTrue(mixedSystem.contains("daily-writing"))
+        assertFalse(mixedSystem.contains("WRITING-BODY-SECRET"))
+
+        // 3. Paused skill center injects no empty catalog
+        state.value = state.value.copy(active = false)
+        val pausedPlan = planChat(
+            model.copy(contextWindow = 4096), "default", "host-system",
+            ChatParameters(), app.chatme.testCapabilities().tools.select(emptySet()), true,
+            emptyList(), emptyList(), "openai", "你好", emptyList(),
+            skills = null, skillAccess = skillAccess, enableSkillCatalog = true,
+        )
+        assertTrue(pausedPlan.skillCatalog.isEmpty)
+        assertEquals(2, pausedPlan.turns.size)
+    }
 }

@@ -288,7 +288,7 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 
 #### 3B · 首轮轻量能力目录与两段式按需技能（`activate_skill`）
 
-- [ ] **S3.3 首轮轻量技能目录与快筛策略分流**：依赖 S3.2，中风险。改 `ui/SkillSelection.kt`、`ui/ChatLogic.kt`、`core/SkillMatcher.kt`、`ui/ChatRequests.kt`。拆分首轮直注（显式手选 + 附件 MIME 强命中）与首轮目录候选（其余已启用且无冲突技能）；目录仅含 `name` 与一句话 `description`，受条数与字节预算限制；技能中心停用或无可用技能时不注入空目录，普通问答零额外开销。跑 `SkillMatcherTest`、`SkillSelectionTest`、`ChatLogicTest`、`SkillIntegrationTest`（核 `HostModelService.trial` 独立试用不受影响）。
+- [x] **S3.3 首轮轻量技能目录与快筛策略分流**：依赖 S3.2，中风险。改 `ui/SkillSelection.kt`、`ui/ChatLogic.kt`、`core/SkillMatcher.kt`、`ui/ChatRequests.kt`。拆分首轮直注（显式手选 + 附件 MIME 强命中）与首轮目录候选（其余已启用且无冲突技能）；目录仅含 `name` 与一句话 `description`，受条数与字节预算限制；技能中心停用或无可用技能时不注入空目录，普通问答零额外开销。跑 `SkillMatcherTest`、`SkillSelectionTest`、`ChatLogicTest`、`SkillIntegrationTest`（核 `HostModelService.trial` 独立试用不受影响）。
 - [ ] **S3.4 接入 `activate_skill` 与运行期动态技能槽**：依赖 S3.3，高风险。改 `features/skills/`、`BuiltInCapabilities.kt`、`capability/CapabilityHost.kt`、`ui/SkillSelection.kt`、`ui/ChatRequests.kt`、`ui/ChatPipeline.kt`。提供受控只读工具 `activate_skill(name)`（`SAFE_LOCAL`、`readOnly = true`，经宿主窄接口按请求绑定，不暴露 `SkillManager` 写能力或文件系统，不生成高级设置开关）。调用成功合并至运行期动态技能槽并在下一轮 `system` 槽生效，`ToolResult` 与 `toolTrace`（`STEP_KIND_SKILL`）仅存 ≤ 512 字符摘要；重复激活幂等，超配额（> 4 份或 > 64 KiB）、未启用、不存在或重名冲突返回结构化失败；续轮 `beforeSend` 与 `beforeExecute` 复核动态技能槽对象身份。跑 `CapabilityHostTest`、`SkillSelectionTest`、`SkillIntegrationTest`、`ChatPipelineTest`、`Phase4IntegrationTest`、`PackageBoundaryTest`。
 
 #### 3C · 循环状态流、每轮检查点与柔和插话队列

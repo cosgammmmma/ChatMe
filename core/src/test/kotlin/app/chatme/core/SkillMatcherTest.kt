@@ -44,4 +44,32 @@ class SkillMatcherTest {
         val matched = SkillMatcher.match(list, SkillMatchInput("设计"), maxCount = 3, maxBodyBytes = 150)
         assertEquals(listOf("skill-0", "skill-1"), matched.map { it.candidate.name })
     }
+
+    @Test fun attachmentStrongMatchAndBoundedLightweightCatalogSplitCandidates() {
+        val img = candidate("screenshot-notice", "提取截图通知待办\n多行描述", attachmentTypes = setOf("image"), keywords = setOf("通知"))
+        val writing = candidate("daily-writing", "日常写作与润色", keywords = setOf("请假条"))
+        val disabled = candidate("off-skill", "停用技能", enabled = false)
+        val userCustom = candidate("my-style", "自定义口吻", source = CapabilitySource.USER, autoMatch = false)
+        val all = listOf(img, writing, disabled, userCustom)
+
+        // Strong attachment match ignores keyword-only skills and disabled skills
+        val strong = SkillMatcher.matchAttachmentStrong(all, listOf("image/png"))
+        assertEquals(listOf("screenshot-notice"), strong.map { it.candidate.name })
+        assertTrue(SkillMatcher.matchAttachmentStrong(all, emptyList()).isEmpty())
+
+        // Catalog excludes direct-injected skills and disabled skills, flattens description to one line
+        val catalog = SkillMatcher.buildCatalog(all, excludeNames = setOf("screenshot-notice"))
+        assertEquals(listOf("daily-writing", "my-style"), catalog.entries.map { it.name })
+        assertFalse(catalog.truncated)
+
+        // Catalog enforces count and byte budgets
+        val bounded = SkillMatcher.buildCatalog(
+            listOf(img, writing, userCustom),
+            maxCount = 2,
+            maxBytes = 1024,
+        )
+        assertEquals(2, bounded.entries.size)
+        assertTrue(bounded.truncated)
+        assertFalse(bounded.entries.any { '\n' in it.description })
+    }
 }

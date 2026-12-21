@@ -125,9 +125,10 @@ internal class ChatRequests(
     private suspend fun SendTarget.prepareHistory(
         enabledTools: Set<String>, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
         skills: SkillSelection?, text: String? = null, files: List<PendingFile> = emptyList(),
+        enableSkillCatalog: Boolean = false,
     ) = withContext(Dispatchers.IO) {
         val plan = planChat(model, effort, systemPrompt, params, tools.bindForRequest(enabledTools), confirmed, path, attachments,
-            binding.provider.kind, text, files, skills, skillAccess, nativeWebSearch)
+            binding.provider.kind, text, files, skills, skillAccess, nativeWebSearch, enableSkillCatalog = enableSkillCatalog)
         validateRequest(plan.turns, pickedDir)
         plan
     }

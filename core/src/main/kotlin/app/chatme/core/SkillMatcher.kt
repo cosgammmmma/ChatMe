@@ -27,6 +27,20 @@ data class SkillMatchResult(
     val reasons: List<String>,
 )
 
+/** Metadata-only entry rendered in the first-round lightweight skill catalog. */
+data class SkillCatalogEntry(
+    val name: String,
+    val description: String,
+)
+
+/** Bounded lightweight skill catalog for on-demand activation without injecting full bodies. */
+data class SkillCatalog(
+    val entries: List<SkillCatalogEntry>,
+    val truncated: Boolean = false,
+) {
+    val isEmpty: Boolean get() = entries.isEmpty()
+}
+
 /**
  * Lightweight deterministic matcher using skill name, description, keywords, attachment types,
  * and user intent. Never reads or grants tool/file/network permissions.
@@ -34,6 +48,9 @@ data class SkillMatchResult(
 object SkillMatcher {
     const val DEFAULT_MAX_COUNT = 4
     const val DEFAULT_MAX_BODY_BYTES = 64 * 1024
+    const val DEFAULT_CATALOG_MAX_COUNT = 24
+    const val DEFAULT_CATALOG_MAX_BYTES = 4 * 1024
+    const val DEFAULT_CATALOG_DESC_MAX_CHARS = 120
 
     private val asciiToken = Regex("[a-z0-9]{2,}")
     private val cjkRun = Regex("[\\u4e00-\\u9fff]{2,}")
@@ -162,6 +179,79 @@ object SkillMatcher {
             }
         }
         return out
+    }
+
+    /**
+     * Strong first-round fast-path matcher: only selects enabled auto-match skills whose
+     * declared attachment MIME patterns match at least one attached file.
+     */
+    fun matchAttachmentStrong(
+        candidates: List<SkillCandidate>,
+        attachmentMimes: List<String>,
+        maxCount: Int = DEFAULT_MAX_COUNT,
+        maxBodyBytes: Int = DEFAULT_MAX_BODY_BYTES,
+    ): List<SkillMatchResult> {
+        if (candidates.isEmpty() || attachmentMimes.isEmpty() || maxCount <= 0 || maxBodyBytes <= 0) return emptyList()
+        val mimeSet = attachmentMimes.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        if (mimeSet.isEmpty()) return emptyList()
+        val matched = candidates.mapNotNull { candidate ->
+            if (!candidate.enabled || !candidate.autoMatch || candidate.attachmentTypes.isEmpty()) return@mapNotNull null
+            val hit = mimeSet.any { mime ->
+                candidate.attachmentTypes.any { pattern -> matchesAttachmentType(mime, pattern) }
+            }
+            if (!hit) return@mapNotNull null
+            SkillMatchResult(candidate, score = 40, explicit = false, reasons = listOf("attachment"))
+        }.sortedBy { it.candidate.name }
+
+        val selected = mutableListOf<SkillMatchResult>()
+        val seenNames = mutableSetOf<String>()
+        var usedBytes = 0
+        for (result in matched) {
+            if (selected.size >= maxCount) break
+            if (!seenNames.add(result.candidate.name)) continue
+            if (result.candidate.bodyBytes < 0 || usedBytes + result.candidate.bodyBytes > maxBodyBytes) continue
+            selected += result
+            usedBytes += result.candidate.bodyBytes
+        }
+        return selected
+    }
+
+    /**
+     * Builds a bounded lightweight skill catalog containing only name + single-line description
+     * (never full skill body) for remaining enabled candidates not already direct-injected.
+     */
+    fun buildCatalog(
+        candidates: List<SkillCandidate>,
+        excludeNames: Set<String> = emptySet(),
+        maxCount: Int = DEFAULT_CATALOG_MAX_COUNT,
+        maxBytes: Int = DEFAULT_CATALOG_MAX_BYTES,
+        maxDescChars: Int = DEFAULT_CATALOG_DESC_MAX_CHARS,
+    ): SkillCatalog {
+        if (candidates.isEmpty() || maxCount <= 0 || maxBytes <= 0) return SkillCatalog(emptyList())
+        val eligible = candidates
+            .filter { it.enabled && it.name !in excludeNames }
+            .distinctBy { it.name }
+            .sortedBy { it.name }
+        if (eligible.isEmpty()) return SkillCatalog(emptyList())
+
+        val entries = mutableListOf<SkillCatalogEntry>()
+        var usedBytes = 0
+        var truncated = false
+        for (candidate in eligible) {
+            if (entries.size >= maxCount) {
+                truncated = true
+                break
+            }
+            val oneLineDesc = candidate.description.replace(Regex("\\s+"), " ").trim().take(maxDescChars)
+            val entryBytes = candidate.name.encodeToByteArray().size + oneLineDesc.encodeToByteArray().size + 6
+            if (usedBytes + entryBytes > maxBytes) {
+                truncated = true
+                continue
+            }
+            entries += SkillCatalogEntry(candidate.name, oneLineDesc)
+            usedBytes += entryBytes
+        }
+        return SkillCatalog(entries, truncated)
     }
 
     private const val MIN_AUTO_SCORE = 20

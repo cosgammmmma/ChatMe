@@ -122,4 +122,86 @@ internal class SkillAccess(
             else -> SkillSelection(manualEntries + autoEntries, keep = manual!!.keep, mountKind = SkillMountKind.MANUAL)
         }
     }
+
+    /**
+     * Two-stage first-round resolution:
+     * - When [includeCatalog] is true: direct-injects explicit manual selections + strong attachment MIME hits,
+     *   and places remaining enabled non-conflicting skills into a bounded lightweight catalog.
+     * - When [includeCatalog] is false: falls back to legacy single-stage [resolveForRequest].
+     */
+    fun resolvePlan(
+        manual: SkillSelection?,
+        userText: String,
+        attachmentMimes: List<String> = emptyList(),
+        includeCatalog: Boolean = false,
+    ): SkillPlanResolution {
+        if (!includeCatalog) {
+            return SkillPlanResolution(direct = resolveForRequest(manual, userText, attachmentMimes))
+        }
+        if (manual != null) validate(manual)
+        val current = library.value
+        if (!current.ready || !current.active) return SkillPlanResolution(direct = manual)
+
+        val manualEntries = manual?.entries.orEmpty()
+        val manualNames = manualEntries.mapTo(hashSetOf()) { it.skill.name }
+        val usedBytes = manualEntries.sumOf { it.skill.body.encodeToByteArray().size }
+        val remainingCount = SkillSelection.MAX_COUNT - manualEntries.size
+        val remainingBytes = SkillMatcher.DEFAULT_MAX_BODY_BYTES - usedBytes
+
+        val usableEnabled = current.usableEntries.filter { it.enabled }
+        val strongAutoEntries = if (remainingCount > 0 && remainingBytes > 0 && attachmentMimes.isNotEmpty()) {
+            val candidates = usableEnabled.filter { it.autoMatch && it.skill.name !in manualNames }
+            val byName = candidates.associateBy { it.skill.name }
+            SkillMatcher.matchAttachmentStrong(
+                candidates = candidates.map { it.toCandidate() },
+                attachmentMimes = attachmentMimes,
+                maxCount = remainingCount,
+                maxBodyBytes = remainingBytes,
+            ).mapNotNull { byName[it.candidate.name] }
+        } else {
+            emptyList()
+        }
+
+        val direct = when {
+            manualEntries.isEmpty() && strongAutoEntries.isEmpty() -> null
+            manualEntries.isEmpty() -> SkillSelection(strongAutoEntries, keep = false, mountKind = SkillMountKind.AUTO)
+            strongAutoEntries.isEmpty() -> manual
+            else -> SkillSelection(manualEntries + strongAutoEntries, keep = manual!!.keep, mountKind = SkillMountKind.MANUAL)
+        }
+        val directNames = direct?.entries?.mapTo(hashSetOf()) { it.skill.name }.orEmpty()
+        val catalog = SkillMatcher.buildCatalog(
+            candidates = usableEnabled.map { it.toCandidate() },
+            excludeNames = directNames,
+        )
+        return SkillPlanResolution(direct = direct, catalog = catalog)
+    }
+}
+
+internal data class SkillPlanResolution(
+    val direct: SkillSelection?,
+    val catalog: app.chatme.core.SkillCatalog = app.chatme.core.SkillCatalog(emptyList()),
+)
+
+internal fun app.chatme.core.SkillCatalog.formatCatalogSlot(): String {
+    require(entries.isNotEmpty()) { "技能目录为空" }
+    return buildString {
+        appendLine("以下是当前可用技能的轻量目录（仅含名称与简介，未加载正文）。若任务确需某项技能的详细步骤，可调用 activate_skill(name) 按需加载；普通问题请直接回答，无需调用。")
+        for (item in entries) {
+            append("- ")
+            append(item.name)
+            if (item.description.isNotBlank()) {
+                append("：")
+                append(item.description)
+            }
+            appendLine()
+        }
+        if (truncated) appendLine("（其余技能因目录预算省略）")
+    }.trimEnd()
+}
+
+internal fun injectSkillCatalog(turns: List<ChatTurn>, catalog: app.chatme.core.SkillCatalog): List<ChatTurn> {
+    if (catalog.isEmpty) return turns
+    val slot = ChatTurn("system", catalog.formatCatalogSlot())
+    val insertAt = turns.indexOfFirst { it.role != "system" }.let { if (it < 0) turns.size else it }
+    return turns.take(insertAt) + slot + turns.drop(insertAt)
 }

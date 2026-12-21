@@ -86,6 +86,8 @@ internal data class ChatPlan(
     val validateContext: (() -> Unit)? = null,
     val nativeWebSearch: NativeWebSearchWire = NativeWebSearchWire.NONE,
     val initialSteps: List<app.chatme.data.ToolRecord> = emptyList(),
+    val directSkills: SkillSelection? = null,
+    val skillCatalog: app.chatme.core.SkillCatalog = app.chatme.core.SkillCatalog(emptyList()),
 )
 
 private val attachmentBlockBoundary = Regex("""(?:\r?\n){1,2}(?:\[附件：|PDF 图片附件：|图片：)""")
@@ -110,6 +112,7 @@ internal fun planChat(
     kind: String, newText: String? = null, files: List<PendingFile> = emptyList(),
     skills: SkillSelection? = null, skillAccess: SkillAccess? = null,
     nativeWebSearch: NativeWebSearchWire = NativeWebSearchWire.NONE,
+    enableSkillCatalog: Boolean = false,
 ): ChatPlan {
     val turns = if (newText == null) {
         requestHistoryForPath(model, path, attachments, prompt, params.contextMessages)
@@ -151,10 +154,10 @@ internal fun planChat(
         check(skills == null) { "技能中心不可用，请重新选择" }
         ChatPlan(model, effort, turns, params, tools, nativeWebSearch = nativeWebSearch, initialSteps = initialSteps)
     } else {
-        val resolvedSkills = skillAccess.resolveForRequest(skills, queryText, mimeList)
-        if (resolvedSkills == null) {
-            ChatPlan(model, effort, turns, params, tools, nativeWebSearch = nativeWebSearch, initialSteps = initialSteps)
-        } else {
+        val resolved = skillAccess.resolvePlan(skills, queryText, mimeList, includeCatalog = enableSkillCatalog)
+        val resolvedSkills = resolved.direct
+        val catalog = resolved.catalog
+        if (resolvedSkills != null) {
             val manualNames = skills?.entries?.mapTo(hashSetOf()) { it.skill.name }.orEmpty()
             resolvedSkills.entries.forEach { entry ->
                 val isAuto = entry.skill.name !in manualNames
@@ -169,13 +172,19 @@ internal fun planChat(
                     kind = app.chatme.data.STEP_KIND_SKILL,
                 )
             }
-            ChatPlan(
-                model, effort, resolvedSkills.applyTo(turns), params, tools,
-                validateContext = { skillAccess.validate(resolvedSkills) },
-                nativeWebSearch = nativeWebSearch,
-                initialSteps = initialSteps,
-            )
         }
+        var plannedTurns = resolvedSkills?.applyTo(turns) ?: turns
+        if (enableSkillCatalog && !catalog.isEmpty) {
+            plannedTurns = injectSkillCatalog(plannedTurns, catalog)
+        }
+        ChatPlan(
+            model, effort, plannedTurns, params, tools,
+            validateContext = resolvedSkills?.let { mounted -> { skillAccess.validate(mounted) } },
+            nativeWebSearch = nativeWebSearch,
+            initialSteps = initialSteps,
+            directSkills = resolvedSkills,
+            skillCatalog = catalog,
+        )
     }
     return plan.copy(params = params.copy(maxTokens = plan.roundBudget(kind, emptyList())))
 }
