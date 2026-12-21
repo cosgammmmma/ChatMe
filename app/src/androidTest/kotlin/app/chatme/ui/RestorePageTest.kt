@@ -172,6 +172,48 @@ class RestorePageTest {
         click(capture())
     }
 
+    @Test fun settingsNavigationLabelsAndReturn() = page {
+        var closed = false
+        show { SettingsScreen(app, vm::restoreBackup, onClose = { closed = true }) }
+        for (label in listOf("设置", "外观", "服务", "数据", "高级")) {
+            find(label) { c -> c.getOrNull(SemanticsProperties.Text)?.firstOrNull { it.text == label } }
+        }
+        click(button("返回聊天"))
+        assertTrue(closed)
+    }
+
+    @Test fun streamingFollowsUntilDragAndResumesOnReturn() = page {
+        val row = MessageEntity("reply", "a", null, "assistant", "line\n".repeat(80), 1, true, "streaming")
+        val state = mutableStateOf(ChatState(sessionKey = "a", messages = listOf(row), sending = true, recovering = false))
+        show {
+            ChatMessageList(state.value, welcome = false, blueprint = false, travels = false, rhine = false,
+                terminal = false, canMutateHistory = false, onboarding = null, onPreview = {},
+                onRequestEdit = {}, onRequestRegenerate = {}, onRequestDelete = {}, onSwitchBranch = {})
+        }
+        suspend fun atBottom() = find("list at bottom") { c ->
+            c.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.takeIf { it.value() == it.maxValue() && it.value() > 0 }
+        }
+        suspend fun append() = withContext(Dispatchers.Main) {
+            val current = state.value.messages.single()
+            state.value = state.value.copy(messages = listOf(current.copy(text = current.text + "more\n".repeat(15))))
+        }
+        atBottom()
+        append()
+        text("more")
+        atBottom()
+        val view = activity.window.decorView
+        val x = view.width / 2
+        val drag = "input swipe $x ${view.height / 4} $x ${view.height * 3 / 4} 500"
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(
+            InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(drag)
+        ).use { it.readBytes() }
+        button("回到底部")
+        append()
+        text("more\n".repeat(25))
+        click(button("回到底部"))
+        atBottom()
+    }
+
     @Test fun globalPrompt() = page {
         saveGlobalSystemPrompt(db, "original")
         settings(SETTINGS_TAB_DATA, { replace("original", "edited"); button("保存全局提示词") })

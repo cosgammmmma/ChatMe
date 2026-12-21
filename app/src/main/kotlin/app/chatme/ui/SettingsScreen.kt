@@ -73,9 +73,9 @@ internal fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onClose) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "????")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回聊天")
             }
-            Text("??", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 4.dp))
+            Text("设置", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 4.dp))
             if (LocalTravels.current) {
                 Spacer(Modifier.weight(1f))
                 TravelsImprint("SETTINGS", Modifier.padding(end = 12.dp))
@@ -86,10 +86,10 @@ internal fun SettingsScreen(
         }
         if (LocalRhine.current) RhineRule()
         TabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == SETTINGS_TAB_APPEARANCE, onClick = { tab = SETTINGS_TAB_APPEARANCE }, text = { Text("??", maxLines = 1) })
-            Tab(selected = tab == SETTINGS_TAB_PROVIDERS, onClick = { tab = SETTINGS_TAB_PROVIDERS }, text = { Text("??", maxLines = 1) })
-            Tab(selected = tab == SETTINGS_TAB_DATA, onClick = { tab = SETTINGS_TAB_DATA }, text = { Text("??", maxLines = 1) })
-            Tab(selected = tab == SETTINGS_TAB_ADVANCED, onClick = { tab = SETTINGS_TAB_ADVANCED }, text = { Text("??", maxLines = 1) })
+            Tab(selected = tab == SETTINGS_TAB_APPEARANCE, onClick = { tab = SETTINGS_TAB_APPEARANCE }, text = { Text("外观", maxLines = 1) })
+            Tab(selected = tab == SETTINGS_TAB_PROVIDERS, onClick = { tab = SETTINGS_TAB_PROVIDERS }, text = { Text("服务", maxLines = 1) })
+            Tab(selected = tab == SETTINGS_TAB_DATA, onClick = { tab = SETTINGS_TAB_DATA }, text = { Text("数据", maxLines = 1) })
+            Tab(selected = tab == SETTINGS_TAB_ADVANCED, onClick = { tab = SETTINGS_TAB_ADVANCED }, text = { Text("高级", maxLines = 1) })
         }
         when (tab) {
             SETTINGS_TAB_APPEARANCE -> AppearanceTab(app.appearance, onCustomStyle = onCustomStyle, onOpenPrompts = onOpenPrompts)
