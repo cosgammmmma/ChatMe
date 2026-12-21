@@ -817,6 +817,70 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun skillMergeFailureAfterCommitReloadsBothWindowsAndInvalidatesOldTicket() = runBlocking {
+        open("a")
+        val skillDir = File(pickedDir, "skills-${UUID.randomUUID()}")
+        val manager = app.chatme.skills.SkillManager(skillDir)
+        try {
+            manager.start()
+            val source = "---\nname: weekly-brief\ndescription: Summarize weekly updates\n---\nKeep it concise."
+            manager.save(app.chatme.core.SkillFormat.parse(source))
+            val before = manager.state.value
+            val catalog = File(skillDir, "catalog")
+            val original = catalog.readBytes()
+            val peer = withContext(Dispatchers.Main) {
+                ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, skillManager = manager)
+                    .also { store.put("peer", it); it.open("a") }
+            }
+            withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading } }
+            val backup = app.chatme.data.exportKeylessBackup(db)
+            val edited = backup.copy(
+                conversations = backup.conversations.map { if (it.id == "a") it.copy(currentLeafId = "m") else it },
+                messages = listOf(app.chatme.data.MessageEntity("m", "a", null, "user", "恢复消息", 10, true)),
+                userSkills = listOf(app.chatme.data.BackupSkill("daily-brief", true, source.replace("weekly-brief", "daily-brief"))),
+            )
+            val epoch = db.admission.ticket()
+            val keyEpoch = db.admission.keyEpoch
+            // Block the atomic catalog replacement without relying on filesystem permissions.
+            val saved = File(skillDir, "original")
+            check(catalog.renameTo(saved) && catalog.mkdir())
+            val summary = peer.restoreBackup(app.chatme.data.serializeKeylessBackup(edited))
+            assertTrue(summary.skillMergeFailed)
+            assertEquals(epoch + 1, peer.backup.retryEpoch.first())
+            assertEquals("m", db.chat().conversation("a")!!.currentLeafId)
+            assertEquals(before, manager.state.value)
+            check(catalog.isDirectory && catalog.delete() && saved.renameTo(catalog))
+            assertArrayEquals(original, catalog.readBytes())
+            val reopened = app.chatme.skills.SkillManager(skillDir)
+            reopened.start()
+            assertEquals(before.entries, reopened.state.value.entries)
+            assertEquals(epoch + 1, db.admission.ticket())
+            assertEquals(keyEpoch + 1, db.admission.keyEpoch)
+            db.admission.dispatch(epoch) { fail("旧票仍可派发操作") }
+            assertTrue(runCatching { db.admission.write(epoch) { Unit } }.exceptionOrNull() is IllegalStateException)
+            for (window in listOf(vm, peer)) {
+                val state = withTimeout(5000) {
+                    window.state.first { it.restoreEpoch == epoch + 1 && !it.loading && !it.recovering }
+                }
+                assertEquals("a", state.conversationId)
+                assertEquals("m", state.currentLeafId)
+                assertEquals("恢复消息", state.messages.single().text)
+            }
+            val newer = app.chatme.core.SkillFormat.create("daily-brief", "新版本", "其他窗口的编辑")
+            manager.save(newer)
+            assertTrue(runCatching { peer.backup.retrySkills(epoch + 1) }.exceptionOrNull() is IllegalStateException)
+            assertEquals(newer, manager.state.value.entries.last().skill)
+            manager.delete(manager.state.value.entries.last())
+            peer.backup.retrySkills(epoch + 1)
+            assertNull(peer.backup.retryEpoch.first())
+            assertEquals(listOf("weekly-brief", "daily-brief"), manager.state.value.entries.map { it.skill.name })
+            assertEquals(epoch + 1, db.admission.ticket())
+        } finally {
+            skillDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun restoreCoordinatesSkillMergeWithConflictChoice() = runBlocking {
         val skillDir = File(pickedDir, "skills-${UUID.randomUUID()}").apply { check(mkdirs()) }
         val manager = app.chatme.skills.SkillManager(skillDir)

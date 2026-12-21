@@ -153,6 +153,7 @@ internal class SkillManager(
     suspend fun mergeRestored(
         incoming: List<Pair<Skill, Boolean>>,
         overwriteConflicts: Boolean,
+        expected: Map<String, SkillEntry>,
     ): Int {
         if (incoming.isEmpty()) return 0
         var applied = 0
@@ -163,6 +164,7 @@ internal class SkillManager(
                 if (skill.name in builtInNames) continue
                 require(SkillFormat.parse(skill.source) == skill) { "恢复的技能内容无效：${skill.name}" }
                 val existingIndex = merged.indexOfFirst { it.skill.name == skill.name }
+                check(merged.getOrNull(existingIndex) == expected[skill.name]) { "同名技能已变化，请重新导入并确认冲突" }
                 if (existingIndex >= 0) {
                     if (overwriteConflicts) {
                         merged[existingIndex] = SkillEntry(skill, enabled = enabled)

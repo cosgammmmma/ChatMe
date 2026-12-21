@@ -64,6 +64,7 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
     val vm: ChatViewModel = viewModel(factory = ChatViewModel.factory(app))
     fun dispatch(action: () -> Unit) = app.db.admission.dispatch(epoch, action)
     val state by vm.state.collectAsState()
+    val retryEpoch by vm.backup.retryEpoch.collectAsState(initial = null)
     val run = vm.activeRun.collectAsState().value
     val approval by app.db.admission.approval.collectAsState()
     val unsaved by vm.unsaved.collectAsState()
@@ -77,6 +78,10 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
     var history by remember { mutableStateOf(false) }
     var prompts by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    if (retryEpoch == epoch && settings == null) SkillRestoreRetry(vm.backup, epoch) {
+        skillsFromChat = true
+        settings = SettingsPage.SKILLS
+    }
     var settingsInitialTab by rememberSaveable { mutableIntStateOf(SETTINGS_TAB_APPEARANCE) }
     var settingsAdvancedSection by rememberSaveable { mutableIntStateOf(0) }
     var picking by remember { mutableStateOf(false) }

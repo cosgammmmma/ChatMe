@@ -221,15 +221,34 @@ class BackupRecoveryTest {
         } finally { db.close() }
     }
 
+    @Test fun skillFailureAfterCommitInvalidatesOldTicketsExactlyOnce() = runBlocking {
+        val db = newDb()
+        try {
+            val skill = app.chatme.core.SkillFormat.create("sample", "说明", "正文")
+            val incoming = exportKeylessBackup(db).copy(providers = listOf(provider),
+                userSkills = listOf(BackupSkill(skill.name, true, skill.source)))
+            val plan = previewRestore(db, serializeKeylessBackup(incoming))
+            val epoch = db.admission.ticket()
+            val result = applyRestore(db, plan, null) { _, _ -> throw java.io.IOException("disk full") }
+            assertTrue(result.skillMergeFailed)
+            assertEquals(provider, db.providers().get(provider.id))
+            assertEquals(epoch + 1, db.admission.ticket())
+            db.admission.dispatch(epoch) { fail("旧批准不能跨越恢复") }
+            assertThrows(IllegalStateException::class.java) { runBlocking { db.admission.write(epoch) { fail() } } }
+        } finally { db.close() }
+        Unit
+    }
+
     @Test fun restoreRejectsLiveWritersAndStaleCommits() = runBlocking {
         val db = newDb()
         try {
             val gate = db.admission
             val epoch = gate.ticket()
             gate.write { assertTrue(runCatching { gate.restore { error("must not enter") } }.exceptionOrNull()?.message?.contains("正在写入") == true) }
-            gate.restore {
+            gate.restore { committed ->
                 assertTrue(runCatching { saveGlobalSystemPrompt(db, "late") }.isFailure)
                 assertFalse(gate.claim(ReplyRun("c", null, kotlinx.coroutines.Job())))
+                committed()
             }
             assertTrue(runCatching { gate.write(epoch) { saveGlobalSystemPrompt(db, "late") } }.isFailure)
             assertNull(db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT))

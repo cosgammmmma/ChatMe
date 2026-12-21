@@ -129,6 +129,7 @@ class SkillManagerTest {
         val addedKeepLocal = manager.mergeRestored(
             listOf(updatedFirst to true, second to true, collidingBuiltIn to true),
             overwriteConflicts = false,
+            expected = manager.state.value.entries.associateBy { it.skill.name },
         )
         assertEquals(1, addedKeepLocal)
         assertEquals(listOf(first.name, second.name), manager.state.value.entries.map { it.skill.name })
@@ -137,7 +138,8 @@ class SkillManagerTest {
         assertTrue(manager.state.value.entries.first { it.skill.name == second.name }.enabled)
 
         // Overwrite conflict when overwriteConflicts = true.
-        val overwritten = manager.mergeRestored(listOf(updatedFirst to true), overwriteConflicts = true)
+        val overwritten = manager.mergeRestored(listOf(updatedFirst to true), true,
+            manager.state.value.entries.associateBy { it.skill.name })
         assertEquals(1, overwritten)
         val after = manager.state.value.entries.first { it.skill.name == first.name }
         assertEquals(updatedFirst.source, after.skill.source)

@@ -59,6 +59,7 @@ data class BackupSummary(
     val routeModes: Int,
     val settings: Int,
     val userSkills: Int = 0,
+    val skillMergeFailed: Boolean = false,
 )
 
 fun sanitizeExportFileName(title: String, ext: String): String {
@@ -555,6 +556,7 @@ class RestorePreview internal constructor(
     internal val local: KeylessBackup,
     internal val attachments: List<AttachmentEntity>,
     internal val epoch: Long,
+    internal val localSkills: Map<String, BackupSkill>,
     val differences: List<String>,
 )
 
@@ -593,7 +595,7 @@ internal suspend fun previewRestore(
         val old = skillsByName[skill.name] ?: continue
         if (old != skill) differences += "自定义技能 ${skill.name}\n本机：${old.describe()}\n备份：${skill.describe()}"
     }
-    RestorePreview(backup, local, files, epoch, differences)
+    RestorePreview(backup, local, files, epoch, skillsByName, differences)
 }
 
 private fun MessageEntity.describe() = "$status · $createdAt · ${actualModelId.orEmpty()}\n$text\n推理：$reasoning\n工具：$toolTrace\n" +
@@ -619,7 +621,7 @@ internal suspend fun applyRestore(
         val localPrompts = preview.local.prompts.associateBy { it.id }
         val attached = preview.attachments.mapNotNullTo(hashSetOf()) { it.messageId }
         val byConversation = backup.messages.groupBy { it.conversationId }
-        db.admission.restore { db.withTransaction {
+        db.admission.restore { committed -> db.withTransaction {
             val chat = db.chat()
             require(preview.epoch == db.admission.restored.value && db.localRows() == preview.local &&
                 chat.allAttachments() == preview.attachments) { "预览后本机数据已变化，请重新导入" }
@@ -689,18 +691,26 @@ internal suspend fun applyRestore(
             if (backup.routeCases.isNotEmpty()) db.routes().upsertCases(backup.routeCases)
             backup.prompts.forEach { if (choice != ConflictChoice.LOCAL || it.id !in localPrompts) db.prompts().upsert(it) }
         }
-            val restoredSkills = if (backup.userSkills.isNotEmpty() && restoreSkills != null) {
-                restoreSkills(backup.userSkills, choice)
-            } else 0
-            BackupSummary(
+            committed()
+            val summary = BackupSummary(
                 providers = backup.providers.size,
                 models = backup.models.size,
                 conversations = backup.conversations.size,
                 messages = backup.messages.size,
                 routeModes = backup.routeModes.size,
                 settings = backup.settings.size,
-                userSkills = restoredSkills,
             )
+            if (backup.userSkills.isEmpty() || restoreSkills == null) return@restore summary
+            try {
+                summary.copy(userSkills = restoreSkills(backup.userSkills, choice))
+            } catch (_: java.io.IOException) {
+                summary.copy(skillMergeFailed = true)
+            } catch (_: IllegalArgumentException) {
+                summary.copy(skillMergeFailed = true)
+            } catch (failure: IllegalStateException) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                summary.copy(skillMergeFailed = true)
+            }
         }
     }
 

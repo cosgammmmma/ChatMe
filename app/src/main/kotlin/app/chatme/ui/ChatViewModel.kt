@@ -101,7 +101,7 @@ class ChatViewModel internal constructor(
 
     internal val skillLibrary = skillAccess?.library
     internal val hostModels = HostModelService(db, adapter, state, skillAccess)
-    private val backup = BackupController(db, _state, skillManager)
+    internal val backup = BackupController(db, _state, skillManager)
     private val requests = ChatRequests(streamer, db, tools, adapter, pickedDir, _state, skillAccess,
         SessionController.sessionProjection(db.admission), isWebSearchReady)
 

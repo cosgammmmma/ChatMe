@@ -72,6 +72,36 @@ private suspend fun currentBackupSkills(app: ChatMeApp): List<BackupSkill> {
 }
 
 @Composable
+internal fun SkillRestoreRetry(backup: BackupController, epoch: Long, manage: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { if (!busy) backup.dismissRetry(epoch) },
+        title = { Text("对话与设置已恢复") },
+        text = { Text("自定义技能未合并。请检查存储空间和技能数量。重试只合并技能，沿用原冲突选择。$error") },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = manage) { Text("管理技能") }
+            TextButton(enabled = !busy, onClick = { backup.dismissRetry(epoch) }) { Text("关闭") }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    try {
+                        backup.retrySkills(epoch)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = "\n重试失败：${e.message}"
+                    } finally { busy = false }
+                }
+            }) { Text("重试合并技能") }
+        },
+    )
+}
+
+@Composable
 internal fun DataAndBackupTab(
     app: ChatMeApp,
     savedPrompt: String,
@@ -187,6 +217,10 @@ internal fun DataAndBackupTab(
             scope.launch {
                 try {
                     val summary = restore(plan, choice)
+                    if (summary.skillMergeFailed) {
+                        backupNote = "对话与设置已恢复，自定义技能未合并。"
+                        return@launch
+                    }
                     val skillPart = if (summary.userSkills > 0) "、${summary.userSkills} 项自定义技能" else ""
                     backupNote = "恢复成功：${summary.providers} 个服务、${summary.models} 个模型、${summary.conversations} 个对话、${summary.messages} 条消息、${summary.routeModes} 个路由模式$skillPart。请核对服务与搜索 API 密钥。"
                 } catch (e: CancellationException) {

@@ -59,7 +59,7 @@ internal class Admission {
         }
     }
 
-    suspend fun <T> restore(action: suspend () -> T): T = withContext(NonCancellable) {
+    suspend fun <T> restore(action: suspend (committed: () -> Unit) -> T): T = withContext(NonCancellable) {
         synchronized(this@Admission) {
             check(ready && !restoring && writers == 0 && active.value == null) { "正在写入或生成，请稍后重试" }
             check(unsaved.value == null) { "请先保存未落盘的回复" }
@@ -68,7 +68,7 @@ internal class Admission {
         }
         var committed = false
         try {
-            action().also { committed = true }
+            action { committed = true }
         } finally {
             synchronized(this@Admission) {
                 restoring = false
