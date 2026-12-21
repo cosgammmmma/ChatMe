@@ -59,6 +59,7 @@ internal fun bubbleInk(fill: Color): Color = if (fill.luminance() > 0.179f) Colo
 @Composable
 internal fun MessageBubble(
     message: MessageEntity,
+    loopStatus: app.chatme.data.LoopStatus? = null,
     onExpandReasoning: () -> Unit,
     attachments: List<AttachmentEntity>,
     onPreview: (AttachmentEntity) -> Unit,
@@ -82,7 +83,7 @@ internal fun MessageBubble(
     }
     val hasPreservedContent = body.isNotEmpty() || message.reasoning.isNotBlank() || hasCompletedSteps
     val status = when (message.status) {
-        "streaming" -> if (body.isEmpty() && message.reasoning.isBlank() && message.toolTrace == "[]") "正在等待回复…" else "正在回复…"
+        "streaming" -> if (loopStatus != null) null else if (body.isEmpty() && message.reasoning.isBlank() && message.toolTrace == "[]") "正在等待回复…" else "正在回复…"
         "stopped" -> if (hasPreservedContent) "已停止 · 以上已生成/已提取内容已保留（未完成）" else "已停止 · 未生成回复内容"
         "failed" -> listOfNotNull("回复失败", message.failureSummary, if (hasPreservedContent) "已保留部分内容" else null, "此轮不会进入后续请求").joinToString(" · ")
         "interrupted" -> if (hasPreservedContent) "已中断 · 以上已生成/已提取内容已保留，重启未自动重发（此轮不会进入后续请求）" else "回复中断 · 重启未自动重发（此轮不会进入后续请求）"

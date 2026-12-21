@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -33,12 +34,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.chatme.data.LoopPhase
+import app.chatme.data.LoopStatus
 import app.chatme.data.MessageEntity
 import app.chatme.data.STEP_KIND_DOCUMENT
 import app.chatme.data.STEP_KIND_SKILL
+import app.chatme.data.STEP_KIND_STEER
 import app.chatme.data.STEP_STATUS_COMPLETED
 import app.chatme.data.STEP_STATUS_FAILED
 import app.chatme.data.STEP_STATUS_RUNNING
@@ -46,6 +53,94 @@ import app.chatme.data.STEP_STATUS_STOPPED
 import app.chatme.data.ToolRecord
 import app.chatme.data.history
 import app.chatme.data.summarizeSteps
+
+internal fun formatLoopStatusLabel(status: LoopStatus): String {
+    val phaseLabel = when (status.phase) {
+        LoopPhase.PLANNING -> "规划中"
+        LoopPhase.EXECUTING -> "执行中"
+        LoopPhase.STEERED -> "已吸收新要求"
+        LoopPhase.DELIVERING -> "整理交付"
+    }
+    return buildString {
+        append(phaseLabel)
+        append(" · 第 ").append(status.roundIndex).append(" 轮")
+        if (status.completedSteps > 0) {
+            append(" · 已完成 ").append(status.completedSteps).append('/').append(status.maxSteps).append(" 步")
+        }
+    }
+}
+
+internal fun formatQueuedSteersLabel(queuedSteers: Int): String? =
+    if (queuedSteers > 0) "已排队 $queuedSteers 条补充指令（等待当前步完成）" else null
+
+@Composable
+internal fun LiveLoopStatusBar(
+    status: LoopStatus,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val headline = remember(status) { formatLoopStatusLabel(status) }
+    val queuedLabel = remember(status.queuedSteers) { formatQueuedSteersLabel(status.queuedSteers) }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = colors.surfaceVariant.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.7f)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.primary,
+                )
+                Text(
+                    text = headline,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (queuedLabel != null) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = colors.primaryContainer.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        Icons.Outlined.ChatBubbleOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = colors.onPrimaryContainer,
+                    )
+                    Text(
+                        text = queuedLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
 
 internal fun formatCollapsedStepLabel(records: List<ToolRecord>): String {
     val summary = records.summarizeSteps()
@@ -70,6 +165,9 @@ internal fun formatCollapsedStepLabel(records: List<ToolRecord>): String {
             "${summary.failed} 步执行失败"
         }
     }
+    if (summary.steerCount == summary.total) {
+        return "已吸收 ${summary.steerCount} 条补充要求"
+    }
     if (summary.skillCount == summary.total) {
         return "已自动挂载 ${summary.skillCount} 项技能"
     }
@@ -80,6 +178,7 @@ internal fun formatCollapsedStepLabel(records: List<ToolRecord>): String {
         if (summary.documentCount > 0) add("文档 ${summary.documentCount}")
         if (summary.skillCount > 0) add("技能 ${summary.skillCount}")
         if (summary.toolCount > 0) add("工具 ${summary.toolCount}")
+        if (summary.steerCount > 0) add("插话 ${summary.steerCount}")
     }
     return "已完成 ${summary.completed} 步（${parts.joinToString(" · ")}）"
 }
@@ -145,6 +244,7 @@ internal fun StepTraceCard(
                     val icon = when {
                         summary.failed > 0 -> Icons.Outlined.ErrorOutline
                         summary.stopped > 0 -> Icons.Outlined.PauseCircleOutline
+                        summary.steerCount == summary.total -> Icons.Outlined.ChatBubbleOutline
                         summary.skillCount == summary.total -> Icons.Outlined.AutoAwesome
                         summary.documentCount == summary.total -> Icons.Outlined.Description
                         else -> Icons.Outlined.CheckCircle
@@ -194,6 +294,7 @@ private fun StepDetailRow(step: ToolRecord) {
     val kindLabel = when (step.kind) {
         STEP_KIND_SKILL -> "技能"
         STEP_KIND_DOCUMENT -> "文档"
+        STEP_KIND_STEER -> "插话"
         else -> "工具"
     }
     val statusLabel = when (step.status) {
@@ -211,6 +312,7 @@ private fun StepDetailRow(step: ToolRecord) {
     val kindIcon = when (step.kind) {
         STEP_KIND_SKILL -> Icons.Outlined.AutoAwesome
         STEP_KIND_DOCUMENT -> Icons.Outlined.Description
+        STEP_KIND_STEER -> Icons.Outlined.ChatBubbleOutline
         else -> Icons.Outlined.Build
     }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

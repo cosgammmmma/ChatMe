@@ -136,6 +136,18 @@ internal fun ChatMessageList(
             ) {
                 items(state.messages, key = { it.id }) { message ->
                     val branch = state.branches[message.id]
+                    val activeLoopStatus = if (
+                        state.sending &&
+                        state.activeRunSession == state.sessionKey &&
+                        message.role == "assistant" &&
+                        message.status == "streaming"
+                    ) state.loopStatus else null
+                    if (activeLoopStatus != null) {
+                        LiveLoopStatusBar(
+                            status = activeLoopStatus,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
                     StepTraceCard(
                         message = message,
                         onToggleExpand = { followBottom = false },
@@ -143,6 +155,7 @@ internal fun ChatMessageList(
                     )
                     MessageBubble(
                         message = message,
+                        loopStatus = activeLoopStatus,
                         onExpandReasoning = { followBottom = false },
                         attachments = attachmentsByMessage[message.id].orEmpty(),
                         onPreview = { file ->

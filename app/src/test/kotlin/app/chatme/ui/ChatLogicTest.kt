@@ -235,4 +235,41 @@ class ChatLogicTest {
             plan.roundBudget("openai", listOf(hugeSteer))
         }
     }
+
+    @Test fun liveLoopStatusAndSteerStepLabelsFormatClearly() {
+        assertEquals(
+            "规划中 · 第 1 轮",
+            formatLoopStatusLabel(app.chatme.data.LoopStatus(app.chatme.data.LoopPhase.PLANNING, roundIndex = 1)),
+        )
+        assertEquals(
+            "执行中 · 第 2 轮 · 已完成 2/12 步",
+            formatLoopStatusLabel(app.chatme.data.LoopStatus(app.chatme.data.LoopPhase.EXECUTING, roundIndex = 2, completedSteps = 2, maxSteps = 12)),
+        )
+        assertEquals(
+            "已吸收新要求 · 第 3 轮 · 已完成 3/12 步",
+            formatLoopStatusLabel(app.chatme.data.LoopStatus(app.chatme.data.LoopPhase.STEERED, roundIndex = 3, completedSteps = 3, maxSteps = 12)),
+        )
+        assertEquals(
+            "整理交付 · 第 4 轮",
+            formatLoopStatusLabel(app.chatme.data.LoopStatus(app.chatme.data.LoopPhase.DELIVERING, roundIndex = 4)),
+        )
+        assertEquals(null, formatQueuedSteersLabel(0))
+        assertEquals("已排队 2 条补充指令（等待当前步完成）", formatQueuedSteersLabel(2))
+
+        val steerOnly = listOf(
+            app.chatme.data.ToolRecord(
+                source = "steer", tool = "user_steer", id = "steer-1",
+                summary = "补充：请给结论", result = "请给结论",
+                kind = app.chatme.data.STEP_KIND_STEER,
+            ),
+        )
+        assertEquals("已吸收 1 条补充要求", formatCollapsedStepLabel(steerOnly))
+
+        val mixed = steerOnly + app.chatme.data.ToolRecord(
+            source = "local", tool = "units", id = "t1",
+            summary = "换算", result = "1000m",
+            kind = app.chatme.data.STEP_KIND_TOOL,
+        )
+        assertEquals("已完成 2 步（工具 1 · 插话 1）", formatCollapsedStepLabel(mixed))
+    }
 }

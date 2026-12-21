@@ -300,7 +300,7 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 
 - [x] **S3.7 `ChatViewModel` / `ChatRequests` 插话入口与边界保护**：依赖 S3.6，高风险。改 `ui/ChatViewModel.kt`、`ui/ChatRequests.kt`、`ui/SessionController.kt`、`ui/Root.kt`。暴露 `steer(text)` 经 `Admission.dispatch(epoch)`，核对 `activeRun?.session == state.sessionKey`、非恢复/导入态及合法长度；插话输入与 `draft` 隔离，未消费插话在停止/失败/撤销时合并回原会话草稿并提示；验证切会话、双 VM、删会话先取消等待不串写。跑 `ChatViewModelTest`、`RestorePageTest`、`Phase5BranchIntegrationTest`。
 - [x] **S3.8 `ChatComposer` 与 `ChatScreen` 运行中插话交互**：依赖 S3.7，中风险。改 `ui/ChatComposer.kt`、`ui/ChatScreen.kt`。本会话生成中进入插话模式，独立保留“停止”与“追加”按钮；其他会话生成中保持明确提示且禁误发；兼容 `travels` / `rhine` / `terminal` / 横屏 `inline` 与 IME 紧凑态；运行中禁用向活跃轮次追加附件并提示；与 `ToolApprovalDialog` 共存无焦点冲突。跑 Debug 构建实测、`TravelsAppearanceTest`、`RestorePageTest`（含旋转与 Activity 重建）。
-- [ ] **S3.9 实时轮次状态条与插话轨迹展示**：依赖 S3.8，中风险。改 `ui/StepTraceCard.kt`、`ui/ChatMessageList.kt`、`ui/MessageBubble.kt`。活跃回复实时展示阶段（规划中 / 执行中 / 已吸收新要求 / 整理交付）与轮次进度；展示“已排队补充指令（等待当前步完成）”状态芯片，吸收后转入 `StepTraceCard` 的 `[插话]` 明细且重开历史可读。实测流式跟随、上翻不抢滚动、折叠/展开与损坏轨迹兜底。
+- [x] **S3.9 实时轮次状态条与插话轨迹展示**：依赖 S3.8，中风险。改 `ui/StepTraceCard.kt`、`ui/ChatMessageList.kt`、`ui/MessageBubble.kt`。活跃回复实时展示阶段（规划中 / 执行中 / 已吸收新要求 / 整理交付）与轮次进度；展示“已排队补充指令（等待当前步完成）”状态芯片，吸收后转入 `StepTraceCard` 的 `[插话]` 明细且重开历史可读。实测流式跟随、上翻不抢滚动、折叠/展开与损坏轨迹兜底。
 - [ ] **S3.10 边界封口与文档同步**：依赖 S3.9，低风险。核查 `PackageBoundaryTest` 覆盖所有新文件与窄接口契约，确认无插件反向依赖或绕过宿主直连 `SkillManager`/`Admission`；同步更新 [architecture.md](architecture.md) 源码索引与写点清单（核对 `checkpoint`、未消费插话回填草稿写点）；清理临时过渡代码。跑全量 JVM + `PackageBoundaryTest` + `git diff --check`。
 
 #### Session 分组
