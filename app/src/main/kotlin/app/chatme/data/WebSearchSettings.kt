@@ -36,8 +36,15 @@ internal fun webConfig(values: Map<String, String>): WebSearchConfig {
 
 internal val WebSearchConfig.target get() = "${backend.id}:$resolvedEndpoint"
 
-internal suspend fun loadWebSearchConfig(db: AppDb): WebSearchConfig =
-    webConfig(db.settings().all().associate { it.key to it.value })
+// Missing keys have documented defaults. Invalid stored values disable both search paths until repaired.
+internal fun storedWebConfig(values: Map<String, String>): WebSearchConfig? = try {
+    webConfig(values)
+} catch (_: IllegalArgumentException) {
+    null
+}
+
+internal suspend fun loadWebSearchConfig(db: AppDb): WebSearchConfig? =
+    storedWebConfig(db.settings().all().associate { it.key to it.value })
 
 private fun searchSecret(db: AppDb, keys: Keys, config: WebSearchConfig): String? {
     val bound = keys.get("$WEB_SEARCH_SECRET_SLOT:target")
@@ -65,11 +72,12 @@ internal suspend fun saveWebSearchSettings(
             val previous = keys.get(WEB_SEARCH_SECRET_SLOT)
             val binding = keys.get("$WEB_SEARCH_SECRET_SLOT:target")
             val replacing = clearSecret || cleanedSecret != null
+            val old = loadWebSearchConfig(db)
             if (!replacing && previous != null) {
-                require(loadWebSearchConfig(db).target == config.target) { "更换目标须重新填写密钥或先清除旧密钥" }
+                require(old?.target == config.target) { "更换目标须重新填写密钥或先清除旧密钥" }
                 searchSecret(db, keys, config)
             }
-            if (replacing || loadWebSearchConfig(db) != config) db.admission.invalidateWeb()
+            if (replacing || old != config) db.admission.invalidateWeb()
             try {
                 if (replacing) keys.replaceSearch(WEB_SEARCH_SECRET_SLOT, if (clearSecret) null else cleanedSecret,
                     if (clearSecret) null else config.target)
@@ -103,7 +111,7 @@ internal fun createWebSearchRunner(
         val ticket = db.admission.ticket()
         db.admission.write(ticket) { providerWrites.withLock {
             val generation = db.admission.webGeneration
-            val config = loadWebSearchConfig(db)
+            val config = loadWebSearchConfig(db) ?: return@withLock null
             if (config.backend == WebSearchBackend.NONE) return@withLock null
             if (!config.isSearchApiReady(searchSecret(db, keys, config) != null)) return@withLock null
             WebSearchRunner { query, maxResults ->

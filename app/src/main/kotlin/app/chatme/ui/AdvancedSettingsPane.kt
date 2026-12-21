@@ -49,6 +49,7 @@ import app.chatme.data.KEY_WEB_SEARCH_ENDPOINT
 import app.chatme.data.hasWebSearchSecret
 import app.chatme.data.saveChatParameters
 import app.chatme.data.saveWebSearchSettings
+import app.chatme.data.storedWebConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -127,7 +128,11 @@ private fun AdvancedParamsAndWebTab(app: ChatMeApp) {
     var topPDraft by remember(savedTopP) { mutableStateOf(savedTopP.orEmpty()) }
     var maxTokensDraft by remember(savedMaxTokens) { mutableStateOf(savedMaxTokens.orEmpty()) }
     var contextMsgsDraft by remember(savedContextMsgs) { mutableStateOf(savedContextMsgs.orEmpty()) }
-    var nativeWebDraft by remember(savedNativeWeb) { mutableStateOf(savedNativeWeb != "false") }
+    val savedWeb = remember(savedNativeWeb, savedSearchBackend, savedSearchEndpoint) {
+        storedWebConfig(mapOf(KEY_WEB_NATIVE_SEARCH to (savedNativeWeb ?: "true"),
+            KEY_WEB_SEARCH_BACKEND to (savedSearchBackend ?: "none"), KEY_WEB_SEARCH_ENDPOINT to savedSearchEndpoint.orEmpty()))
+    }
+    var nativeWebDraft by remember(savedWeb) { mutableStateOf(savedWeb?.nativeWebSearch == true) }
     var searchBackendDraft by remember(savedSearchBackend) { mutableStateOf(WebSearchBackend.fromId(savedSearchBackend)) }
     var searchEndpointDraft by remember(savedSearchEndpoint) { mutableStateOf(savedSearchEndpoint.orEmpty()) }
     var searchSecretDraft by remember(searchBackendDraft, searchEndpointDraft) { mutableStateOf("") }
@@ -260,6 +265,9 @@ private fun AdvancedParamsAndWebTab(app: ChatMeApp) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
         )
+        if (savedWeb == null) {
+            Text("联网设置损坏，搜索已暂停。请核对后重新保存；如有密钥，请清除或重新填写。", color = MaterialTheme.colorScheme.error)
+        }
         Row(
             Modifier.fillMaxWidth().padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,

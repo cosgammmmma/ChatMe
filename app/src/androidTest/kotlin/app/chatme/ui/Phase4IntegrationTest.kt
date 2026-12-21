@@ -181,6 +181,26 @@ class Phase4IntegrationTest {
         assertTrue(app.capabilities.tools.available("web.search"))
     }
 
+    @Test fun damagedSearchSettingsAllowPlainChatAndRepair() = runBlocking {
+        store.clearAndJoin()
+        db.providers().upsert(checkNotNull(db.providers().get("p")).copy(kind = "anthropic"))
+        db.settings().upsert(app.chatme.data.AppSettingEntity(app.chatme.data.KEY_WEB_SEARCH_BACKEND, "broken"))
+        val keys = app.chatme.secure.Keys(context)
+        val runner = app.chatme.data.createWebSearchRunner(db, keys)
+        createVm(testCapabilities(runner).tools)
+        openForSend()
+        events("""{"type":"content_block_delta","delta":{"type":"text_delta","text":"plain"}}""", """{"type":"message_stop"}""")
+        withContext(Dispatchers.Main) { vm.editDraft("hello"); vm.send() }
+        assertEquals("plain", waitFor { !it.sending }.messages.lastOrNull()?.text)
+        assertEquals(1, server.requestCount)
+        val declarations = body("anthropic").getJSONArray("tools").toString()
+        assertFalse(declarations.contains("web_search_20250305"))
+        assertFalse(declarations.contains("search_web"))
+        val repaired = app.chatme.core.WebSearchConfig(nativeWebSearch = false)
+        app.chatme.data.saveWebSearchSettings(db, keys, db.admission.ticket(), repaired, null)
+        assertEquals(repaired, app.chatme.data.loadWebSearchConfig(db))
+    }
+
     @Test fun changingNativeSearchStopsAnInFlightReply() = runBlocking {
         store.clearAndJoin()
         db.providers().upsert(checkNotNull(db.providers().get("p")).copy(kind = "anthropic"))

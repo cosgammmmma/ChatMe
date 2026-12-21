@@ -60,7 +60,7 @@ internal class ChatRequests(
         val globalPrompt = db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT).orEmpty()
         val prompts = db.prompts().all()
         val params = loadChatParameters(db)
-        val webSearchConfig = loadWebSearchConfig(db)
+        val nativeEnabled = loadWebSearchConfig(db)?.nativeWebSearch == true
         val convPrompt = db.chat().conversation(snapshot.id)?.systemPrompt ?: snapshot.systemPrompt
         val modeId = snapshot.routeModeId
         if (modeId != null) {
@@ -86,7 +86,7 @@ internal class ChatRequests(
             checkNotNull(currentModel)
             val binding = adapter.bind(routeCase.providerId, epoch)
             val nativeWeb = resolveNativeWebSearchWire(
-                binding.provider.kind, binding.provider.baseUrl, currentModel.remoteId, webSearchConfig.nativeWebSearch,
+                binding.provider.kind, binding.provider.baseUrl, currentModel.remoteId, nativeEnabled,
             )
             return SendTarget(
                 binding,
@@ -109,7 +109,7 @@ internal class ChatRequests(
         }
         checkNotNull(currentModel)
         val nativeWeb = resolveNativeWebSearchWire(
-            binding.provider.kind, binding.provider.baseUrl, currentModel.remoteId, webSearchConfig.nativeWebSearch,
+            binding.provider.kind, binding.provider.baseUrl, currentModel.remoteId, nativeEnabled,
         )
         return SendTarget(
             binding,
