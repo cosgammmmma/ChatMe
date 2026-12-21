@@ -88,7 +88,10 @@ internal data class ChatPlan(
     val initialSteps: List<app.chatme.data.ToolRecord> = emptyList(),
     val directSkills: SkillSelection? = null,
     val skillCatalog: app.chatme.core.SkillCatalog = app.chatme.core.SkillCatalog(emptyList()),
-)
+    val dynamicSkillSlot: DynamicSkillSlot? = null,
+) {
+    fun turnsForRound(): List<ChatTurn> = dynamicSkillSlot?.applyDynamicTo(turns) ?: turns
+}
 
 private val attachmentBlockBoundary = Regex("""(?:\r?\n){1,2}(?:\[附件：|PDF 图片附件：|图片：)""")
 
@@ -103,7 +106,7 @@ internal fun stripAttachmentPayloadForSkillMatch(text: String): String {
 internal fun ChatPlan.roundBudget(kind: String, rounds: List<app.chatme.net.ToolRound>): Int? {
     val hasContinuation = tools.definitions.isNotEmpty() || nativeWebSearch != NativeWebSearchWire.NONE || rounds.isNotEmpty()
     val extra = if (hasContinuation && model.contextWindow != null) app.chatme.net.toolTokens(kind, tools, rounds, nativeWebSearch) else 0L
-    return ContextBuilder.outputBudget(model, turns, params.maxTokens, extra)
+    return ContextBuilder.outputBudget(model, turnsForRound(), params.maxTokens, extra)
 }
 
 internal fun planChat(
@@ -177,13 +180,20 @@ internal fun planChat(
         if (enableSkillCatalog && !catalog.isEmpty) {
             plannedTurns = injectSkillCatalog(plannedTurns, catalog)
         }
+        val dynamicSlot = if (enableSkillCatalog && !catalog.isEmpty) DynamicSkillSlot(skillAccess, resolvedSkills) else null
+        val validator: (() -> Unit)? = when {
+            dynamicSlot != null -> { { dynamicSlot.validate() } }
+            resolvedSkills != null -> { { skillAccess.validate(resolvedSkills) } }
+            else -> null
+        }
         ChatPlan(
             model, effort, plannedTurns, params, tools,
-            validateContext = resolvedSkills?.let { mounted -> { skillAccess.validate(mounted) } },
+            validateContext = validator,
             nativeWebSearch = nativeWebSearch,
             initialSteps = initialSteps,
             directSkills = resolvedSkills,
             skillCatalog = catalog,
+            dynamicSkillSlot = dynamicSlot,
         )
     }
     return plan.copy(params = params.copy(maxTokens = plan.roundBudget(kind, emptyList())))

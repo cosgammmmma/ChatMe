@@ -23,6 +23,7 @@ internal data class ToolDefinition(
     val defaultEnabled: Boolean = riskLevel == RiskLevel.SAFE_LOCAL,
     val source: CapabilitySource = CapabilitySource.FIRST_PARTY,
     val readOnly: Boolean = riskLevel != RiskLevel.MUTATING_EXTERNAL,
+    val stepKind: String = "tool",
 ) : Capability {
     override val descriptor: CapabilityDescriptor = CapabilityDescriptor(
         id = id,
@@ -93,6 +94,13 @@ class ToolRegistry internal constructor(
         }
         return ToolRegistry(bound, budget, requestOwned = selected.requestOwned,
             hasBoundTools = bound.any { selected.byName.getValue(it.definition.name).bind != null })
+    }
+
+    internal fun withExtraTool(tool: LocalTool): ToolRegistry {
+        check(!catalog) { "不能直接修改共享工具目录" }
+        checkActive()
+        require(tool.definition.name !in byName && definitions.none { it.id == tool.definition.id }) { "附加工具冲突：${tool.definition.name}" }
+        return ToolRegistry(byName.values.toList() + tool, budget, requestOwned = requestOwned, hasBoundTools = hasBoundTools)
     }
 
     internal fun releaseAfter(run: kotlinx.coroutines.Job) {

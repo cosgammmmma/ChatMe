@@ -296,4 +296,112 @@ class ChatPipelineTest {
             assertTrue(finalRow.history().all { it.status == STEP_STATUS_COMPLETED })
         }
     }
+
+    @Test fun activateSkillMountsDynamicSystemSlotAndStopsWhenInvalidated(): Unit = runBlocking {
+        withTimeout(5000) {
+            val secretBody = "UNIQUE-DYNAMIC-SKILL-BODY-9981"
+            val entry = app.chatme.skills.SkillEntry(
+                skill = app.chatme.core.SkillFormat.create("daily-writing", "日常写作润色", secretBody),
+                enabled = true,
+                source = app.chatme.core.CapabilitySource.FIRST_PARTY,
+                autoMatch = true,
+            )
+            val skillState = kotlinx.coroutines.flow.MutableStateFlow(
+                app.chatme.skills.SkillState(ready = true, active = true, builtInEntries = listOf(entry)),
+            )
+            val skillAccess = SkillAccess(skillState)
+            val host = app.chatme.testCapabilities()
+            val slot = DynamicSkillSlot(skillAccess, directSkills = null)
+            val activateTool = checkNotNull(host.createActivateSkillTool(slot))
+            val reg = ToolRegistry(listOf(activateTool))
+            val dynamicPlan = ChatPlan(
+                model = model,
+                effort = "default",
+                turns = listOf(ChatTurn("system", "host"), ChatTurn("user", "帮我写请假条")),
+                params = ChatParameters(),
+                tools = reg,
+                validateContext = { slot.validate() },
+                dynamicSkillSlot = slot,
+            )
+
+            val seenSystems = mutableListOf<String>()
+            var callCount = 0
+            val dynamicTransport = object : ModelTransport {
+                override suspend fun bind(id: String, ticket: Long) = binding
+                override suspend fun checkCurrent(binding: Binding, model: ModelEntity) = Unit
+                override suspend fun stream(
+                    binding: Binding, model: ModelEntity, messages: List<ChatTurn>, effort: String, options: ChatOptions,
+                    onUsage: (ChatUsage) -> Unit, onReasoningDelta: (String) -> Unit, onDelta: (String) -> Unit, beforeSend: () -> Unit,
+                ): String {
+                    callCount++
+                    beforeSend()
+                    seenSystems += messages.filter { it.role == "system" }.joinToString("\n") { it.text }
+                    return if (callCount == 1) {
+                        options.onTools?.invoke(listOf(
+                            options.tools.parse("act1", "activate_skill", Json.Obj(mapOf("name" to Json.Str("daily-writing")))) to null,
+                        ))
+                        ""
+                    } else {
+                        onDelta("按技能写成请假条")
+                        "按技能写成请假条"
+                    }
+                }
+            }
+
+            val pipeline = ChatPipeline(store, dynamicTransport, this, { _, _, _ -> })
+            assertTrue(start(pipeline, dynamicPlan))
+            checkNotNull(store.admission.active.value).job.join()
+
+            assertEquals(2, callCount)
+            assertTrue("round 1 must not contain full skill body", !seenSystems[0].contains(secretBody))
+            assertTrue("round 2 must mount dynamic skill body in system slot", seenSystems[1].contains(secretBody))
+            val finalRow = store.rows.last()
+            assertEquals("complete", finalRow.status)
+            assertEquals("按技能写成请假条", finalRow.text)
+            val record = finalRow.history().single()
+            assertEquals(STEP_KIND_SKILL, record.kind)
+            assertEquals(STEP_STATUS_COMPLETED, record.status)
+            assertTrue(record.result.length <= 512)
+            assertTrue("toolTrace must not contain full skill body", !record.result.contains(secretBody))
+
+            // Now verify disabling skill after activation blocks round 2 in beforeSend
+            val store2 = MemoryStore()
+            val slot2 = DynamicSkillSlot(skillAccess, directSkills = null)
+            val reg2 = ToolRegistry(listOf(checkNotNull(host.createActivateSkillTool(slot2))))
+            val dynamicPlan2 = dynamicPlan.copy(tools = reg2, validateContext = { slot2.validate() }, dynamicSkillSlot = slot2)
+            var callCount2 = 0
+            val invalidatedTransport = object : ModelTransport {
+                override suspend fun bind(id: String, ticket: Long) = binding
+                override suspend fun checkCurrent(binding: Binding, model: ModelEntity) = Unit
+                override suspend fun stream(
+                    binding: Binding, model: ModelEntity, messages: List<ChatTurn>, effort: String, options: ChatOptions,
+                    onUsage: (ChatUsage) -> Unit, onReasoningDelta: (String) -> Unit, onDelta: (String) -> Unit, beforeSend: () -> Unit,
+                ): String {
+                    callCount2++
+                    if (callCount2 == 2) {
+                        // Disable skill center after round 1 activation succeeded, before round 2 sends
+                        skillState.value = skillState.value.copy(active = false)
+                    }
+                    beforeSend()
+                    if (callCount2 == 1) {
+                        options.onTools?.invoke(listOf(
+                            options.tools.parse("act2", "activate_skill", Json.Obj(mapOf("name" to Json.Str("daily-writing")))) to null,
+                        ))
+                    }
+                    return ""
+                }
+            }
+            var publishedError: String? = null
+            val pipeline2 = ChatPipeline(store2, invalidatedTransport, this, { _, _, err -> if (err != null) publishedError = err })
+            var claimed2 = false
+            pipeline2.startReply("s-inv", "old", 0, emptyList(), null, { error("no draft") }, { claimed2 = true }) { run ->
+                val row = MessageEntity(run.replyId, "s-inv", "q", "assistant", "", 2, true, "streaming")
+                PreparedReply(binding, dynamicPlan2, { ReplyCreation(row, null, listOf("q", row.id), emptyList()) }) {}
+            }
+            assertTrue(claimed2)
+            checkNotNull(store2.admission.active.value).job.join()
+            assertEquals("failed", store2.rows.last().status)
+            assertTrue(publishedError.orEmpty().contains("技能中心已停用"))
+        }
+    }
 }

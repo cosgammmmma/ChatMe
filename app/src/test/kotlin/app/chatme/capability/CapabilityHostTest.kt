@@ -79,6 +79,37 @@ class CapabilityHostTest {
         }
     }
 
+    @Test fun activateSkillToolIsBoundPerRequestWithoutAddingSettingsToggle() = runBlocking {
+        val host = app.chatme.testCapabilities()
+        assertEquals(5, host.fields.size)
+        assertEquals(5, host.tools.definitions.size)
+        assertTrue(host.fields.none { it.id.contains("activate_skill") })
+
+        val seen = mutableListOf<String>()
+        val bound = checkNotNull(host.createActivateSkillTool { name ->
+            seen += name
+            app.chatme.core.SkillActivationResult(ok = true, name = name, summary = "已激活技能「$name」")
+        })
+        assertEquals("activate_skill", bound.definition.name)
+        assertTrue(bound.definition.readOnly)
+        assertEquals("skill", bound.definition.stepKind)
+
+        val perRequest = host.tools.select(setOf("local.units")).withExtraTool(bound)
+        val parsed = perRequest.parse("c1", "activate_skill", Json.Obj(mapOf("name" to Json.Str("daily-writing"))))
+        val result = parsed.execute(approved = true)
+        assertEquals(listOf("daily-writing"), seen)
+        assertEquals(app.chatme.net.ToolResult.STATUS_OK, result.status)
+        assertTrue(result.value.contains("daily-writing"))
+
+        // Duplicate activateSkillFactory must be rejected at host registration time
+        rejects("s1", "s2") {
+            CapabilityHost(listOf(
+                CapabilityPlugin("s1", emptyList(), activateSkillFactory = { bound }),
+                CapabilityPlugin("s2", emptyList(), activateSkillFactory = { bound }),
+            ))
+        }
+    }
+
     private fun rejects(vararg details: String, build: () -> CapabilityHost) {
         val message = assertThrows(IllegalArgumentException::class.java) { build() }.message.orEmpty()
         for (detail in details) assertTrue(message, detail in message)

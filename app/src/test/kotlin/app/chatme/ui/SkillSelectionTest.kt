@@ -311,4 +311,78 @@ class SkillSelectionTest {
         assertTrue(pausedPlan.skillCatalog.isEmpty)
         assertEquals(2, pausedPlan.turns.size)
     }
+
+    @Test fun dynamicSkillSlotEnforcesIdempotencyQuotaConflictsAndLiveIdentity() {
+        val s1 = item("skill-a", "BODY-ALPHA-" + "x".repeat(600))
+        val s2 = item("skill-b", "BODY-BETA")
+        val s3 = item("skill-c", "BODY-GAMMA")
+        val s4 = item("skill-d", "BODY-DELTA")
+        val s5 = item("skill-e", "BODY-EPSILON")
+        val large1 = item("skill-large-1", "L".repeat(36 * 1024))
+        val large2 = item("skill-large-2", "M".repeat(36 * 1024))
+        val disabled = item("skill-off", "BODY-OFF").copy(enabled = false)
+        val conflictUser = item("dup-name", "DUP-USER")
+        val conflictBuiltIn = item("dup-name", "DUP-BUILTIN")
+
+        val state = MutableStateFlow(
+            SkillState(
+                ready = true,
+                active = true,
+                entries = listOf(s1, s2, s3, s4, s5, large1, large2, disabled, conflictUser),
+                builtInEntries = listOf(conflictBuiltIn),
+            ),
+        )
+        val access = SkillAccess(state)
+        val slot = DynamicSkillSlot(access, directSkills = SkillSelection(listOf(s1), keep = false))
+
+        // Already active in directSkills -> idempotent
+        val dupDirect = slot.activate("skill-a")
+        assertTrue(dupDirect.ok)
+        assertTrue(dupDirect.alreadyActive)
+        assertTrue(dupDirect.summary.length <= 512)
+        assertFalse(dupDirect.summary.contains("BODY-ALPHA"))
+
+        // Structured failures
+        assertEquals("not_found", slot.activate("missing-skill").errorCode)
+        assertEquals("disabled", slot.activate("skill-off").errorCode)
+        assertEquals("name_conflict", slot.activate("dup-name").errorCode)
+        val byteSlot = DynamicSkillSlot(access, directSkills = SkillSelection(listOf(large1), keep = false))
+        assertEquals("quota_bytes_exceeded", byteSlot.activate("skill-large-2").errorCode)
+
+        // Activate s2, s3, s4 (total 4 including s1) -> succeed, summary <= 512 and excludes body
+        val r2 = slot.activate("skill-b")
+        assertTrue(r2.ok)
+        assertFalse(r2.alreadyActive)
+        assertTrue(r2.summary.length <= 512)
+        assertFalse(r2.summary.contains("BODY-BETA"))
+
+        // Repeated dynamic activation -> idempotent
+        val r2Again = slot.activate("skill-b")
+        assertTrue(r2Again.ok)
+        assertTrue(r2Again.alreadyActive)
+
+        assertTrue(slot.activate("skill-c").ok)
+        assertTrue(slot.activate("skill-d").ok)
+        // 5th skill exceeds shared 4-skill quota
+        assertEquals("quota_count_exceeded", slot.activate("skill-e").errorCode)
+
+        // applyDynamicTo injects dynamic bodies into system slot before user turn
+        val turns = slot.applyDynamicTo(listOf(ChatTurn("system", "host"), ChatTurn("user", "hi")))
+        assertEquals(3, turns.size)
+        assertEquals("system", turns[1].role)
+        assertTrue(turns[1].text.contains("BODY-BETA"))
+        assertTrue(turns[1].text.contains("BODY-GAMMA"))
+        assertTrue(turns[1].text.contains("BODY-DELTA"))
+        assertEquals("user", turns[2].role)
+
+        // Live validation succeeds while entries are unchanged
+        slot.validate()
+
+        // Re-importing s2 (new object instance) invalidates live identity (toggle via empty list so MutableStateFlow emits)
+        val s2Reimported = s2.copy()
+        state.value = state.value.copy(entries = emptyList())
+        state.value = state.value.copy(entries = listOf(s1, s2Reimported, s3, s4, s5, large1, large2, disabled, conflictUser))
+        val err = runCatching { slot.validate() }.exceptionOrNull()
+        assertTrue(err is IllegalStateException)
+    }
 }

@@ -41,6 +41,20 @@ data class SkillCatalog(
     val isEmpty: Boolean get() = entries.isEmpty()
 }
 
+/** Narrow read-only outcome of on-demand skill activation; never carries full skill bodies. */
+data class SkillActivationResult(
+    val ok: Boolean,
+    val name: String,
+    val summary: String,
+    val alreadyActive: Boolean = false,
+    val errorCode: String? = null,
+)
+
+/** Narrow per-request host contract for activating a skill into the run's dynamic system slot. */
+fun interface SkillActivator {
+    fun activate(name: String): SkillActivationResult
+}
+
 /**
  * Lightweight deterministic matcher using skill name, description, keywords, attachment types,
  * and user intent. Never reads or grants tool/file/network permissions.

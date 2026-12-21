@@ -41,6 +41,7 @@ internal class ChatRequests(
     private val state: MutableStateFlow<ChatState>,
     private val skillAccess: SkillAccess?,
     private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
+    private val createActivateSkillTool: ((app.chatme.core.SkillActivator) -> app.chatme.net.LocalTool?)? = null,
 ) {
     private fun notice(session: String, text: String) = state.update {
         if (it.sessionKey == session) it.copy(notice = text) else it
@@ -125,10 +126,19 @@ internal class ChatRequests(
     private suspend fun SendTarget.prepareHistory(
         enabledTools: Set<String>, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
         skills: SkillSelection?, text: String? = null, files: List<PendingFile> = emptyList(),
-        enableSkillCatalog: Boolean = false,
     ) = withContext(Dispatchers.IO) {
-        val plan = planChat(model, effort, systemPrompt, params, tools.bindForRequest(enabledTools), confirmed, path, attachments,
-            binding.provider.kind, text, files, skills, skillAccess, nativeWebSearch, enableSkillCatalog = enableSkillCatalog)
+        val boundTools = tools.bindForRequest(enabledTools)
+        val useSkillCatalog = createActivateSkillTool != null && skillAccess != null && enabledTools.isNotEmpty()
+        var plan = planChat(model, effort, systemPrompt, params, boundTools, confirmed, path, attachments,
+            binding.provider.kind, text, files, skills, skillAccess, nativeWebSearch, enableSkillCatalog = useSkillCatalog)
+        val slot = plan.dynamicSkillSlot
+        if (useSkillCatalog && !plan.skillCatalog.isEmpty && slot != null) {
+            val activateTool = createActivateSkillTool?.invoke(slot)
+            if (activateTool != null) {
+                val withActivate = plan.copy(tools = plan.tools.withExtraTool(activateTool))
+                plan = withActivate.copy(params = params.copy(maxTokens = withActivate.roundBudget(binding.provider.kind, emptyList())))
+            }
+        }
         validateRequest(plan.turns, pickedDir)
         plan
     }

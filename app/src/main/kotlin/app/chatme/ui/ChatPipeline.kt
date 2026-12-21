@@ -270,7 +270,7 @@ internal class ChatPipeline(
                         summary = "${tool.label} · ${completed.call.preview}".take(512),
                         result = completed.value,
                         status = if (ok) STEP_STATUS_COMPLETED else STEP_STATUS_FAILED,
-                        kind = STEP_KIND_TOOL,
+                        kind = tool.stepKind,
                         error = if (ok) "" else (completed.errorCode ?: completed.status).take(1024),
                     )
                 }
@@ -284,7 +284,7 @@ internal class ChatPipeline(
                     summary = "${tool.label} · ${call.preview}".take(512),
                     result = "",
                     status = STEP_STATUS_RUNNING,
-                    kind = STEP_KIND_TOOL,
+                    kind = tool.stepKind,
                 )
             }
             return records.take(app.chatme.data.MAX_TRACE_RECORDS).traceJson()
@@ -328,13 +328,14 @@ internal class ChatPipeline(
                 var budgetWarned = false
                 while (true) {
                     var requestedCalls: List<Pair<ToolCall, String?>> = emptyList()
+                    val roundTurns = target.turnsForRound()
                     val budget = if (rounds.isEmpty()) target.params.maxTokens else withContext(Dispatchers.Default) {
                         target.roundBudget(binding.provider.kind, rounds)
                     }
                     val previous = usageRef.get()
                     var started = false
                     val text = adapter.stream(
-                        binding, target.model, target.turns, target.effort,
+                        binding, target.model, roundTurns, target.effort,
                         onReasoningDelta = { piece ->
                             fullReasoning.append(piece)
                             if (firstToken.compareAndSet(true, false)) launch { flushUi() } else uiDirty.set(true)
@@ -384,6 +385,7 @@ internal class ChatPipeline(
                         },
                         beforeExecute = {
                             adapter.checkCurrent(binding, target.model)
+                            target.validateContext?.invoke()
                             target.tools.checkActive()
                         },
                         onExecuteStart = { executingCalls ->
