@@ -1143,4 +1143,31 @@ class Phase4IntegrationTest {
             server.shutdown()
         }
     }
+
+    @Test fun plainChatBaselineUsesOneRequestAndToolContinuationUsesTwoRequests() = runBlocking {
+        val registry = testCapabilities { _, _ -> error("基线不应触发搜索") }.tools
+        store.clearAndJoin()
+        createVm(registry)
+        openForSend()
+
+        // 1. Plain Q&A: strictly 1 model request
+        events("""{"choices":[{"delta":{"content":"普通回答"}}]}""", "[DONE]")
+        withContext(Dispatchers.Main) { vm.editDraft("你好，直接回答"); vm.send() }
+        val plainEnd = waitFor { !it.sending && it.messages.lastOrNull()?.text == "普通回答" }
+        assertEquals("complete", plainEnd.messages.last().status)
+        assertEquals(1, server.requestCount)
+        assertEquals(0, plainEnd.messages.last().history().size)
+        body("openai")
+
+        // 2. Single tool call + continuation: strictly 2 additional model requests (total 3)
+        val calcArgs = """{"a":"6","op":"*","b":"7"}"""
+        events("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"calc-1","function":{"name":"calculator","arguments":${JSONObject.quote(calcArgs)}}}]},"finish_reason":"tool_calls"}]}""", "[DONE]")
+        events("""{"choices":[{"delta":{"content":"结果是 42"}}]}""", "[DONE]")
+        withContext(Dispatchers.Main) { vm.editDraft("算 6*7"); vm.send() }
+        val toolEnd = waitFor { !it.sending && it.messages.lastOrNull()?.text == "结果是 42" }
+        assertEquals("complete", toolEnd.messages.last().status)
+        assertEquals(3, server.requestCount)
+        assertEquals(1, toolEnd.messages.last().history().size)
+        assertEquals("42", toolEnd.messages.last().history().single().result)
+    }
 }

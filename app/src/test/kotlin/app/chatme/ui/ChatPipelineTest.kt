@@ -235,4 +235,65 @@ class ChatPipelineTest {
             assertEquals(1, sends)
         }
     }
+
+    @Test fun plainReplyUsesSingleRequestAndMultiToolRoundUsesTwoRequests(): Unit = runBlocking {
+        withTimeout(5000) {
+            // 1. Plain reply without tool calls must issue exactly 1 model request
+            val plainPipeline = ChatPipeline(store, transport, this, { _, _, _ -> })
+            assertTrue(start(plainPipeline))
+            checkNotNull(store.admission.active.value).job.join()
+            assertEquals(1, sends)
+            assertEquals("complete", store.rows.last().status)
+            assertTrue(store.rows.last().history().isEmpty())
+
+            // 2. Multi-tool batch in round 1 + final answer in round 2 must issue exactly 2 model requests
+            val store2 = MemoryStore()
+            var toolSends = 0
+            val t1 = LocalTool(ToolDefinition("local.a", "tool_a", "工具A", "A", """{"type":"object","properties":{}}""", readOnly = true)) {
+                PreparedTool("预览A") { "resA" }
+            }
+            val t2 = LocalTool(ToolDefinition("local.b", "tool_b", "工具B", "B", """{"type":"object","properties":{}}""", readOnly = true)) {
+                PreparedTool("预览B") { "resB" }
+            }
+            val reg = ToolRegistry(listOf(t1, t2))
+            val twoRoundTransport = object : ModelTransport {
+                override suspend fun bind(id: String, ticket: Long) = binding
+                override suspend fun checkCurrent(binding: Binding, model: ModelEntity) = Unit
+                override suspend fun stream(
+                    binding: Binding, model: ModelEntity, messages: List<ChatTurn>, effort: String, options: ChatOptions,
+                    onUsage: (ChatUsage) -> Unit, onReasoningDelta: (String) -> Unit, onDelta: (String) -> Unit, beforeSend: () -> Unit,
+                ): String {
+                    toolSends++
+                    beforeSend()
+                    return if (toolSends == 1) {
+                        onDelta("先算两步")
+                        options.onTools?.invoke(listOf(
+                            options.tools.parse("c1", "tool_a", Json.Obj(emptyMap())) to null,
+                            options.tools.parse("c2", "tool_b", Json.Obj(emptyMap())) to null,
+                        ))
+                        "先算两步"
+                    } else {
+                        assertEquals(1, options.rounds.size)
+                        assertEquals(listOf("c1", "c2"), options.rounds.single().entries.map { it.result.call.id })
+                        onDelta("合并结果")
+                        "合并结果"
+                    }
+                }
+            }
+            val pipeline2 = ChatPipeline(store2, twoRoundTransport, this, { _, _, _ -> })
+            var claimed = false
+            pipeline2.startReply("s2", "old", 0, emptyList(), null, { error("no draft") }, { claimed = true }) { run ->
+                val row = MessageEntity(run.replyId, "s2", "q", "assistant", "", 2, true, "streaming")
+                PreparedReply(binding, plan.copy(tools = reg), { ReplyCreation(row, null, listOf("q", row.id), emptyList()) }) {}
+            }
+            assertTrue(claimed)
+            checkNotNull(store2.admission.active.value).job.join()
+            assertEquals(2, toolSends)
+            val finalRow = store2.rows.last()
+            assertEquals("complete", finalRow.status)
+            assertEquals("先算两步\n\n合并结果", finalRow.text)
+            assertEquals(listOf("c1", "c2"), finalRow.history().map { it.id })
+            assertTrue(finalRow.history().all { it.status == STEP_STATUS_COMPLETED })
+        }
+    }
 }

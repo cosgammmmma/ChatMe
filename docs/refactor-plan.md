@@ -282,7 +282,8 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 
 #### 3A · 基线、契约与协议底座
 
-- [ ] **S3.1 固定现状基线与回归防线**：无前置，低风险。仅改测试，扩 `ChatPipelineTest`、`ApiTest`、`SkillSelectionTest`、`ChatViewModelTest`、`Phase4IntegrationTest`。固定普通问答 1 次请求、三协议多工具续轮、技能手选/自动匹配与逐轮对象校验、发送中切会话不转移运行、停止后运行中步骤规范化为 `stopped`。验收：基线与新增断言全过，记录普通问答与工具续轮请求次数基线。
+- [x] **S3.1 固定现状基线与回归防线**：无前置，低风险。仅改测试，扩 `ChatPipelineTest`、`ApiTest`、`SkillSelectionTest`、`ChatViewModelTest`、`Phase4IntegrationTest`。固定普通问答 1 次请求、三协议多工具续轮、技能手选/自动匹配与逐轮对象校验、发送中切会话不转移运行、停止后运行中步骤规范化为 `stopped`。验收：基线与新增断言全过，记录普通问答与工具续轮请求次数基线。
+  - 3A 基线实测（`a5d42b9` 后）：`ApiTest` 24、`ChatPipelineTest` 6、`SkillSelectionTest` 9、`PackageBoundaryTest` 6 全过，`:app:compileDebugAndroidTestKotlin` 编译通过；普通问答严格 1 次模型请求，单轮/多工具批续轮严格 2 次模型请求，三协议（OpenAI / Anthropic / Gemini）多工具续轮角色严格交替。
 - [ ] **S3.2 扩展三协议续轮与插话轨迹契约**：依赖 S3.1，高风险。改 `net/ToolProtocol.kt`、`net/Api.kt`、`domain/ContextBuilder.kt`、`ui/ChatLogic.kt`、`data/ToolHistory.kt`。`ToolRound` 支持 `steeredTexts` 与纯文本转向轮，三协议 `writeRounds` 与 `toolTokens` 同步计入插话预算并严格保证 Anthropic / Gemini 角色交替；`ToolHistory.kt` 新增 `STEP_KIND_STEER = "steer"`、更新 `StepSummary` 与 `MAX_TRACE_RECORDS`（守住 64 KiB 与 v2 备份解析/导出往返）。跑 `ApiTest`、`ChatLogicTest`、`ExportBackupTest`、`BackupRecoveryTest`、`PackageBoundaryTest`。回退还原协议与轨迹契约，无 DB 变更。
 
 #### 3B · 首轮轻量能力目录与两段式按需技能（`activate_skill`）

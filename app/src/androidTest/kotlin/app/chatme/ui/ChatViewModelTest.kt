@@ -1494,4 +1494,39 @@ class ChatViewModelTest {
         assertEquals(0, server.requestCount)
         assertEquals(mode.id, db.chat().conversation("a")!!.routeModeId)
     }
+
+    @Test fun switchingSessionsWhileSendingKeepsRunOwnershipAndIsolatesDrafts() = runBlocking {
+        open("a")
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                check(release.await(5, TimeUnit.SECONDS))
+                return MockResponse().setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"done-A\"}}]}\n\ndata: [DONE]\n\n")
+            }
+        }
+        withContext(Dispatchers.Main) { vm.editDraft("问题A"); vm.send() }
+        checkNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+        val run = checkNotNull(vm.activeRun.value)
+        assertEquals("a", run.session)
+
+        // Switch to session b while session a is actively streaming
+        open("b")
+        assertEquals("b", vm.state.value.sessionKey)
+        assertEquals("a", vm.activeRun.value?.session)
+        withContext(Dispatchers.Main) { vm.editDraft("草稿B") }
+        db.admission.writes.withLock {
+            assertEquals("草稿B", db.chat().conversation("b")!!.draftText)
+            assertEquals("", db.chat().conversation("a")!!.draftText)
+        }
+
+        release.countDown()
+        waitFor { !it.sending }
+        assertEquals("草稿B", vm.state.value.draft)
+        assertTrue(db.chat().messages("b").isEmpty())
+        open("a")
+        assertEquals("done-A", vm.state.value.messages.last().text)
+        assertEquals("complete", vm.state.value.messages.last().status)
+        assertEquals(1, server.requestCount)
+    }
 }

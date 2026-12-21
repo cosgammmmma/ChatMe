@@ -218,4 +218,31 @@ class SkillSelectionTest {
         val disabledImgPlan = planWith("看看", listOf(PendingFile("shot.png", "image/png", "/shot.png")))
         assertEquals(2, disabledImgPlan.turns.size)
     }
+
+    @Test fun manualAndAutoMatchedSkillsValidatePerRoundIdentityAcrossStateChanges() {
+        val manual = item("custom-guide", "CUSTOM-GUIDE-BODY")
+        val autoBuiltIn = SkillEntry(
+            skill = SkillFormat.create("auto-notice", "通知提取", "AUTO-NOTICE-BODY"),
+            enabled = true,
+            source = app.chatme.core.CapabilitySource.FIRST_PARTY,
+            autoMatch = true,
+            keywords = setOf("群通知"),
+        )
+        val state = MutableStateFlow(SkillState(ready = true, active = true, entries = listOf(manual), builtInEntries = listOf(autoBuiltIn)))
+        val skillAccess = SkillAccess(state)
+
+        val resolved = skillAccess.resolveForRequest(
+            manual = SkillSelection(listOf(manual), keep = false),
+            userText = "帮我看这条群通知",
+            attachmentMimes = emptyList(),
+        )
+        assertNotNull(resolved)
+        assertEquals(listOf("custom-guide", "auto-notice"), resolved!!.entries.map { it.skill.name })
+        assertTrue(skillAccess.valid(resolved))
+
+        // Disabling and re-enabling (creating a new instance with same name) must invalidate next round
+        state.value = state.value.copy(builtInEntries = listOf(autoBuiltIn.copy(enabled = false)))
+        state.value = state.value.copy(builtInEntries = listOf(autoBuiltIn.copy()))
+        assertFalse(skillAccess.valid(resolved))
+    }
 }

@@ -582,6 +582,61 @@ class ApiTest {
             assertEquals(1, server.requestCount)
         }
     }
+
+    @Test
+    fun multiToolBatchContinuationPreservesRoleAlternationAcrossThreeProtocols() = runBlocking {
+        val tools = catalogTools.select(setOf("calculator", "local.units"))
+        val calcArgs = """{"a":"2","op":"+","b":"3"}"""
+        val unitArgs = """{"value":"100","from":"厘米","to":"米"}"""
+        val events = mapOf(
+            PROVIDER_OPENAI to listOf(
+                """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"calculator","arguments":${Json.Str(calcArgs).encoded()}}},{"index":1,"id":"c2","type":"function","function":{"name":"convert_units","arguments":${Json.Str(unitArgs).encoded()}}}]},"finish_reason":"tool_calls"}]}""",
+            ),
+            PROVIDER_ANTHROPIC to listOf(
+                """{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"calculator","id":"c1","input":$calcArgs}}""",
+                """{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","name":"convert_units","id":"c2","input":$unitArgs}}""",
+                """{"type":"message_delta","delta":{"stop_reason":"tool_use"}}""",
+                """{"type":"message_stop"}""",
+            ),
+            PROVIDER_GEMINI to listOf(
+                """{"candidates":[{"content":{"parts":[{"functionCall":{"name":"calculator","id":"c1","args":$calcArgs},"thoughtSignature":"sig1"},{"functionCall":{"name":"convert_units","id":"c2","args":$unitArgs},"thoughtSignature":"sig2"}]},"finishReason":"STOP"}]}""",
+            ),
+        )
+        for ((kind, chunks) in events) MockWebServer().use { server ->
+            val api = Api()
+            val turns = listOf(ChatTurn("system", "rules"), ChatTurn("user", "batch"))
+            var batch: List<Pair<ToolCall, String?>>? = null
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(chunks.joinToString("") { "data: $it\n\n" }))
+            api.streamChat(server.loopback("/v1"), { it("test") }, "model", turns, kind = kind,
+                options = ChatOptions(tools = tools, onTools = { batch = it })) {}
+            val calls = checkNotNull(batch)
+            assertEquals(listOf("c1", "c2"), calls.map { it.first.id })
+            val entries = calls.map { (call, sig) -> ToolCallEntry(call.execute(true), sig) }
+            val round = ToolRound(entries, "批处理")
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+            api.streamChat(server.loopback("/v1"), { it("test") }, "model", turns, kind = kind,
+                options = ChatOptions(tools = tools, rounds = listOf(round))) {}
+            assertEquals(2, server.requestCount)
+            server.takeRequest()
+            val followUp = (Json.parse(server.takeRequest().body.readUtf8(), uniqueKeys = true) as Json.Obj).map
+            val key = if (kind == PROVIDER_GEMINI) "contents" else "messages"
+            val messages = (followUp.getValue(key) as Json.Arr).items.map { it as Json.Obj }
+            val roles = messages.map { (it.map.getValue("role") as Json.Str).value }
+            when (kind) {
+                PROVIDER_OPENAI -> assertEquals(listOf("system", "user", "assistant", "tool", "tool"), roles)
+                PROVIDER_ANTHROPIC -> {
+                    assertEquals(listOf("user", "assistant", "user"), roles)
+                    val results = (messages.last().map.getValue("content") as Json.Arr).items
+                    assertEquals(2, results.size)
+                }
+                PROVIDER_GEMINI -> {
+                    assertEquals(listOf("user", "model", "user"), roles)
+                    val parts = (messages.last().map.getValue("parts") as Json.Arr).items
+                    assertEquals(2, parts.size)
+                }
+            }
+        }
+    }
 }
 
 // A reverse lookup of the loopback address may return the PC name on Windows.
