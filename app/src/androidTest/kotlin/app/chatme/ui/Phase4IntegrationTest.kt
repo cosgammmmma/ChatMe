@@ -393,7 +393,12 @@ class Phase4IntegrationTest {
             assertTrue(body().toString().contains(structuredErrorCode))
         } else {
             assertEquals(if (mode in setOf("pause", "revoke")) "stopped" else "failed", end.messages.last().status)
-            assertEquals("[]", end.messages.last().toolTrace)
+            if (mode == "pause") {
+                assertTrue(end.messages.last().toolTrace.contains("\"status\":\"stopped\""))
+                assertTrue(end.messages.last().toolTrace.contains("已手动停止"))
+            } else {
+                assertEquals("[]", end.messages.last().toolTrace)
+            }
             assertEquals(if (execute) 1 else 0, fixture.calls.get())
             assertEquals(1, server.requestCount)
             assertEquals(mode != "disabled", body().has("tools"))
