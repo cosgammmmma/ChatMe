@@ -51,7 +51,7 @@ class BackupIntegrityTest {
         assertThrows(IllegalArgumentException::class.java) { parseKeylessBackup(raw.replace("HTTP 401", "mock-key")) }
         assertThrows(IllegalArgumentException::class.java) { parseKeylessBackup(raw.replace("\"assistant\"", "\"user\"")) }
         for (invalid in listOf(listOf(record, record), listOf(record.copy(result = "x".repeat(8193))),
-            List(17) { record.copy(id = "$it") }, List(4) { record.copy(id = "$it", result = "雪".repeat(8192)) })) {
+            List(MAX_TRACE_RECORDS + 1) { record.copy(id = "$it") }, List(4) { record.copy(id = "$it", result = "雪".repeat(8192)) })) {
             assertThrows(IllegalArgumentException::class.java) { invalid.traceJson() }
         }
     }

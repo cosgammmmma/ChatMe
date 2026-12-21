@@ -84,7 +84,7 @@ class PackageBoundaryTest {
         fun reject(pattern: String) {
             Regex(pattern).find(text)?.let { bad.add(it.value) }
         }
-        if (runtime || file in setOf("Api", "ToolProtocol", "Tools")) reject("""\b(calculator|builtInTools|builtInCapabilities|Calculator|unitConverter|convert_units|dateTimeTool|date_time|checklistTool|organize_checklist|webFetchTool|fetch_webpage|search_web)\b""")
+        if (runtime || file in setOf("Api", "ToolProtocol", "Tools")) reject("""\b(calculator|builtInTools|builtInCapabilities|Calculator|unitConverter|convert_units|dateTimeTool|date_time|checklistTool|organize_checklist|webFetchTool|fetch_webpage|search_web|activate_skill)\b""")
         if (runtime || tools || plugin) reject("""\b(Keys|apiKey|keyFor|providerCredentials|credential|ProviderInput|ChatMeApp|ProviderAdapter|keyReader)\b|\b(val|var)\s+(key|secret|token)\b|\bkeys\s*(::|\.)\s*get\b""")
         if (tools || controller || plugin) reject("""\b(ChatViewModel|ChatState|AppDb|\w+Dao|Api|RoomReplyStore)\b""")
         if (plugin) {
@@ -139,11 +139,13 @@ class PackageBoundaryTest {
         assertTrue(scan("import app.chatme.net.string\nfun value(args: app.chatme.core.Json.Obj) = args.string(\"value\")").isEmpty())
         assertTrue(scan("import app.chatme.core.*").isEmpty())
         assertTrue(violations("package app.chatme.features.web\nimport app.chatme.net.WebSearchRunner").isEmpty())
+        assertTrue(violations("package app.chatme.features.skills\nimport app.chatme.core.SkillActivator").isEmpty())
         assertTrue(scan("import app.chatme.features.localtools.other.*").isEmpty())
 
         for (target in listOf(
             "app.chatme.features.localtools2.Helper", "app.chatme.features.web.Fetch", "app.chatme.data.ChatDao",
-            "app.chatme.secure.Keys", "app.chatme.ui.Screen", "app.chatme.skills.SkillManager", "app.chatme.ChatMeApp",
+            "app.chatme.data.Admission", "app.chatme.data.PendingSteerQueue", "app.chatme.data.LoopStatus",
+            "app.chatme.secure.Keys", "app.chatme.ui.Screen", "app.chatme.ui.DynamicSkillSlot", "app.chatme.skills.SkillManager", "app.chatme.ChatMeApp",
             "app.chatme.capability.CapabilityHost", "app.chatme.net.WebSearchRunner", "app.chatme.net.PublicHttp",
             "app.chatme.net.PublicWebSearchClient", "app.chatme.net.ToolStream", "android.content.Context",
             "java.io.RandomAccessFile", "java.nio.file.Paths", "kotlin.io.path.readText", "okio.FileSystem",
