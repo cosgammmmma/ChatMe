@@ -74,7 +74,7 @@
 | 操作 → 写者 | 必须保持的行为 | 回归 |
 |---|---|---|
 | 参数、默认项、模型、路由、提示 → `Phase2Settings`、`Prompts` | 按表单原票准入，批量写事务回滚，旧页面不可跨恢复保存 | `RestorePageTest`、`Phase2DataTest` |
-| 联网搜索设置与密钥 → `WebSearchSettings / Keys` | 开关、后端与公网 HTTPS 地址按原票写 `AppSettingEntity`（参与无密钥备份）；搜索 API Key 独立加密存 `Keys`（`web_search:api_key`） | `WebPolicyTest`、`WebCapabilitiesTest`、`PackageBoundaryTest` |
+| 联网搜索设置与密钥 → `WebSearchSettings / Keys` | 开关、后端与完整公网 HTTPS 地址按原票写 `AppSettingEntity`；`providerWrites` 串行化重置与保存，密钥及目标同写加密槽 `web_search:api_key` / `:target`，不导出；有密钥时恢复拒绝换目标 | `WebPolicyTest`、`Phase2DataTest`、`WebCapabilitiesTest`、`PackageBoundaryTest` |
 | 服务与密钥 → `ProviderSettings / Keys`；拉列表 → `Refresh` | 写准入后取服务锁；变更使旧绑定失效，库失败补偿密钥；仅无有效默认模型时同事务写入推荐默认 `ChatDefaults` | `Phase2DataTest`、`Phase4IntegrationTest` |
 | 技能独立试用 → `HostModelService.trial`（无持久化写点） | 发前与返回时复核来源、恢复票与模型绑定，只返回正文和用量摘要，不写会话或用量 | `SkillIntegrationTest` |
 | v2 备份恢复 → `BackupController` → `ExportBackup.applyRestore` | 状态互斥检查后置 `recovering` 并不可取消提交；事务复核快照、附件和 streaming，失败回滚，成功递增代次并重读 | `BackupRecoveryTest`、`RestorePageTest`、`ChatViewModelTest` |

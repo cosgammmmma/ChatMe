@@ -23,6 +23,8 @@ internal class Approval(val run: ReplyRun, val call: ToolCall) {
 internal data class PendingDraft(val row: ConversationEntity, val quick: Boolean, val files: List<AttachmentEntity>? = null)
 
 internal class Admission {
+    var hasSearchSecret: () -> Boolean = { false }
+    @Volatile var searchBlocked = false
     val writes = SessionWrites(this)
     val restored = MutableStateFlow(0L)
     private var writers = 0

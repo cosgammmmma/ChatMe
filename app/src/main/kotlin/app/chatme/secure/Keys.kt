@@ -29,6 +29,11 @@ class Keys(private val context: Context) {
     fun get(providerId: String): String? = prefs().getString(providerId, null)?.takeIf { it.isNotBlank() }
 
     @Synchronized
+    internal fun replaceSearch(slot: String, secret: String?, target: String?) {
+        check(prefs().edit().putString(slot, secret).putString("$slot:target", target).commit()) { "搜索密钥保存失败" }
+    }
+
+    @Synchronized
     fun delete(providerId: String) {
         check(prefs().edit().remove(providerId).commit()) { "密钥未能删除" }
     }

@@ -39,6 +39,7 @@ class ChatMeApp : Application() {
         db = AppDb.open(this)
         db.admission.ready = false
         keys = Keys(this)
+        db.admission.hasSearchSecret = { app.chatme.data.hasWebSearchSecret(keys) }
         storageReady = CoroutineScope(SupervisorJob() + Dispatchers.IO).async {
             try {
                 recoverStorage(db, File(filesDir, "picked"))

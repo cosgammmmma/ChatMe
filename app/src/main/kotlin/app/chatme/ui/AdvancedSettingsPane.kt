@@ -131,7 +131,7 @@ private fun AdvancedParamsAndWebTab(app: ChatMeApp) {
     var nativeWebDraft by remember(savedNativeWeb) { mutableStateOf(savedNativeWeb != "false") }
     var searchBackendDraft by remember(savedSearchBackend) { mutableStateOf(WebSearchBackend.fromId(savedSearchBackend)) }
     var searchEndpointDraft by remember(savedSearchEndpoint) { mutableStateOf(savedSearchEndpoint.orEmpty()) }
-    var searchSecretDraft by remember { mutableStateOf("") }
+    var searchSecretDraft by remember(searchBackendDraft, searchEndpointDraft) { mutableStateOf("") }
     var searchSecretSaved by remember { mutableStateOf(false) }
     LaunchedEffect(app.keys) {
         searchSecretSaved = withContext(Dispatchers.IO) { runCatching { hasWebSearchSecret(app.keys) }.getOrDefault(false) }
@@ -324,7 +324,7 @@ private fun AdvancedParamsAndWebTab(app: ChatMeApp) {
                 label = {
                     Text(
                         when {
-                            searchSecretSaved -> "搜索 API 密钥（已保存，留空保留原密钥）"
+                            searchSecretSaved -> "搜索 API 密钥（仅原目标可留空，更换目标请重新填写）"
                             searchBackendDraft.requiresSecret -> "${searchBackendDraft.label} API 密钥（必填，加密存储）"
                             else -> "Bearer 密钥（可选，加密存储）"
                         },

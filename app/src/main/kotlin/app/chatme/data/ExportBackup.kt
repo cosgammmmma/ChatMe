@@ -483,7 +483,11 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
         val key = o.reqNonBlankString("key")
         if (key !in ALLOWED_SETTING_KEYS) return@mapNotNull null
         val value = (o.optString("value") ?: "").let {
-            if (key == KEY_GLOBAL_SYSTEM_PROMPT) it.take(MAX_SYSTEM_PROMPT_CHARS) else it.take(64)
+            when (key) {
+                in webKeys -> it.also { value -> validateWebField(key, value) }
+                KEY_GLOBAL_SYSTEM_PROMPT -> it.take(MAX_SYSTEM_PROMPT_CHARS)
+                else -> it.take(64)
+            }
         }
         AppSettingEntity(key = key, value = value)
     }
@@ -674,6 +678,13 @@ internal suspend fun applyRestore(
                     val active = path.mapTo(hashSetOf()) { it.id }
                     chat.deactivateAllMessages(id)
                     merged.forEach { chat.upsertMessage(it.copy(active = it.id in active)) }
+                }
+            }
+            if (backup.settings.any { it.key in webKeys }) {
+                val local = preview.local.settings.associate { it.key to it.value }
+                val merged = webConfig(local + backup.settings.associate { it.key to it.value })
+                require(webConfig(local).target == merged.target || !db.admission.hasSearchSecret()) {
+                    "备份搜索目标不同，请先清除本机搜索密钥再恢复"
                 }
             }
             backup.settings.forEach { db.settings().upsert(it) }

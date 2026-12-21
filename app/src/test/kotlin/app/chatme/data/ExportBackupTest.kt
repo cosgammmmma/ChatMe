@@ -7,6 +7,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ExportBackupTest {
+    @Test fun searchSettingsKeepFullEndpointAndRejectInvalidPartialFields() {
+        fun roundTrip(key: String, value: String): String {
+            val backup = KeylessBackup(1, emptyList(), emptyList(), emptyList(), emptyList(),
+                listOf(AppSettingEntity(key, value)), emptyList(), emptyList())
+            return parseKeylessBackup(serializeKeylessBackup(backup)).settings.single().value
+        }
+        val url = "https://search.example.org/" + "segment/".repeat(12)
+        assertEquals(url, roundTrip(KEY_WEB_SEARCH_ENDPOINT, url))
+        assertThrows(IllegalArgumentException::class.java) { roundTrip(KEY_WEB_SEARCH_ENDPOINT, "http://example.org") }
+        assertThrows(IllegalArgumentException::class.java) { roundTrip(KEY_WEB_SEARCH_BACKEND, "unknown") }
+        assertThrows(IllegalArgumentException::class.java) { roundTrip(KEY_WEB_NATIVE_SEARCH, "yes") }
+    }
+
     private val trace = """[{"version":1,"source":"chatme","tool":"calculator","id":"calc1","summary":"计算器 · 6 * 7","result":"42"}]"""
     @Test
     fun parsesAndValidatesChatParameters() {

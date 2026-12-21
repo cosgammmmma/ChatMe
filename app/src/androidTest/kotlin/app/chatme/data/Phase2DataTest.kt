@@ -25,6 +25,33 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class Phase2DataTest {
+    @Test fun searchWritesRespectTicketsTargetsAndRoomRollback() = runBlocking {
+        val epoch = db.admission.ticket()
+        val config = app.chatme.core.WebSearchConfig.parse(true, "tavily", "https://example.org/" + "path/".repeat(20))
+        check(!hasWebSearchSecret(keys))
+        db.admission.hasSearchSecret = { hasWebSearchSecret(keys) }
+        try {
+            saveWebSearchSettings(db, keys, epoch, config, "synthetic-key")
+            val backup = exportKeylessBackup(db)
+            assertFalse(serializeKeylessBackup(backup).contains("synthetic-key"))
+            val changed = backup.copy(settings = listOf(AppSettingEntity(KEY_WEB_SEARCH_ENDPOINT, "https://other.example.org/")))
+            assertTrue(runCatching { importKeylessBackup(db, serializeKeylessBackup(changed)) }.isFailure)
+            assertEquals(config, loadWebSearchConfig(db))
+            assertTrue(runCatching { saveWebSearchSettings(db, keys, epoch - 1, config, null, true) }.isFailure)
+            assertEquals("synthetic-key", keys.get(WEB_SEARCH_SECRET_SLOT))
+            assertTrue(runCatching { saveWebSearchSettings(db, keys, epoch, config.copy(endpoint = ""), null) }.isFailure)
+            db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_web BEFORE INSERT ON app_settings BEGIN SELECT RAISE(ABORT,'settings'); END")
+            assertTrue(runCatching { saveWebSearchSettings(db, keys, epoch, config, "replacement") }.isFailure)
+            assertEquals("synthetic-key", keys.get(WEB_SEARCH_SECRET_SLOT))
+            assertEquals(config, loadWebSearchConfig(db))
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_web")
+            saveWebSearchSettings(db, keys, epoch, config, null, clearSecret = true)
+            assertFalse(hasWebSearchSecret(Keys(context)))
+            importKeylessBackup(db, serializeKeylessBackup(changed))
+            assertEquals(config.copy(endpoint = "https://other.example.org/"), loadWebSearchConfig(db))
+        } finally { keys.replaceSearch(WEB_SEARCH_SECRET_SLOT, null, null) }
+    }
+
     private lateinit var db: AppDb
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val keys = Keys(context)

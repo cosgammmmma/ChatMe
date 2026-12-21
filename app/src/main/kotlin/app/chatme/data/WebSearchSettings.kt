@@ -9,6 +9,7 @@ import app.chatme.secure.Keys
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 
 const val KEY_WEB_NATIVE_SEARCH = "web_native_search"
 const val KEY_WEB_SEARCH_BACKEND = "web_search_backend"
@@ -17,35 +18,39 @@ const val KEY_WEB_SEARCH_ENDPOINT = "web_search_endpoint"
 /** Dedicated EncryptedSharedPreferences key slot; never written to Room or backups. */
 internal const val WEB_SEARCH_SECRET_SLOT = "web_search:api_key"
 
-internal suspend fun loadWebSearchConfig(db: AppDb): WebSearchConfig = withContext(Dispatchers.IO) {
-    val settings = db.settings()
-    val nativeEnabled = settings.get(KEY_WEB_NATIVE_SEARCH)?.let { it != "false" } ?: true
-    val backend = WebSearchBackend.fromId(settings.get(KEY_WEB_SEARCH_BACKEND))
-    val endpoint = settings.get(KEY_WEB_SEARCH_ENDPOINT).orEmpty()
-    WebSearchConfig(
-        nativeWebSearch = nativeEnabled,
-        backend = backend,
-        endpoint = endpoint,
-    )
+internal val webKeys = setOf(KEY_WEB_NATIVE_SEARCH, KEY_WEB_SEARCH_BACKEND, KEY_WEB_SEARCH_ENDPOINT)
+
+internal fun validateWebField(key: String, value: String) {
+    when (key) {
+        KEY_WEB_NATIVE_SEARCH -> require(value == "true" || value == "false") { "原生联网开关无效" }
+        KEY_WEB_SEARCH_BACKEND -> require(WebSearchBackend.entries.any { it.id == value }) { "搜索后端无效" }
+        KEY_WEB_SEARCH_ENDPOINT -> if (value.isNotEmpty()) app.chatme.core.validatePublicHttpsUrl(value)
+    }
 }
 
-internal suspend fun saveWebSearchConfig(db: AppDb, config: WebSearchConfig) =
-    db.admission.write {
-        withContext(Dispatchers.IO + NonCancellable) {
-            db.withTransaction {
-                db.settings().upsert(AppSettingEntity(KEY_WEB_NATIVE_SEARCH, config.nativeWebSearch.toString()))
-                db.settings().upsert(AppSettingEntity(KEY_WEB_SEARCH_BACKEND, config.backend.id))
-                db.settings().upsert(AppSettingEntity(KEY_WEB_SEARCH_ENDPOINT, config.endpoint))
-            }
-        }
-    }
+internal fun webConfig(values: Map<String, String>): WebSearchConfig {
+    values.forEach { (key, value) -> validateWebField(key, value) }
+    return WebSearchConfig.parse(values[KEY_WEB_NATIVE_SEARCH] != "false", values[KEY_WEB_SEARCH_BACKEND] ?: "none",
+        values[KEY_WEB_SEARCH_ENDPOINT].orEmpty())
+}
+
+internal val WebSearchConfig.target get() = "${backend.id}:$resolvedEndpoint"
+
+internal suspend fun loadWebSearchConfig(db: AppDb): WebSearchConfig =
+    webConfig(db.settings().all().associate { it.key to it.value })
+
+private fun searchSecret(db: AppDb, keys: Keys, config: WebSearchConfig): String? {
+    val bound = keys.get("$WEB_SEARCH_SECRET_SLOT:target")
+    check(!db.admission.searchBlocked && (bound == null || bound == config.target)) { "搜索密钥与目标不一致，请清除或重新填写" }
+    return keys.get(WEB_SEARCH_SECRET_SLOT)
+}
 
 internal fun hasWebSearchSecret(keys: Keys): Boolean =
     keys.get(WEB_SEARCH_SECRET_SLOT) != null
 
 internal suspend fun isWebSearchApiReady(db: AppDb, keys: Keys): Boolean {
     val config = loadWebSearchConfig(db)
-    val hasSecret = withContext(Dispatchers.IO) { hasWebSearchSecret(keys) }
+    val hasSecret = withContext(Dispatchers.IO) { searchSecret(db, keys, config) != null }
     return config.isSearchApiReady(hasSecret)
 }
 
@@ -58,13 +63,37 @@ internal suspend fun saveWebSearchSettings(
     clearSecret: Boolean = false,
 ) {
     val cleanedSecret = newSecret?.trim()?.takeIf { it.isNotEmpty() }
-    if (clearSecret) {
-        withContext(Dispatchers.IO + NonCancellable) { keys.delete(WEB_SEARCH_SECRET_SLOT) }
-    } else if (cleanedSecret != null) {
-        withContext(Dispatchers.IO + NonCancellable) { keys.put(WEB_SEARCH_SECRET_SLOT, cleanedSecret) }
-    }
+    require(cleanedSecret == null || (cleanedSecret.length <= 4096 && cleanedSecret.all { it.code in 33..126 } &&
+        config.backend != WebSearchBackend.NONE)) { "请选择搜索服务并填写有效密钥" }
     db.admission.write(epoch) {
-        saveWebSearchConfig(db, config)
+        withContext(Dispatchers.IO + NonCancellable) { providerWrites.withLock {
+            require(config == WebSearchConfig.parse(config.nativeWebSearch, config.backend.id, config.endpoint))
+            val previous = keys.get(WEB_SEARCH_SECRET_SLOT)
+            val binding = keys.get("$WEB_SEARCH_SECRET_SLOT:target")
+            val replacing = clearSecret || cleanedSecret != null
+            if (!replacing && previous != null) {
+                require(loadWebSearchConfig(db).target == config.target) { "更换目标须重新填写密钥或先清除旧密钥" }
+                searchSecret(db, keys, config)
+            }
+            try {
+                if (replacing) keys.replaceSearch(WEB_SEARCH_SECRET_SLOT, if (clearSecret) null else cleanedSecret,
+                    if (clearSecret) null else config.target)
+                db.withTransaction {
+                    db.settings().upsert(AppSettingEntity(KEY_WEB_NATIVE_SEARCH, config.nativeWebSearch.toString()))
+                    db.settings().upsert(AppSettingEntity(KEY_WEB_SEARCH_BACKEND, config.backend.id))
+                    db.settings().upsert(AppSettingEntity(KEY_WEB_SEARCH_ENDPOINT, config.endpoint))
+                }
+            } catch (failure: Exception) {
+                if (replacing) try {
+                    keys.replaceSearch(WEB_SEARCH_SECRET_SLOT, previous, binding)
+                } catch (rollback: Exception) {
+                    db.admission.searchBlocked = true
+                    throw IllegalStateException("密钥回滚失败，已禁用搜索，请清除或重新填写", rollback)
+                }
+                throw failure
+            }
+            if (replacing) db.admission.searchBlocked = false
+        } }
     }
 }
 
@@ -75,6 +104,9 @@ internal fun createWebSearchRunner(
 ): WebSearchRunner = WebSearchRunner { query, maxResults ->
     val config = loadWebSearchConfig(db)
     client.search(config, query, maxResults) {
-        withContext(Dispatchers.IO) { keys.get(WEB_SEARCH_SECRET_SLOT) }
+        withContext(Dispatchers.IO) { providerWrites.withLock {
+            check(loadWebSearchConfig(db) == config) { "搜索配置已变化" }
+            searchSecret(db, keys, config)
+        } }
     }
 }

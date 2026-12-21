@@ -40,7 +40,7 @@ class ProviderInput private constructor(
     }
 }
 
-private val providerWrites = Mutex()
+internal val providerWrites = Mutex()
 
 internal class Binding(val provider: ProviderEntity, val epoch: Long, val generation: Long, val ticket: Long) {
 
@@ -85,6 +85,7 @@ private suspend fun <T> AppDb.changeProvider(action: suspend () -> T) = admissio
 internal suspend fun resetKeys(db: AppDb, keys: Keys) = db.changeProvider {
     db.admission.keyEpoch++
     withContext(Dispatchers.IO + NonCancellable) { keys.reset() }
+    db.admission.searchBlocked = false
 }
 
 internal suspend fun saveProvider(db: AppDb, keys: Keys, id: String?, name: String, url: String, key: String, kind: String) =
