@@ -267,10 +267,69 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 
 - `tools/Measure-ChatMe.ps1 -Package app.chatme.coredev -Serial emulator-5564 -Scenario empty-DEFAULT`：`a608b1c → 126907b`，丢弃首次后各 11 次。冷启中位数 2367 → 1843 ms（−22.138%，通过 10% 门槛），PSS 127396 → 128382 KiB。临时插桩用 MockWebServer 单段 SSE 测 `vm.send()` 至 VM 首次可见回复，首轮预热后 11 次中位数 78 → 43 ms，不含屏幕绘制。报告 `app/build/reports/slice2-20261221-141720/`。两组启动卡顿帧占比中位数均为 100%，每次仅 4–5 帧；基线与后台构建存在时间重叠，不据此推断真机流畅度或提速幅度。未测 API 26 和真机。`git diff --check` 通过。
 
+### Slice 3：升级 Agent Loop、两段式按需技能与柔和插话
+
+**交付边界**：在 `eb459e0`（Slice 2 验收基线）上完成首轮轻量技能目录 + `activate_skill` 按需加载、结构化循环状态流（`Planning` / `Executing` / `Steered` / `Delivering`）与每轮检查点收敛、`ReplyRun` 级线程安全 `PendingSteerQueue` 及聊天页运行中**纯文本**柔和插话。`ExecutionContext`（自贴链接自动抓网页与只读联网自动放行开关）、`ArtifactEntity`、可原地更新清单卡片及运行中追加图片/文档附件留给 Slice 4。
+
+#### 设计约束与迁移规则
+
+- **单 `ReplyRun` / 单 `replyId` 不变量**：柔和插话不中途插入新 `MessageEntity` 或移动 `currentLeafId`，零数据库迁移、不破坏 `BranchTree`、编辑/重生、`unsaved` 单行重试与 v2 备份格式。已吸收插话以 `STEP_KIND_STEER`（`"steer"`）写入 `toolTrace` 并随每轮 `checkpoint` 落盘；未消费插话仅驻留 `ReplyRun` 内存队列，停止/失败/撤销时回填原会话草稿，重启绝不自动重放。评估放宽 `MAX_TRACE_RECORDS`（如 24）时须守住 `MAX_TRACE_BYTES = 64 KiB` 与 v2 备份往返校验。
+- **三协议续轮角色交替**：`ToolRound`（或统一 `LoopRound`）支持 `steeredTexts` 与纯文本转向轮；OpenAI 在 `tool` 或 `assistant` 后追加 `role:"user"`，Anthropic / Gemini 将工具批后插话合并进同一 `user` 消息的 `content` / `parts` 尾部（`tool_result` / `functionResponse` 后追加 `text` 块），纯文本转向轮正常交替追加 `user` turn，确保零连续同角色消息。
+- **`activate_skill` 与 8192 字符上限解耦**：`activate_skill(name)` 经宿主窄只读接口校验 `SkillState`（`ready` / `active` / `enabled` / 无重名冲突）与整次运行共享配额（手选 + 自动 + 按需合计 ≤ 4 份、正文合计 ≤ 64 KiB），通过后将条目挂入本次运行的受管 `system` 技能槽（下一轮发包生效并逐轮复核对象身份）；`ToolResult` 与 `toolTrace` 仅保留 ≤ 512 字符摘要，不碰 `ToolCall.MAX_RESULT_CHARS = 8192` 且不将技能原文写入轨迹。技能中心就绪且存在可按需激活技能时随请求自动绑定，不新增设置页开关。
+- **首轮轻量目录不增加规划轮**：普通无工具/无技能问答严格保持 **1 次模型请求**；显式手选技能与附件 MIME 强命中维持首轮直注正文，其余已启用技能仅注入极简目录（`name` + 一句话 `description`，不含正文，受条数与字节预算限制）。
+- **输入区与跨会话隔离**：仅当 `activeRun?.session == state.sessionKey` 时输入区进入插话模式，“停止”与“追加”按钮并存且插话输入独立于 `ConversationEntity.draftText`；切会话不转移 `ReplyRun`、不串发插话；`ToolApprovalDialog` 等待期间允许插话入队，但不自动批准或拒绝弹窗。
+- 遵循本章开头的逐项门禁与回退规则：每项独立可编译、先补失败/基线断言再改实现、核对 `PackageBoundaryTest` 与 `git diff --check`，涉及写点同步 [architecture.md](architecture.md)。
+
+#### 3A · 基线、契约与协议底座
+
+- [ ] **S3.1 固定现状基线与回归防线**：无前置，低风险。仅改测试，扩 `ChatPipelineTest`、`ApiTest`、`SkillSelectionTest`、`ChatViewModelTest`、`Phase4IntegrationTest`。固定普通问答 1 次请求、三协议多工具续轮、技能手选/自动匹配与逐轮对象校验、发送中切会话不转移运行、停止后运行中步骤规范化为 `stopped`。验收：基线与新增断言全过，记录普通问答与工具续轮请求次数基线。
+- [ ] **S3.2 扩展三协议续轮与插话轨迹契约**：依赖 S3.1，高风险。改 `net/ToolProtocol.kt`、`net/Api.kt`、`domain/ContextBuilder.kt`、`ui/ChatLogic.kt`、`data/ToolHistory.kt`。`ToolRound` 支持 `steeredTexts` 与纯文本转向轮，三协议 `writeRounds` 与 `toolTokens` 同步计入插话预算并严格保证 Anthropic / Gemini 角色交替；`ToolHistory.kt` 新增 `STEP_KIND_STEER = "steer"`、更新 `StepSummary` 与 `MAX_TRACE_RECORDS`（守住 64 KiB 与 v2 备份解析/导出往返）。跑 `ApiTest`、`ChatLogicTest`、`ExportBackupTest`、`BackupRecoveryTest`、`PackageBoundaryTest`。回退还原协议与轨迹契约，无 DB 变更。
+
+#### 3B · 首轮轻量能力目录与两段式按需技能（`activate_skill`）
+
+- [ ] **S3.3 首轮轻量技能目录与快筛策略分流**：依赖 S3.2，中风险。改 `ui/SkillSelection.kt`、`ui/ChatLogic.kt`、`core/SkillMatcher.kt`、`ui/ChatRequests.kt`。拆分首轮直注（显式手选 + 附件 MIME 强命中）与首轮目录候选（其余已启用且无冲突技能）；目录仅含 `name` 与一句话 `description`，受条数与字节预算限制；技能中心停用或无可用技能时不注入空目录，普通问答零额外开销。跑 `SkillMatcherTest`、`SkillSelectionTest`、`ChatLogicTest`、`SkillIntegrationTest`（核 `HostModelService.trial` 独立试用不受影响）。
+- [ ] **S3.4 接入 `activate_skill` 与运行期动态技能槽**：依赖 S3.3，高风险。改 `features/skills/`、`BuiltInCapabilities.kt`、`capability/CapabilityHost.kt`、`ui/SkillSelection.kt`、`ui/ChatRequests.kt`、`ui/ChatPipeline.kt`。提供受控只读工具 `activate_skill(name)`（`SAFE_LOCAL`、`readOnly = true`，经宿主窄接口按请求绑定，不暴露 `SkillManager` 写能力或文件系统，不生成高级设置开关）。调用成功合并至运行期动态技能槽并在下一轮 `system` 槽生效，`ToolResult` 与 `toolTrace`（`STEP_KIND_SKILL`）仅存 ≤ 512 字符摘要；重复激活幂等，超配额（> 4 份或 > 64 KiB）、未启用、不存在或重名冲突返回结构化失败；续轮 `beforeSend` 与 `beforeExecute` 复核动态技能槽对象身份。跑 `CapabilityHostTest`、`SkillSelectionTest`、`SkillIntegrationTest`、`ChatPipelineTest`、`Phase4IntegrationTest`、`PackageBoundaryTest`。
+
+#### 3C · 循环状态流、每轮检查点与柔和插话队列
+
+- [ ] **S3.5 结构化循环状态流与每轮检查点收敛**：依赖 S3.4，中风险。改 `data/Admission.kt`（`ReplyRun`）、`ui/ChatPipeline.kt`、`ui/ChatLogic.kt`（`ChatState`）、`ui/SessionController.kt`、`ui/ChatViewModel.kt`。定义只读 `LoopStatus`（`phase`: `PLANNING` / `EXECUTING` / `STEERED` / `DELIVERING`、`roundIndex`、`completedSteps`、`maxSteps`、`queuedSteers`），绑定 `ReplyRun` 并仅投影给 `sessionKey == run.session` 的窗口；每轮流式/工具批/状态跃迁后串行 `saveCheckpoint()`；强杀重启保留已完成轮次，运行中步骤规范化为 `stopped`，绝不自动重放。跑 `ChatPipelineTest`、`ChatViewModelTest`、`Phase4IntegrationTest`。
+- [ ] **S3.6 `PendingSteerQueue` 与循环内柔和吸收**：依赖 S3.5，高风险。改 `data/Admission.kt`、`ui/ChatPipeline.kt`、`ui/ChatLogic.kt`。在 `ReplyRun` 内实现线程安全、带关闭态的 `PendingSteerQueue`（单条长度与排队上限受控，绑定原 `session` 与 `run` 身份）。工具批后下一轮前排空并入 `steeredTexts`；模型本轮未调工具但队列非空时构造纯文本转向轮继续下一轮（统一受软 6 / 硬 12 步预算约束）。进入 `finalizeReply`、停止、取消、撤销或异常退出时立即关闭队列拒绝新插话，并将未消费条目返还调用方回填草稿。跑 `ChatPipelineTest`、`ApiTest`、`Phase4IntegrationTest`（覆盖流式期/工具期/审批等待期插话、硬上限截断、停机竞态零丢失与三协议续轮）。
+
+#### 3D · 聊天页柔和插话交互与收口
+
+- [ ] **S3.7 `ChatViewModel` / `ChatRequests` 插话入口与边界保护**：依赖 S3.6，高风险。改 `ui/ChatViewModel.kt`、`ui/ChatRequests.kt`、`ui/SessionController.kt`、`ui/Root.kt`。暴露 `steer(text)` 经 `Admission.dispatch(epoch)`，核对 `activeRun?.session == state.sessionKey`、非恢复/导入态及合法长度；插话输入与 `draft` 隔离，未消费插话在停止/失败/撤销时合并回原会话草稿并提示；验证切会话、双 VM、删会话先取消等待不串写。跑 `ChatViewModelTest`、`RestorePageTest`、`Phase5BranchIntegrationTest`。
+- [ ] **S3.8 `ChatComposer` 与 `ChatScreen` 运行中插话交互**：依赖 S3.7，中风险。改 `ui/ChatComposer.kt`、`ui/ChatScreen.kt`。本会话生成中进入插话模式，独立保留“停止”与“追加”按钮；其他会话生成中保持明确提示且禁误发；兼容 `travels` / `rhine` / `terminal` / 横屏 `inline` 与 IME 紧凑态；运行中禁用向活跃轮次追加附件并提示；与 `ToolApprovalDialog` 共存无焦点冲突。跑 Debug 构建实测、`TravelsAppearanceTest`、`RestorePageTest`（含旋转与 Activity 重建）。
+- [ ] **S3.9 实时轮次状态条与插话轨迹展示**：依赖 S3.8，中风险。改 `ui/StepTraceCard.kt`、`ui/ChatMessageList.kt`、`ui/MessageBubble.kt`。活跃回复实时展示阶段（规划中 / 执行中 / 已吸收新要求 / 整理交付）与轮次进度；展示“已排队补充指令（等待当前步完成）”状态芯片，吸收后转入 `StepTraceCard` 的 `[插话]` 明细且重开历史可读。实测流式跟随、上翻不抢滚动、折叠/展开与损坏轨迹兜底。
+- [ ] **S3.10 边界封口与文档同步**：依赖 S3.9，低风险。核查 `PackageBoundaryTest` 覆盖所有新文件与窄接口契约，确认无插件反向依赖或绕过宿主直连 `SkillManager`/`Admission`；同步更新 [architecture.md](architecture.md) 源码索引与写点清单（核对 `checkpoint`、未消费插话回填草稿写点）；清理临时过渡代码。跑全量 JVM + `PackageBoundaryTest` + `git diff --check`。
+
+#### Session 分组
+
+一个 Session 同时只做一个编号；每行独立跑公共门禁和上列专项，风险项不得夹带下一行。最后一行必须新开上下文，从工作树和本轮实测重新判断。
+
+| Session | 执行切片 | 目标 | 风险 | 验收重点 |
+|---|---|---|---|---|
+| 3A | S3.1 | 基线防线 | 低 | 1 次普通问答、三协议基线、停止规范化 |
+| 3B | S3.2 | 协议与轨迹契约 | 高 | 三协议转向续轮交替、`STEP_KIND_STEER` 与备份兼容 |
+| 3C | S3.3 | 首轮轻量目录 | 中 | 手选/MIME 直注、目录预算、无技能零开销 |
+| 3D | S3.4 | 按需激活技能 | 高 | 64 KiB 配额、不污 `toolTrace`、对象失效即停 |
+| 3E | S3.5 | 循环状态与检查点 | 中 | 四阶段投影、切会话隔离、重启不重放 |
+| 3F | S3.6 | 柔和插话队列 | 高 | 工具/文本双吸收、审批共存、停机竞态回填 |
+| 3G | S3.7 | VM 与会话隔离 | 高 | 草稿隔离、多窗口、删会话、分支编辑重生 |
+| 3H | S3.8 | 输入区交互 | 中 | 追加/停止并存、四主题横竖屏、旋转保全 |
+| 3I | S3.9 | 进度与轨迹展示 | 中 | 实时阶段条、排队芯片、滚动不跳动 |
+| 3J | S3.10 | 收口与文档 | 低 | 边界测试、写点清单同步、零残留 |
+| 3K（全新） | 集成验收 | 独立复核 | 高 | 全量 JVM / AVD 插桩 / Release R8 / 性能对照 |
+
+#### Slice 3 集成验收
+
+- [ ] 逐项核对 S3.1～S3.10、变更清单、源码索引与写点。无工具/无技能普通聊天严格 1 次模型请求；手选或附件 MIME 命中技能首轮直注，无暗中规划轮；未新增多余工具开关或数据库迁移。
+- [ ] 三协议（OpenAI / Anthropic / Gemini）模拟服务验证：首轮轻量目录 → `activate_skill` → 续轮生效、重复/超配额/停用/重导失效；工具批中途插话与纯文本流式期插话均保持严格角色交替与 ID/签名一致。
+- [ ] 并发、一致性与安全回归：未消费插话在停止/失败/撤销时回填草稿且重启不重放；切会话、双 VM、删会话、审批弹窗共存、旋转、`BranchTree` 编辑/重生、v2 备份恢复与 `unsaved` 只重试保存全通过；假密钥哨兵在日志/轨迹/备份零命中。
+- [ ] 按[开发指南](development-guide.md)实跑 `:core:test --rerun :app:testDebugUnitTest --rerun`（含 `PackageBoundaryTest`）、`:app:assembleDebug :app:assembleDebugAndroidTest`、专用设备全量插桩与运行中插话交互、`:app:assembleRelease :app:lintRelease`（核 R8 实跑与零新增警告）、`tools/Measure-ChatMe.ps1` 冷启与首字对照 Slice 2 基线（`126907b`）、`git diff --check`。记录实际命令、报告路径、失败/跳过及原因；缺证据不勾选。
+
 ### 后续里程碑
 
-- **Slice 3（升级 Agent Loop 与柔和插话）**：在 `ChatPipeline` 接入 `PendingSteerQueue`、轮次状态流与每轮检查点；接入 `activate_skill` 两段式按需加载；聊天页支持运行中输入插话。
-- **Slice 4（体验打磨与会话产物）**：落地 `ExecutionContext`（自贴链接自动抓网页）与 `ArtifactEntity`（可原地更新的待办清单卡片），完成真机验收。
+- **Slice 4（体验打磨与会话产物）**：落地 `ExecutionContext`（自贴链接自动抓网页与只读联网自动放行开关）、`ArtifactEntity`（可原地更新的待办清单卡片）及运行中补发附件支持，完成真机验收。
 
 ## 六、不可突破的底线
 
