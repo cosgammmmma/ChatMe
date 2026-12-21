@@ -91,6 +91,8 @@ internal fun ChatComposer(
     rhine: Boolean,
     canMutateHistory: Boolean,
     onDraft: (String) -> Unit,
+    onSteerInput: (String) -> Unit = {},
+    onSteer: () -> Unit = {},
     onSend: () -> Unit,
     onStop: () -> Unit,
     onPickModel: () -> Unit,
@@ -106,6 +108,8 @@ internal fun ChatComposer(
     val terminal = LocalTerminal.current
     val model = state.model
     val routeMode = state.routeMode
+    val steerMode = state.sending && state.activeRunSession == state.sessionKey
+    val otherSessionBusy = state.sending && state.activeRunSession != null && state.activeRunSession != state.sessionKey
     var imageSession by rememberSaveable { mutableStateOf<String?>(null) }
     var fileSession by rememberSaveable { mutableStateOf<String?>(null) }
     var previewPendingPath by remember { mutableStateOf<String?>(null) }
@@ -152,7 +156,7 @@ internal fun ChatComposer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
-                enabled = !state.loading && !state.recovering && !state.importing,
+                enabled = !steerMode && !state.loading && !state.recovering && !state.importing,
                 onClick = {
                     if (state.model?.vision == "NO") {
                         onShowNonVisionAlert()
@@ -162,16 +166,16 @@ internal fun ChatComposer(
                     }
                 },
             ) {
-                Icon(Icons.Default.Image, "加载图片")
+                Icon(Icons.Default.Image, if (steerMode) "生成中不支持追加图片" else "加载图片")
             }
             IconButton(
-                enabled = !state.loading && !state.recovering && !state.importing,
+                enabled = !steerMode && !state.loading && !state.recovering && !state.importing,
                 onClick = {
                     fileSession = state.sessionKey
                     files.launch(arrayOf("*/*"))
                 },
             ) {
-                Icon(Icons.Default.AttachFile, "加载文件")
+                Icon(Icons.Default.AttachFile, if (steerMode) "生成中不支持追加文件" else "加载文件")
             }
             Row(
                 Modifier.weight(1f),
@@ -227,6 +231,7 @@ internal fun ChatComposer(
             terminal -> CutCornerShape(topStart = 8.dp, bottomEnd = 8.dp)
             else -> RoundedCornerShape(22.dp)
         }
+        val buttonShape = if (travels) MaterialTheme.shapes.extraSmall else ButtonDefaults.shape
         Surface(
             modifier = if (rhine) field.rhineBrackets() else field,
             shape = composerShape,
@@ -234,6 +239,7 @@ internal fun ChatComposer(
             border = BorderStroke(
                 1.dp,
                 when {
+                    steerMode -> colors.primary.copy(alpha = 0.72f)
                     travels -> colors.outline
                     terminal -> colors.primary.copy(alpha = 0.56f)
                     else -> colors.outlineVariant.chatFill()
@@ -244,11 +250,19 @@ internal fun ChatComposer(
                 Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
+                val placeholderText = when {
+                    steerMode && (compact || inline) -> "补充纯文本要求…"
+                    steerMode -> "补充纯文本要求（当前步完成后生效）…"
+                    otherSessionBusy -> "其他会话生成中，可先编辑草稿…"
+                    rhine -> "输入消息…"
+                    travels -> "写下消息…"
+                    else -> "给 meme 发消息"
+                }
                 TextField(
-                    value = state.draft,
-                    onValueChange = onDraft,
+                    value = if (steerMode) state.steerInput else state.draft,
+                    onValueChange = if (steerMode) onSteerInput else onDraft,
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text(if (rhine) "输入消息…" else if (travels) "写下消息…" else "给 meme 发消息") },
+                    placeholder = { Text(placeholderText, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     maxLines = when { compact -> 1; inline -> 2; imeOpen -> 3; else -> 6 },
                     enabled = !state.loading && !state.recovering,
                     colors = TextFieldDefaults.colors(
@@ -261,35 +275,68 @@ internal fun ChatComposer(
                     ),
                 )
                 Spacer(Modifier.width(4.dp))
-                if (state.sending) {
-                    Button(
-                        onClick = onStop,
-                        shape = if (travels) MaterialTheme.shapes.extraSmall else ButtonDefaults.shape,
-                        modifier = Modifier.padding(bottom = 4.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.error.chatFill(),
-                            contentColor = colors.onError,
-                        ),
-                    ) { Text("停止") }
-                } else {
-                    Button(
-                        onClick = onSend,
-                        shape = if (travels) MaterialTheme.shapes.extraSmall else ButtonDefaults.shape,
-                        contentPadding = if (travels || rhine) PaddingValues(10.dp) else ButtonDefaults.ContentPadding,
-                        modifier = Modifier.padding(bottom = 4.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (rhine) colors.onBackground else colors.primary.chatFill(),
-                            contentColor = if (rhine) colors.background else colors.onPrimary,
-                            disabledContainerColor = colors.onSurface.copy(alpha = .12f).chatFill(),
-                        ),
-                        enabled = (state.draft.isNotBlank() || state.pending.isNotEmpty()) && !state.loading && !state.recovering && !state.importing,
-                    ) {
-                        if (travels || rhine) Icon(Icons.AutoMirrored.Outlined.Send, "发送", Modifier.size(20.dp))
-                        else Text("发送")
+                when {
+                    steerMode -> {
+                        Button(
+                            onClick = onSteer,
+                            shape = buttonShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(bottom = 4.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (rhine) colors.onBackground else colors.primary.chatFill(),
+                                contentColor = if (rhine) colors.background else colors.onPrimary,
+                                disabledContainerColor = colors.onSurface.copy(alpha = .12f).chatFill(),
+                            ),
+                            enabled = state.steerInput.isNotBlank() && !state.loading && !state.recovering && !state.importing,
+                        ) { Text("追加", maxLines = 1) }
+                        Spacer(Modifier.width(4.dp))
+                        Button(
+                            onClick = onStop,
+                            shape = buttonShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(bottom = 4.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.error.chatFill(),
+                                contentColor = colors.onError,
+                            ),
+                        ) { Text("停止", maxLines = 1) }
+                    }
+                    state.sending -> {
+                        Button(
+                            onClick = onStop,
+                            shape = buttonShape,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.error.chatFill(),
+                                contentColor = colors.onError,
+                            ),
+                        ) { Text("停止", maxLines = 1) }
+                    }
+                    else -> {
+                        Button(
+                            onClick = onSend,
+                            shape = buttonShape,
+                            contentPadding = if (travels || rhine) PaddingValues(10.dp) else ButtonDefaults.ContentPadding,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (rhine) colors.onBackground else colors.primary.chatFill(),
+                                contentColor = if (rhine) colors.background else colors.onPrimary,
+                                disabledContainerColor = colors.onSurface.copy(alpha = .12f).chatFill(),
+                            ),
+                            enabled = (state.draft.isNotBlank() || state.pending.isNotEmpty()) && !state.loading && !state.recovering && !state.importing,
+                        ) {
+                            if (travels || rhine) Icon(Icons.AutoMirrored.Outlined.Send, "发送", Modifier.size(20.dp))
+                            else Text("发送")
+                        }
                     }
                 }
             }
         }
+    }
+    val modeHint = when {
+        steerMode -> "生成中 · 可追加纯文本要求（暂不支持向本轮追加附件）"
+        otherSessionBusy -> "其他会话正在生成回复，当前会话暂不可发送"
+        else -> null
     }
     if (inline) {
         Row(composerPadding.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -298,6 +345,16 @@ internal fun ChatComposer(
         }
     } else {
         Column(composerPadding) {
+            if (modeHint != null && !compact) {
+                Text(
+                    modeHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (steerMode) colors.primary else colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 2.dp),
+                )
+            }
             tools(Modifier.fillMaxWidth())
             editor(Modifier)
         }

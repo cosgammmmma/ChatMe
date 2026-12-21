@@ -174,6 +174,8 @@ internal fun ChatScreen(
             rhine = rhine,
             canMutateHistory = canMutateHistory,
             onDraft = onDraft,
+            onSteerInput = onSteerInput,
+            onSteer = onSteer,
             onSend = {
                 val ids = includedHistoryIdsForContext(
                     state.messages,
