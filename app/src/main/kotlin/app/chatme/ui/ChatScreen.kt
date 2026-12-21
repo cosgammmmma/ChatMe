@@ -58,6 +58,8 @@ internal fun ChatScreen(
     onDeleteMessage: (String) -> Unit = {},
     onUpdateSystemPrompt: (String) -> Unit = {},
     onCycleEffort: () -> Unit = {},
+    onSteerInput: (String) -> Unit = {},
+    onSteer: () -> Unit = {},
     onboarding: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current

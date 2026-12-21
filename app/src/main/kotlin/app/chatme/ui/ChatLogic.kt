@@ -65,6 +65,7 @@ data class ChatState(
     val skillSelection: SkillSelection? = null,
     val activeRunSession: String? = null,
     val loopStatus: app.chatme.data.LoopStatus? = null,
+    val steerInput: String = "",
 ) {
     /** Unified single-target view of the current model selection. */
     val modelTarget: ModelTarget

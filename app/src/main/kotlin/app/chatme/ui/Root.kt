@@ -251,6 +251,8 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                     onSend = { dispatch { vm.send() } },
                     onDraft = { dispatch { vm.editDraft(it) } },
                     onStop = { vm.stop(run) },
+                    onSteerInput = { vm.editSteerInput(it) },
+                    onSteer = { dispatch { vm.steer() } },
                     onChooseSkills = { owner, entries, keep -> dispatch { vm.chooseSkills(owner, entries, keep) } },
                     onToolDecision = { call, approved -> dispatch { vm.decideTool(call, approved) } },
                     onPickModel = { picking = true },

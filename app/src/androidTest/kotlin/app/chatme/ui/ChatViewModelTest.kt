@@ -1529,4 +1529,43 @@ class ChatViewModelTest {
         assertEquals("complete", vm.state.value.messages.last().status)
         assertEquals(1, server.requestCount)
     }
+
+    @Test fun steerIsolatesDraftRejectsCrossSessionAndRefillsOnStop() = runBlocking {
+        open("a")
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                check(release.await(5, TimeUnit.SECONDS))
+                return MockResponse().setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+            }
+        }
+        withContext(Dispatchers.Main) { vm.editDraft("问题A"); vm.send() }
+        checkNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+
+        // Steer input stays isolated from ConversationEntity.draftText
+        withContext(Dispatchers.Main) { vm.editSteerInput("临时插话草稿") }
+        assertEquals("临时插话草稿", vm.state.value.steerInput)
+        assertEquals("", vm.state.value.draft)
+        assertEquals("", db.chat().conversation("a")!!.draftText)
+
+        // Switching to session b rejects steering
+        open("b")
+        assertNull(vm.state.value.loopStatus)
+        val crossAccepted = withContext(Dispatchers.Main) { vm.steer("跨会话误发") }
+        assertFalse(crossAccepted)
+
+        // Back in session a: enqueue steer, then stop -> unconsumed steer refills draft of session a
+        open("a")
+        assertNotNull(vm.state.value.loopStatus)
+        val accepted = withContext(Dispatchers.Main) { vm.steer("停机后应回填的补充") }
+        assertTrue(accepted)
+        assertEquals(1, vm.state.value.loopStatus?.queuedSteers)
+
+        withContext(Dispatchers.Main) { vm.stop() }
+        release.countDown()
+        waitFor { !it.sending }
+        assertTrue(vm.state.value.draft.contains("停机后应回填的补充"))
+        waitFor { it.conversations.any { row -> row.id == "a" && row.draftText.contains("停机后应回填的补充") } }
+    }
 }

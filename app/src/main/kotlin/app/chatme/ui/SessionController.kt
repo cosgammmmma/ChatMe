@@ -8,6 +8,7 @@ import app.chatme.data.ConversationEntity
 import app.chatme.data.ConversationSearchHit
 import app.chatme.data.KEY_LAST_CHAT
 import app.chatme.data.MessageEntity
+import app.chatme.data.PendingDraft
 import app.chatme.data.branchAttachments
 import app.chatme.data.cleanupUnusedFiles
 import app.chatme.data.computeBranchInfos
@@ -546,6 +547,26 @@ internal class SessionController(
                 window.updateSession(id) { current ->
                     current.copy(notice = notice ?: current.notice, messages = if (row == null) current.messages
                         else current.messages.map { if (it.id == row.id) row else it })
+                }
+            }
+        }
+
+        fun unconsumedSteerProjection(db: AppDb): (String, List<String>) -> Unit = { id, items ->
+            val merged = items.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+            if (merged.isNotEmpty() && id !in db.admission.deleted) {
+                var persistedDraft: PendingDraft? = null
+                val epoch = db.admission.restored.value
+                windows.filter { it.db === db }.forEach { window ->
+                    window.applyProjection(id) { current ->
+                        val nextDraft = if (current.draft.isBlank()) merged else "${current.draft.trimEnd()}\n$merged"
+                        if (persistedDraft == null && current.sessionKey == id) {
+                            persistedDraft = current.draftWrite(id, nextDraft)
+                        }
+                        current.copy(draft = nextDraft, notice = "已将未执行的补充指令放回草稿")
+                    }
+                }
+                persistedDraft?.let { draft ->
+                    if (db.admission.editing(draft, epoch)) persistInput(db, draft.row)
                 }
             }
         }

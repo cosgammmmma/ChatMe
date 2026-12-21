@@ -406,4 +406,40 @@ internal class ChatRequests(
             }
         }
     }
+
+    fun steer(rawText: String): Boolean {
+        val snapshot = state.value
+        if (!db.admission.ready || db.admission.restoring || snapshot.recovering || snapshot.importing || snapshot.loading) {
+            return false
+        }
+        val session = snapshot.sessionKey
+        val active = db.admission.active.value
+        if (active == null || active.session != session) {
+            notice(session, "当前会话未在生成，无法追加指令")
+            return false
+        }
+        val result = pipeline.steer(session, rawText)
+        return when (result.status) {
+            app.chatme.data.SteerEnqueueStatus.ACCEPTED -> {
+                updateSession(session) {
+                    it.copy(steerInput = "", notice = "已加入补充指令，等待当前步骤完成后吸收")
+                }
+                true
+            }
+            app.chatme.data.SteerEnqueueStatus.EMPTY -> false
+            app.chatme.data.SteerEnqueueStatus.TOO_LONG -> {
+                notice(session, "补充指令过长（最多 ${app.chatme.data.PendingSteerQueue.MAX_STEER_CHARS} 字）")
+                false
+            }
+            app.chatme.data.SteerEnqueueStatus.QUEUE_FULL -> {
+                notice(session, "待吸收指令已满（最多 ${app.chatme.data.PendingSteerQueue.MAX_QUEUED_STEERS} 条），请稍候")
+                false
+            }
+            app.chatme.data.SteerEnqueueStatus.CLOSED,
+            app.chatme.data.SteerEnqueueStatus.SESSION_MISMATCH -> {
+                notice(session, "当前回复即将结束或已切换会话，无法追加指令")
+                false
+            }
+        }
+    }
 }

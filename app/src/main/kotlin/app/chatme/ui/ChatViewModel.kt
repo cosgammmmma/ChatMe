@@ -79,7 +79,8 @@ class ChatViewModel internal constructor(
     private val inputs = mutableMapOf<String, SessionInput>()
 
     private val streamer = ChatPipeline(app.chatme.data.RoomReplyStore(db), adapter, viewModelScope,
-        SessionController.replyProjection(db.admission), afterReplyCommit)
+        SessionController.replyProjection(db.admission), afterReplyCommit,
+        SessionController.unconsumedSteerProjection(db))
     private val sessions = SessionController(db, pickedDir, viewModelScope, _state, catalogState, inputs, streamer, tools)
     private val attachments = AttachmentController(
         db = db,
@@ -118,7 +119,21 @@ class ChatViewModel internal constructor(
             activeRun.collect { run ->
                 statusJob?.cancel()
                 if (run == null) {
-                    _state.update { it.copy(sending = false, activeRunSession = null, loopStatus = null) }
+                    _state.update { current ->
+                        val carrySteer = current.steerInput.takeIf { it.isNotBlank() && current.activeRunSession == current.sessionKey }
+                        val nextDraft = when {
+                            carrySteer == null -> current.draft
+                            current.draft.isBlank() -> carrySteer
+                            else -> "${current.draft.trimEnd()}\n$carrySteer"
+                        }
+                        current.copy(
+                            sending = false,
+                            activeRunSession = null,
+                            loopStatus = null,
+                            steerInput = "",
+                            draft = nextDraft,
+                        )
+                    }
                 } else {
                     _state.update { current ->
                         current.copy(
@@ -442,6 +457,14 @@ class ChatViewModel internal constructor(
         requests.regenerate(assistantMessageId, confirmed)
 
     fun send(confirmed: Boolean = false) = requests.send(confirmed)
+
+    fun editSteerInput(text: String) {
+        _state.update { current ->
+            if (current.activeRunSession == current.sessionKey) current.copy(steerInput = text) else current
+        }
+    }
+
+    fun steer(text: String = _state.value.steerInput): Boolean = requests.steer(text)
 
     override fun onCleared() = sessions.close()
 
