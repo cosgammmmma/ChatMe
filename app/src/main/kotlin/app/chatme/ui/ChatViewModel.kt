@@ -26,8 +26,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filterNotNull
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.BackupSummary
-import app.chatme.data.applyRestore
-import app.chatme.data.previewRestore
 import app.chatme.data.RestorePreview
 import app.chatme.data.ConflictChoice
 import app.chatme.data.ConversationEntity
@@ -91,7 +89,7 @@ class ChatViewModel internal constructor(
     internal val tools: app.chatme.net.ToolRegistry = app.chatme.net.builtInTools,
     private val skillAccess: SkillAccess? = null,
     private val isWebSearchReady: suspend () -> Boolean = { false },
-    private val skillManager: app.chatme.skills.SkillManager? = null,
+    skillManager: app.chatme.skills.SkillManager? = null,
 ) : ViewModel() {
     constructor(app: ChatMeApp) : this(app.db, ProviderAdapter(app.db, app.api, app.keys::get), {
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
@@ -130,6 +128,7 @@ class ChatViewModel internal constructor(
 
     internal val skillLibrary = skillAccess?.library
     internal val hostModels = HostModelService(db, adapter, state, skillAccess)
+    private val backup = BackupController(db, _state, skillManager)
     private val streamer = ChatPipeline(app.chatme.data.RoomReplyStore(db), adapter, viewModelScope,
         replyProjection(db.admission), afterReplyCommit)
     private val requests = ChatRequests(streamer, db, tools, adapter, pickedDir, _state, skillAccess, sessionProjection(db.admission), isWebSearchReady)
@@ -328,27 +327,10 @@ class ChatViewModel internal constructor(
         }
     }
 
-    internal suspend fun restoreBackup(raw: String) = restoreBackup(previewRestore(db, raw), null)
+    internal suspend fun restoreBackup(raw: String) = backup.restore(raw)
 
-    internal suspend fun restoreBackup(preview: RestorePreview, choice: ConflictChoice?): BackupSummary = withContext(Dispatchers.Main.immediate) {
-        val state = _state.value
-        require(!state.loading && !state.sending && !state.importing && !state.recovering) {
-            "请等待当前操作完成再恢复"
-        }
-        _state.update { it.copy(recovering = true) }
-        try {
-            withContext(kotlinx.coroutines.NonCancellable) {
-                applyRestore(db, preview, choice) { incomingSkills, conflictChoice ->
-                    val manager = skillManager ?: return@applyRestore 0
-                    manager.start()
-                    val parsed = incomingSkills.map { app.chatme.core.SkillFormat.parse(it.source) to it.enabled }
-                    manager.mergeRestored(parsed, overwriteConflicts = conflictChoice != ConflictChoice.LOCAL)
-                }
-            }
-        } finally {
-            _state.update { it.copy(recovering = false) }
-        }
-    }
+    internal suspend fun restoreBackup(preview: RestorePreview, choice: ConflictChoice?): BackupSummary =
+        backup.restore(preview, choice)
 
     fun open(id: String, targetMessageId: String? = null) {
         if (db.admission.ready) loadConversation(id, targetMessageId, false)

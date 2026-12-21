@@ -118,7 +118,7 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 
 #### 1C · 业务协调 `ChatViewModel.kt`
 
-- [ ] **S1.9 备份恢复**：提取 `BackupController`，承接 `restoreBackup` 与技能合并协调，复用现有导出和恢复实现。核对恢复互斥、过期预览拒绝及恢复后旧回调失效。
+- [x] **S1.9 备份恢复**：提取 `BackupController`，承接 `restoreBackup` 与技能合并协调，复用现有导出和恢复实现。核对恢复互斥、过期预览拒绝及恢复后旧回调失效。
 - [ ] **S1.10 附件与分享**：基于 `ChatAttachments.kt` 收拢 `AttachmentController` 与 `receiveShare` 协作，避免重复包装。核对切会话后的解析归属、草稿修订、最后引用清理及分享不打断活跃回复。
 - [ ] **S1.11 会话与分支**：提取 `SessionController`，负责新建、加载、切换、重命名、搜索、删除及分支操作。核对切换不转移 `ReplyRun`、删除先取消等待、迟到写不复活、编辑与重生父链正确。
 

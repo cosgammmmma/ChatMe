@@ -747,6 +747,46 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun restoreCoordinatesSkillMergeWithConflictChoice() = runBlocking {
+        val skillDir = File(pickedDir, "skills-${UUID.randomUUID()}").apply { check(mkdirs()) }
+        val manager = app.chatme.skills.SkillManager(skillDir)
+        try {
+            store.clearAndJoin()
+            store = ViewModelStore()
+            val backupVm = withContext(Dispatchers.Main) {
+                ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, skillManager = manager)
+            }
+            store.put("chat", backupVm)
+            vm = backupVm
+            open("a")
+            val source = "---\nname: weekly-brief\ndescription: Summarize weekly updates\n---\nKeep it concise."
+            val backup = app.chatme.data.exportKeylessBackup(db)
+            val withSkill = backup.copy(userSkills = listOf(app.chatme.data.BackupSkill("weekly-brief", enabled = true, source = source)))
+            val raw = app.chatme.data.serializeKeylessBackup(withSkill)
+            assertEquals(1, backupVm.restoreBackup(raw).userSkills)
+            assertTrue(manager.state.value.entries.single().enabled)
+            waitFor { !it.loading }
+            val changed = backup.copy(userSkills = listOf(app.chatme.data.BackupSkill(
+                "weekly-brief", enabled = true, source = source.replace("Keep it concise.", "Use bullet points."),
+            )))
+            val rawChanged = app.chatme.data.serializeKeylessBackup(changed)
+            fun localSkills() = manager.state.value.entries.map {
+                app.chatme.data.BackupSkill(it.skill.name, it.enabled, it.skill.source)
+            }
+            val keepLocal = app.chatme.data.previewRestore(db, rawChanged, localSkills())
+            assertTrue(keepLocal.differences.isNotEmpty())
+            assertEquals(0, backupVm.restoreBackup(keepLocal, app.chatme.data.ConflictChoice.LOCAL).userSkills)
+            assertTrue(manager.state.value.entries.single().skill.body.contains("Keep it concise."))
+            waitFor { !it.loading && !it.recovering }
+            val overwrite = app.chatme.data.previewRestore(db, rawChanged, localSkills())
+            assertEquals(1, backupVm.restoreBackup(overwrite, app.chatme.data.ConflictChoice.BACKUP).userSkills)
+            assertTrue(manager.state.value.entries.single().skill.body.contains("Use bullet points."))
+        } finally {
+            skillDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun droppedStreamCanRetryWithoutDuplicatingQuestion() = runBlocking {
         open("a")
         val chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"第一段\"}}]}\n\n"
