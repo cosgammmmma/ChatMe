@@ -13,6 +13,7 @@ class PackageBoundaryTest {
         val from = source.removePrefix("app.chatme.").split('.')
         val to = target.removePrefix("app.chatme.").split('.')
         val area = to.first()
+        if (area == "builtInCapabilities" && from.first() != "ui") return true
         return when (from.first()) {
             "core" -> area != "core"
             "data", "net", "secure" -> area == "ui" || area in features || target.startsWith("androidx.compose.") ||
@@ -60,7 +61,7 @@ class PackageBoundaryTest {
         fun reject(pattern: String) {
             Regex(pattern).find(text)?.let { bad.add(it.value) }
         }
-        if (runtime || file in setOf("Api", "ToolProtocol", "Tools")) reject("""\b(calculator|builtInTools|Calculator|unitConverter|convert_units|dateTimeTool|date_time|checklistTool|organize_checklist|webFetchTool|fetch_webpage|search_web)\b""")
+        if (runtime || file in setOf("Api", "ToolProtocol", "Tools")) reject("""\b(calculator|builtInTools|builtInCapabilities|Calculator|unitConverter|convert_units|dateTimeTool|date_time|checklistTool|organize_checklist|webFetchTool|fetch_webpage|search_web)\b""")
         if (runtime || tools) reject("""\b(Keys|apiKey|keyFor|providerCredentials|credential|ProviderInput|ChatMeApp|ProviderAdapter|keyReader)\b|\b(val|var)\s+(key|secret|token)\b|\bkeys\s*(::|\.)\s*get\b""")
         if (tools || controller) reject("""\b(ChatViewModel|ChatState|AppDb|\w+Dao|Api|RoomReplyStore)\b""")
         if (file !in setOf("ReplyStore", "ChatPipeline", "ExportBackup")) reject("""\.(insertMessage|upsertMessage|checkpoint|finish|consumeDraft)\s*\(""")
@@ -89,6 +90,8 @@ class PackageBoundaryTest {
         blocked("Tools", "net", "val tool = dateTimeTool")
         blocked("ChatPipeline", "ui", "val tool = checklistTool")
         blocked("Other", "net", "import app.chatme.data.Binding as B")
+        blocked("Other", "net", "import app.chatme.builtInCapabilities as assemble")
+        blocked("ChatRequests", "ui", "val tools = app.chatme.builtInCapabilities().tools")
         blocked("Other", "data", "import app.chatme.net.Api")
         blocked("BuiltInTools", "net", "val host: ChatViewModel")
         blocked("NewTool", "net", "val tool = LocalTool(def) { dao: ChatDao -> dao }")

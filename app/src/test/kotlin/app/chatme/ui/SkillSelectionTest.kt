@@ -24,7 +24,7 @@ class SkillSelectionTest {
     @Test fun promptsRemainIndependentAndExpandedTextCountsTowardBudget() {
         fun plan(limit: Int, selected: SkillSelection?) = planChat(
             model.copy(contextWindow = limit), "default", "system",
-            ChatParameters(null, null, null, null), app.chatme.net.builtInTools.select(emptySet()), true,
+            ChatParameters(null, null, null, null), app.chatme.builtInCapabilities().tools.select(emptySet()), true,
             emptyList(), emptyList(), "openai", "hello", listOf(PendingFile("x.png", "image/png", "/x.png")),
             selected, access,
         )
@@ -55,7 +55,7 @@ class SkillSelectionTest {
         val autoAccess = SkillAccess(autoLib)
         val matched = planChat(
             model.copy(contextWindow = 1024), "default", "host-system",
-            ChatParameters(null, null, null, null), app.chatme.net.builtInTools.select(emptySet()), true,
+            ChatParameters(null, null, null, null), app.chatme.builtInCapabilities().tools.select(emptySet()), true,
             emptyList(), emptyList(), "openai", "帮我按众生行迹风格设计一个页面", emptyList(),
             skills = null, skillAccess = autoAccess,
         )
@@ -66,7 +66,7 @@ class SkillSelectionTest {
 
         val unrelated = planChat(
             model.copy(contextWindow = 1024), "default", "host-system",
-            ChatParameters(null, null, null, null), app.chatme.net.builtInTools.select(emptySet()), true,
+            ChatParameters(null, null, null, null), app.chatme.builtInCapabilities().tools.select(emptySet()), true,
             emptyList(), emptyList(), "openai", "今天天气怎么样", emptyList(),
             skills = null, skillAccess = autoAccess,
         )
@@ -141,7 +141,7 @@ class SkillSelectionTest {
 
         fun planWith(text: String, files: List<PendingFile> = emptyList(), manual: SkillSelection? = null) = planChat(
             model.copy(vision = "YES", contextWindow = 16384), "default", "host-system",
-            ChatParameters(null, null, null, null), app.chatme.net.builtInTools.select(emptySet()), true,
+            ChatParameters(null, null, null, null), app.chatme.builtInCapabilities().tools.select(emptySet()), true,
             emptyList(), emptyList(), "openai", text, files,
             skills = manual, skillAccess = builtInAccess,
         )

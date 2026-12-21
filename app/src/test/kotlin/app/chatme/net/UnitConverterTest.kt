@@ -6,6 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UnitConverterTest {
+    private val builtInTools = app.chatme.builtInCapabilities().tools
     private val units = builtInTools.select(setOf("local.units"))
 
     private fun parse(args: String) = units.parse("u1", "convert_units", Json.parse(args) as Json.Obj)

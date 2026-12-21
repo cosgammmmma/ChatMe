@@ -31,6 +31,7 @@ import app.chatme.data.recoverStorage
 import app.chatme.data.saveChatParameters
 import app.chatme.data.serializeKeylessBackup
 import app.chatme.net.Api
+import app.chatme.builtInCapabilities
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,7 +88,7 @@ class Phase4IntegrationTest {
         createVm()
     }
 
-    private suspend fun createVm(tools: ToolRegistry = app.chatme.net.builtInTools) = withContext(Dispatchers.Main) {
+    private suspend fun createVm(tools: ToolRegistry = builtInCapabilities().tools) = withContext(Dispatchers.Main) {
         vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = tools)
         store.put("chat", vm)
     }
@@ -146,6 +147,21 @@ class Phase4IntegrationTest {
         return JSONObject(json)
     }
 
+    @Test fun productionWindowsShareTheApplicationRegistry() = runBlocking {
+        val app = context.applicationContext as app.chatme.ChatMeApp
+        val factory = ChatViewModel.factory(app)
+        withContext(Dispatchers.Main) {
+            repeat(2) { index ->
+                val window = factory.create(ChatViewModel::class.java)
+                store.put("window-$index", window)
+                assertSame(app.capabilities.tools, window.tools)
+            }
+        }
+        assertEquals(6, app.capabilities.tools.definitions.size)
+        assertTrue(app.capabilities.tools.available("local.units"))
+        assertTrue(app.capabilities.tools.available("web.search"))
+    }
+
     @Test fun textOpenAi() = textReplay("openai")
     @Test fun textAnthropic() = textReplay("anthropic")
     @Test fun textGemini() = textReplay("gemini")
@@ -154,8 +170,26 @@ class Phase4IntegrationTest {
     @Test fun unitsAnthropic() = unitsReplay("anthropic")
     @Test fun unitsGemini() = unitsReplay("gemini")
 
+    @Test fun disabledUnitsRejectsUnadvertisedCall() = runBlocking {
+        val registry = builtInCapabilities { _, _ -> error("换算不应执行搜索") }.tools
+        startTool("openai", registry, "convert_units", """{"value":"1","from":"米","to":"厘米"}""")
+        withContext(Dispatchers.Main) {
+            vm.toggleTool("local.units")
+            vm.editDraft("换算长度")
+            vm.send()
+        }
+        val end = waitFor { !it.sending }
+        assertNull(end.toolRequest)
+        assertEquals("failed", end.messages.last().status)
+        assertEquals("[]", end.messages.last().toolTrace)
+        assertEquals(1, server.requestCount)
+        val declarations = functionToolDeclarations("openai", body().getJSONArray("tools"))
+        assertFalse(declarations.any { it.getJSONObject("function").getString("name") == "convert_units" })
+    }
+
     private fun unitsReplay(kind: String): Unit = runBlocking {
-        startTool(kind, app.chatme.net.builtInTools, "convert_units",
+        val registry = builtInCapabilities { _, _ -> error("换算不应执行搜索") }.tools
+        startTool(kind, registry, "convert_units",
             """{"value":"-40.00","from":"摄氏度","to":"华氏度"}""")
         when (kind) {
             "openai" -> events("""{"choices":[{"delta":{"content":"continued"}}]}""", "[DONE]")
@@ -431,7 +465,7 @@ class Phase4IntegrationTest {
             "high",
             app.chatme.domain.defaultSystemPromptFor(model),
             ChatParameters(null, null, null, null),
-            app.chatme.net.builtInTools.select(setOf("calculator")),
+            builtInCapabilities().tools.select(setOf("calculator")),
             true,
             emptyList(),
             emptyList(),

@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import app.chatme.ChatMeApp
+import app.chatme.builtInCapabilities
 import app.chatme.data.AppDb
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.BackupSummary
@@ -20,14 +21,12 @@ import app.chatme.data.PendingDraft
 import app.chatme.data.ProviderAdapter
 import app.chatme.data.RestorePreview
 import app.chatme.data.chatDefaults
-import app.chatme.data.createWebSearchRunner
 import app.chatme.data.gearsOf
 import app.chatme.data.isWebSearchApiReady
 import app.chatme.data.normalizeSystemPrompt
 import app.chatme.data.refreshProviders
 import app.chatme.data.saveDraft
 import app.chatme.documents.*
-import app.chatme.net.createBuiltInTools
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,7 +57,7 @@ class ChatViewModel internal constructor(
     ocr: suspend (Bitmap) -> String = ::recognizeTextOnDevice,
     afterReplyCommit: suspend () -> Unit = {},
     afterDocxScan: suspend () -> Unit = {},
-    internal val tools: app.chatme.net.ToolRegistry = app.chatme.net.builtInTools,
+    internal val tools: app.chatme.net.ToolRegistry = builtInCapabilities().tools,
     private val skillAccess: SkillAccess? = null,
     private val isWebSearchReady: suspend () -> Boolean = { false },
     skillManager: app.chatme.skills.SkillManager? = null,
@@ -67,7 +66,7 @@ class ChatViewModel internal constructor(
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
             .joinToString("；") { "${it.providerName}：${it.detail}" }
     }, File(app.filesDir, "picked"), { app.storageReady.await() },
-        tools = createBuiltInTools(createWebSearchRunner(app.db, app.keys)),
+        tools = app.capabilities.tools,
         skillAccess = SkillAccess(app.skills.state),
         isWebSearchReady = { isWebSearchApiReady(app.db, app.keys) },
         skillManager = app.skills)

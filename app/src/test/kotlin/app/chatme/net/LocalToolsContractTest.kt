@@ -11,6 +11,8 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LocalToolsContractTest {
+    private val builtInTools = app.chatme.builtInCapabilities().tools
+
     @Test fun calculatorExpressionModeEvaluatesAndReplaysCleanlyAcrossProtocols() = runBlocking {
         val tools = builtInTools.select(setOf("calculator"))
         val exprArgs = Json.parse("""{"expression":"(12.5 + 3.5) * -2 / 4"}""") as Json.Obj

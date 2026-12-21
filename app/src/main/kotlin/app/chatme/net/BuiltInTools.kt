@@ -28,23 +28,3 @@ internal val calculator = LocalTool(
 }
 
 internal val webFetchTool = createWebFetchTool()
-
-internal val builtInTools = ToolRegistry(
-    listOf(calculator, unitConverter, dateTimeTool, checklistTool, webFetchTool),
-)
-
-internal fun createBuiltInTools(
-    webSearchRunner: WebSearchRunner? = null,
-): ToolRegistry {
-    val list = buildList {
-        add(calculator)
-        add(unitConverter)
-        add(dateTimeTool)
-        add(checklistTool)
-        add(webFetchTool)
-        if (webSearchRunner != null) {
-            add(createWebSearchTool(webSearchRunner))
-        }
-    }
-    return ToolRegistry(list)
-}

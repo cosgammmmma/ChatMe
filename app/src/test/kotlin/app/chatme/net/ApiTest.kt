@@ -17,6 +17,8 @@ import java.io.IOException
 import okhttp3.mockwebserver.SocketPolicy
 
 class ApiTest {
+    private val builtInTools = app.chatme.builtInCapabilities().tools
+
     @Test fun calculatorPrecisionAndOneShotExecution(): Unit = runBlocking {
         fun divide(a: String) = builtInTools.parse("d", "calculator",
             Json.parse("""{"a":"$a","op":"/","b":"3"}""") as Json.Obj)

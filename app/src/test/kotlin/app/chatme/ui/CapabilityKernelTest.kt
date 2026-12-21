@@ -15,7 +15,7 @@ import app.chatme.net.ToolRegistry
 import app.chatme.net.ToolResult
 import app.chatme.net.ToolRound
 import app.chatme.net.ToolStream
-import app.chatme.net.builtInTools
+import app.chatme.builtInCapabilities
 import app.chatme.net.writeDefinition
 import app.chatme.net.writeRounds
 import app.chatme.skills.SkillEntry
@@ -57,6 +57,7 @@ class CapabilityKernelTest {
     }
 
     @Test fun builtInToolsDefaultEnabledWithRiskLevels() {
+        val builtInTools = builtInCapabilities().tools
         assertEquals(
             setOf("calculator", "local.units", "local.datetime", "local.checklist", "web.fetch"),
             builtInTools.defaultEnabledIds,
@@ -98,6 +99,21 @@ class CapabilityKernelTest {
         val geminiJson = Buffer().apply { writeRounds(PROVIDER_GEMINI, listOf(round)) }.readUtf8()
         assertTrue(geminiJson.contains(""""error":"""))
         assertTrue(geminiJson.contains(""""result":"""))
+    }
+
+    @Test fun selectedUnitsExecuteOnceWithoutApproval(): Unit = runBlocking {
+        val tools = builtInCapabilities { _, _ -> error("换算不应执行搜索") }.tools.select(setOf("local.units"))
+        val args = Json.parse("""{"value":"-40.00","from":"摄氏度","to":"华氏度"}""") as Json.Obj
+        val call = tools.parse("t1", "convert_units", args)
+        val started = mutableListOf<String>()
+        val outcome = executeToolBatch(
+            calls = listOf(call to null), tools = tools, completedSteps = 0,
+            requestApproval = { error("换算不应请求批准") },
+            onExecuteStart = { calls -> started += calls.map { it.id } },
+        )
+        assertEquals(listOf("t1"), started)
+        assertEquals("-40 华氏度", outcome.entries.single().result.value)
+        assertThrows(IllegalStateException::class.java) { runBlocking { call.execute(true) } }
     }
 
     @Test fun executeToolBatchAutoAllowsSafeLocalAndConvertsDenialAndFailure() = runBlocking {

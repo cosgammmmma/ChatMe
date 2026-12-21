@@ -745,7 +745,8 @@ class ChatViewModelTest {
     fun restoreReloadsVisibleBranchWithoutOverwritingDraft() = runBlocking {
         open("a")
         val peer = withContext(Dispatchers.Main) {
-            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }).also { store.put("peer", it); it.open("a") }
+            ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = vm.tools)
+                .also { store.put("peer", it); it.open("a") }
         }
         withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading } }
         withContext(Dispatchers.Main) { vm.editDraft("本机草稿") }

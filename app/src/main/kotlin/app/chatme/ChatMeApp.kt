@@ -2,6 +2,7 @@ package app.chatme
 
 import android.app.Application
 import app.chatme.data.AppDb
+import app.chatme.data.createWebSearchRunner
 import app.chatme.data.recoverStorage
 import app.chatme.documents.ensurePdfBoxInit
 import app.chatme.net.Api
@@ -21,6 +22,7 @@ class ChatMeApp : Application() {
     lateinit var keys: Keys
     lateinit var appearance: Appearance
     val api = Api()
+    internal val capabilities by lazy { builtInCapabilities(createWebSearchRunner(db, keys)) }
     internal val pendingShare = MutableStateFlow<app.chatme.ui.IncomingShare?>(null)
     internal val skills by lazy {
         app.chatme.skills.SkillManager(File(noBackupFilesDir, "skills"), loadBuiltInSkills())
