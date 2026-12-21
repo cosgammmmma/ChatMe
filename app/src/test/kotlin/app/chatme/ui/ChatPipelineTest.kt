@@ -461,4 +461,162 @@ class ChatPipelineTest {
             assertTrue(phases.any { it.phase == app.chatme.data.LoopPhase.DELIVERING && it.roundIndex == 2 })
         }
     }
+
+    @Test fun streamingSteerCreatesTextOnlyContinuationRoundAndRecordsTrace(): Unit = runBlocking {
+        withTimeout(5000) {
+            val streamStarted = CompletableDeferred<Unit>()
+            val allowFinishRound1 = CompletableDeferred<Unit>()
+            var callCount = 0
+            val capturedRounds = mutableListOf<List<ToolRound>>()
+            val steerTransport = object : ModelTransport {
+                override suspend fun bind(id: String, ticket: Long) = binding
+                override suspend fun checkCurrent(binding: Binding, model: ModelEntity) = Unit
+                override suspend fun stream(
+                    binding: Binding, model: ModelEntity, messages: List<ChatTurn>, effort: String, options: ChatOptions,
+                    onUsage: (ChatUsage) -> Unit, onReasoningDelta: (String) -> Unit, onDelta: (String) -> Unit, beforeSend: () -> Unit,
+                ): String {
+                    callCount++
+                    beforeSend()
+                    capturedRounds += options.rounds
+                    return if (callCount == 1) {
+                        onDelta("第一段回答")
+                        streamStarted.complete(Unit)
+                        allowFinishRound1.await()
+                        "第一段回答"
+                    } else {
+                        onDelta("补充示例回答")
+                        "补充示例回答"
+                    }
+                }
+            }
+
+            val pipeline = ChatPipeline(store, steerTransport, this, { _, _, _ -> })
+            assertTrue(start(pipeline))
+            streamStarted.await()
+
+            // Cross-session steer must be rejected
+            assertEquals(app.chatme.data.SteerEnqueueStatus.SESSION_MISMATCH, pipeline.steer("other-session", "误发").status)
+            // Overlong steer must be rejected
+            assertEquals(app.chatme.data.SteerEnqueueStatus.TOO_LONG, pipeline.steer("s", "x".repeat(2001)).status)
+
+            val accepted = pipeline.steer("s", "顺便举个例子")
+            assertTrue(accepted.accepted)
+            assertEquals(1, accepted.queuedCount)
+            assertEquals(1, store.admission.active.value?.loopStatus?.value?.queuedSteers)
+
+            allowFinishRound1.complete(Unit)
+            checkNotNull(store.admission.active.value).job.join()
+
+            assertEquals(2, callCount)
+            assertEquals(1, capturedRounds[1].size)
+            assertTrue(capturedRounds[1].single().entries.isEmpty())
+            assertEquals(listOf("顺便举个例子"), capturedRounds[1].single().steeredTexts)
+
+            val finalRow = store.rows.last()
+            assertEquals("complete", finalRow.status)
+            assertEquals("第一段回答\n\n补充示例回答", finalRow.text)
+            val steerSteps = finalRow.history().filter { it.kind == app.chatme.data.STEP_KIND_STEER }
+            assertEquals(1, steerSteps.size)
+            assertTrue(steerSteps.single().summary.contains("顺便举个例子"))
+        }
+    }
+
+    @Test fun approvalWaitSteerDoesNotAutoApproveAndMergesIntoToolContinuation(): Unit = runBlocking {
+        withTimeout(5000) {
+            val confirmTool = LocalTool(
+                ToolDefinition(
+                    "local.confirm", "need_confirm", "需确认工具", "confirm",
+                    """{"type":"object","properties":{}}""",
+                    riskLevel = app.chatme.core.RiskLevel.MUTATING_EXTERNAL,
+                    readOnly = false,
+                ),
+            ) { PreparedTool("预览") { "tool-done" } }
+            val reg = ToolRegistry(listOf(confirmTool))
+            var callCount = 0
+            var round2Steers: List<String> = emptyList()
+            val approvalTransport = object : ModelTransport {
+                override suspend fun bind(id: String, ticket: Long) = binding
+                override suspend fun checkCurrent(binding: Binding, model: ModelEntity) = Unit
+                override suspend fun stream(
+                    binding: Binding, model: ModelEntity, messages: List<ChatTurn>, effort: String, options: ChatOptions,
+                    onUsage: (ChatUsage) -> Unit, onReasoningDelta: (String) -> Unit, onDelta: (String) -> Unit, beforeSend: () -> Unit,
+                ): String {
+                    callCount++
+                    beforeSend()
+                    return if (callCount == 1) {
+                        options.onTools?.invoke(listOf(options.tools.parse("c1", "need_confirm", Json.Obj(emptyMap())) to null))
+                        ""
+                    } else {
+                        round2Steers = options.rounds.single().steeredTexts
+                        onDelta("工具加插话完成")
+                        "工具加插话完成"
+                    }
+                }
+            }
+
+            val pipeline = ChatPipeline(store, approvalTransport, this, { _, _, _ -> })
+            assertTrue(start(pipeline, plan.copy(tools = reg)))
+
+            // Wait until approval dialog is pending
+            while (store.admission.approval.value == null) kotlinx.coroutines.delay(10)
+            val pendingApproval = checkNotNull(store.admission.approval.value)
+
+            // Queue steer while approval is pending -> must NOT auto-approve or reject approval
+            assertTrue(pipeline.steer("s", "结果请用表格").accepted)
+            assertFalse(pendingApproval.decision.isCompleted)
+
+            // Now approve tool execution
+            pipeline.decide("s", pendingApproval.call, approved = true)
+            checkNotNull(store.admission.active.value).job.join()
+
+            assertEquals(2, callCount)
+            assertEquals(listOf("结果请用表格"), round2Steers)
+            val finalRow = store.rows.last()
+            assertEquals("complete", finalRow.status)
+            assertEquals(1, finalRow.history().count { it.kind == app.chatme.data.STEP_KIND_STEER })
+        }
+    }
+
+    @Test fun stopClosesSteerQueueAndReturnsUnconsumedItemsOnce(): Unit = runBlocking {
+        withTimeout(5000) {
+            val unconsumedCalls = mutableListOf<Pair<String, List<String>>>()
+            val streamStarted = CompletableDeferred<Unit>()
+            val blockingTransport = object : ModelTransport {
+                override suspend fun bind(id: String, ticket: Long) = binding
+                override suspend fun checkCurrent(binding: Binding, model: ModelEntity) = Unit
+                override suspend fun stream(
+                    binding: Binding, model: ModelEntity, messages: List<ChatTurn>, effort: String, options: ChatOptions,
+                    onUsage: (ChatUsage) -> Unit, onReasoningDelta: (String) -> Unit, onDelta: (String) -> Unit, beforeSend: () -> Unit,
+                ): String {
+                    beforeSend()
+                    onDelta("半截回复")
+                    streamStarted.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+            val pipeline = ChatPipeline(
+                store = store,
+                adapter = blockingTransport,
+                scope = this,
+                publish = { _, _, _ -> },
+                onUnconsumedSteers = { session, items -> unconsumedCalls += session to items },
+            )
+            assertTrue(start(pipeline))
+            streamStarted.await()
+
+            for (i in 1..5) assertTrue(pipeline.steer("s", "补充$i").accepted)
+            assertEquals(app.chatme.data.SteerEnqueueStatus.QUEUE_FULL, pipeline.steer("s", "补充6").status)
+
+            val run = checkNotNull(store.admission.active.value)
+            pipeline.stop(run)
+            // Queue closes immediately upon stop
+            assertEquals(app.chatme.data.SteerEnqueueStatus.CLOSED, pipeline.steer("s", "晚了").status)
+            run.job.join()
+
+            assertEquals("stopped", store.rows.last().status)
+            assertEquals(1, unconsumedCalls.size)
+            assertEquals("s", unconsumedCalls.single().first)
+            assertEquals(listOf("补充1", "补充2", "补充3", "补充4", "补充5"), unconsumedCalls.single().second)
+        }
+    }
 }

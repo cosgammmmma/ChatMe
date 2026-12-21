@@ -151,6 +151,7 @@ internal class ChatPipeline(
     private val scope: CoroutineScope,
     private val publish: (String, MessageEntity?, String?) -> Unit,
     private val afterCommit: suspend () -> Unit = {},
+    private val onUnconsumedSteers: (String, List<String>) -> Unit = { _, _ -> },
 ) {
     private val admission = store.admission
     private val writes = admission.writes
@@ -163,16 +164,27 @@ internal class ChatPipeline(
             pending.call === call) pending.decision.complete(approved)
     }
 
+    fun steer(session: String, text: String): app.chatme.data.SteerEnqueueResult {
+        val run = active ?: return app.chatme.data.SteerEnqueueResult(app.chatme.data.SteerEnqueueStatus.CLOSED)
+        if (run.session != session) {
+            return app.chatme.data.SteerEnqueueResult(app.chatme.data.SteerEnqueueStatus.SESSION_MISMATCH)
+        }
+        return run.enqueueSteer(session, text)
+    }
+
     val isSending: Boolean
         get() = active != null
 
     fun isSendingSession(session: String): Boolean = active?.session == session
 
     fun stop(expected: ReplyRun?) {
-        if (active === expected) expected?.job?.cancel()
+        if (active === expected && expected != null) {
+            expected.steers.close()
+            expected.job.cancel()
+        }
     }
 
-    fun cancelForSession(id: String): Job? = active?.takeIf { it.session == id }?.job?.also { it.cancel() }
+    fun cancelForSession(id: String): Job? = active?.takeIf { it.session == id }?.also { it.steers.close() }?.job?.also { it.cancel() }
 
     private class PendingReply(val run: ReplyRun) {
         var assistant: MessageEntity? = null
@@ -228,6 +240,9 @@ internal class ChatPipeline(
                 pending.assistant = pending.assistant?.copy(failureSummary = summary)
                 failure = "请求失败：${e.message}"
             } finally {
+                val unconsumed = run.steers.closeAndDrain()
+                run.loopStatus.value = run.loopStatus.value.copy(queuedSteers = 0)
+                if (unconsumed.isNotEmpty()) onUnconsumedSteers(session, unconsumed)
                 finalizeReply(session, pending.assistant, full, reasoning, usage.get(), status, failure,
                     revision, draft, epoch, restoreInput)
             }
@@ -258,7 +273,7 @@ internal class ChatPipeline(
         fun buildTrace(runningCalls: List<ToolCall> = emptyList()): String {
             val records = mutableListOf<ToolRecord>()
             records += initialSteps
-            rounds.forEach { round ->
+            rounds.forEachIndexed { roundIdx, round ->
                 round.entries.forEach { entry ->
                     val completed = entry.result
                     val tool = completed.call.definition
@@ -272,6 +287,18 @@ internal class ChatPipeline(
                         status = if (ok) STEP_STATUS_COMPLETED else STEP_STATUS_FAILED,
                         kind = tool.stepKind,
                         error = if (ok) "" else (completed.errorCode ?: completed.status).take(1024),
+                    )
+                }
+                round.steeredTexts.forEachIndexed { steerIdx, steerText ->
+                    val singleLine = steerText.replace(Regex("\\s+"), " ").trim()
+                    records += ToolRecord(
+                        source = "chatme",
+                        tool = "steer",
+                        id = "steer:$roundIdx:$steerIdx",
+                        summary = "补充指令 · $singleLine".take(512),
+                        result = steerText.take(1024),
+                        status = STEP_STATUS_COMPLETED,
+                        kind = app.chatme.data.STEP_KIND_STEER,
                     )
                 }
             }
@@ -380,8 +407,40 @@ internal class ChatPipeline(
                         },
                     )
                     if (requestedCalls.isEmpty()) {
-                        setLoopPhase(app.chatme.data.LoopPhase.DELIVERING)
-                        break
+                        val steered = pending.run.steers.drain()
+                        if (steered.isEmpty()) {
+                            setLoopPhase(app.chatme.data.LoopPhase.DELIVERING)
+                            break
+                        }
+                        if (completedSteps >= maxSteps) {
+                            pending.run.loopStatus.value = pending.run.loopStatus.value.copy(queuedSteers = 0)
+                            onUnconsumedSteers(sessionKey, steered)
+                            full.append("\n\n（已达到本次回复步数上限，未执行的补充指令已放回草稿。）")
+                            setLoopPhase(app.chatme.data.LoopPhase.DELIVERING)
+                            saveCheckpoint()
+                            break
+                        }
+                        completedSteps++
+                        rounds += ToolRound(entries = emptyList(), text = text, steeredTexts = steered)
+                        val trace = buildTrace()
+                        pending.assistant = (pending.assistant ?: reply).copy(toolTrace = trace)
+                        pending.run.visible = (pending.run.visible ?: reply).copy(
+                            text = full.toString(),
+                            reasoning = fullReasoning.toString(),
+                            toolTrace = trace,
+                        )
+                        if (text.isNotBlank()) full.append("\n\n")
+                        pending.run.loopStatus.value = pending.run.loopStatus.value.copy(
+                            phase = app.chatme.data.LoopPhase.STEERED,
+                            roundIndex = roundIndex,
+                            completedSteps = completedSteps,
+                            maxSteps = maxSteps,
+                            queuedSteers = pending.run.steers.queuedCount,
+                        )
+                        publish(sessionKey, pending.run.visible, null)
+                        saveCheckpoint()
+                        roundIndex++
+                        continue
                     }
                     val existingIds = rounds.flatMapTo(hashSetOf()) { round -> round.entries.map { it.result.call.id } }
                     val batchIds = HashSet<String>()
@@ -421,7 +480,12 @@ internal class ChatPipeline(
                         },
                     )
                     ensureActive()
+                    val steeredAfterBatch = pending.run.steers.drain()
                     if (outcome.allBudgetBlocked && budgetWarned) {
+                        if (steeredAfterBatch.isNotEmpty()) {
+                            pending.run.loopStatus.value = pending.run.loopStatus.value.copy(queuedSteers = 0)
+                            onUnconsumedSteers(sessionKey, steeredAfterBatch)
+                        }
                         full.append("\n\n（已达到本次回复工具调用上限，已停止继续调用。）")
                         setLoopPhase(app.chatme.data.LoopPhase.DELIVERING)
                         saveCheckpoint()
@@ -429,7 +493,7 @@ internal class ChatPipeline(
                     }
                     if (outcome.allBudgetBlocked) budgetWarned = true
                     completedSteps += outcome.entries.count { it.result.status != ToolResult.STATUS_BUDGET_REACHED }
-                    rounds += ToolRound(outcome.entries, text)
+                    rounds += ToolRound(outcome.entries, text, steeredAfterBatch)
                     val trace = buildTrace()
                     pending.assistant = (pending.assistant ?: reply).copy(toolTrace = trace)
                     pending.run.visible = (pending.run.visible ?: reply).copy(
@@ -441,8 +505,18 @@ internal class ChatPipeline(
                     val softNotice = if (outcome.softBudgetReached && !outcome.allBudgetBlocked) {
                         "已接近工具步数预算（$completedSteps/$maxSteps）"
                     } else null
+                    if (steeredAfterBatch.isNotEmpty()) {
+                        pending.run.loopStatus.value = pending.run.loopStatus.value.copy(
+                            phase = app.chatme.data.LoopPhase.STEERED,
+                            roundIndex = roundIndex,
+                            completedSteps = completedSteps,
+                            maxSteps = maxSteps,
+                            queuedSteers = pending.run.steers.queuedCount,
+                        )
+                    } else {
+                        setLoopPhase(app.chatme.data.LoopPhase.PLANNING)
+                    }
                     roundIndex++
-                    setLoopPhase(app.chatme.data.LoopPhase.PLANNING)
                     publish(sessionKey, pending.run.visible, softNotice)
                     saveCheckpoint()
                 }

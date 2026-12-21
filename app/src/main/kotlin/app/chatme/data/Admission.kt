@@ -25,11 +25,95 @@ data class LoopStatus(
     val queuedSteers: Int = 0,
 )
 
+enum class SteerEnqueueStatus {
+    ACCEPTED,
+    EMPTY,
+    TOO_LONG,
+    QUEUE_FULL,
+    CLOSED,
+    SESSION_MISMATCH,
+}
+
+data class SteerEnqueueResult(
+    val status: SteerEnqueueStatus,
+    val queuedCount: Int = 0,
+) {
+    val accepted: Boolean get() = status == SteerEnqueueStatus.ACCEPTED
+}
+
+/**
+ * Thread-safe, closeable per-run soft-steering queue bound to a single session and [ReplyRun].
+ * Unconsumed items stay strictly in memory and are returned once on close/finalize for draft refill.
+ */
+internal class PendingSteerQueue(
+    val session: String,
+    private val maxChars: Int = MAX_STEER_CHARS,
+    private val maxQueued: Int = MAX_QUEUED_STEERS,
+) {
+    private val lock = Any()
+    private val items = ArrayDeque<String>()
+    private var closed = false
+
+    val queuedCount: Int
+        get() = synchronized(lock) { items.size }
+
+    val isClosed: Boolean
+        get() = synchronized(lock) { closed }
+
+    fun enqueue(expectedSession: String, raw: String): SteerEnqueueResult {
+        if (expectedSession != session) return SteerEnqueueResult(SteerEnqueueStatus.SESSION_MISMATCH)
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return SteerEnqueueResult(SteerEnqueueStatus.EMPTY)
+        if (trimmed.length > maxChars) return SteerEnqueueResult(SteerEnqueueStatus.TOO_LONG)
+        synchronized(lock) {
+            if (closed) return SteerEnqueueResult(SteerEnqueueStatus.CLOSED)
+            if (items.size >= maxQueued) return SteerEnqueueResult(SteerEnqueueStatus.QUEUE_FULL, items.size)
+            items.addLast(trimmed)
+            return SteerEnqueueResult(SteerEnqueueStatus.ACCEPTED, items.size)
+        }
+    }
+
+    fun drain(): List<String> = synchronized(lock) {
+        if (items.isEmpty()) return emptyList()
+        val out = items.toList()
+        items.clear()
+        out
+    }
+
+    /** Stops accepting new steers immediately without discarding already queued items yet. */
+    fun close() {
+        synchronized(lock) { closed = true }
+    }
+
+    /** Atomically closes the queue and returns any unconsumed items exactly once. */
+    fun closeAndDrain(): List<String> = synchronized(lock) {
+        closed = true
+        if (items.isEmpty()) return emptyList()
+        val out = items.toList()
+        items.clear()
+        out
+    }
+
+    companion object {
+        const val MAX_STEER_CHARS = 2000
+        const val MAX_QUEUED_STEERS = 5
+    }
+}
+
 internal class ReplyRun(val session: String, val leaf: String?, val job: Job) {
     var revokeWeb: (() -> Unit)? = null // guarded by providerWrites
     val replyId = UUID.randomUUID().toString()
     var visible: MessageEntity? = null
     val loopStatus = MutableStateFlow(LoopStatus())
+    val steers = PendingSteerQueue(session)
+
+    fun enqueueSteer(expectedSession: String, raw: String): SteerEnqueueResult {
+        val result = steers.enqueue(expectedSession, raw)
+        if (result.accepted) {
+            loopStatus.value = loopStatus.value.copy(queuedSteers = result.queuedCount)
+        }
+        return result
+    }
 }
 
 internal class Approval(val run: ReplyRun, val call: ToolCall) {

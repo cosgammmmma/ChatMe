@@ -294,7 +294,7 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 #### 3C · 循环状态流、每轮检查点与柔和插话队列
 
 - [x] **S3.5 结构化循环状态流与每轮检查点收敛**：依赖 S3.4，中风险。改 `data/Admission.kt`（`ReplyRun`）、`ui/ChatPipeline.kt`、`ui/ChatLogic.kt`（`ChatState`）、`ui/SessionController.kt`、`ui/ChatViewModel.kt`。定义只读 `LoopStatus`（`phase`: `PLANNING` / `EXECUTING` / `STEERED` / `DELIVERING`、`roundIndex`、`completedSteps`、`maxSteps`、`queuedSteers`），绑定 `ReplyRun` 并仅投影给 `sessionKey == run.session` 的窗口；每轮流式/工具批/状态跃迁后串行 `saveCheckpoint()`；强杀重启保留已完成轮次，运行中步骤规范化为 `stopped`，绝不自动重放。跑 `ChatPipelineTest`、`ChatViewModelTest`、`Phase4IntegrationTest`。
-- [ ] **S3.6 `PendingSteerQueue` 与循环内柔和吸收**：依赖 S3.5，高风险。改 `data/Admission.kt`、`ui/ChatPipeline.kt`、`ui/ChatLogic.kt`。在 `ReplyRun` 内实现线程安全、带关闭态的 `PendingSteerQueue`（单条长度与排队上限受控，绑定原 `session` 与 `run` 身份）。工具批后下一轮前排空并入 `steeredTexts`；模型本轮未调工具但队列非空时构造纯文本转向轮继续下一轮（统一受软 6 / 硬 12 步预算约束）。进入 `finalizeReply`、停止、取消、撤销或异常退出时立即关闭队列拒绝新插话，并将未消费条目返还调用方回填草稿。跑 `ChatPipelineTest`、`ApiTest`、`Phase4IntegrationTest`（覆盖流式期/工具期/审批等待期插话、硬上限截断、停机竞态零丢失与三协议续轮）。
+- [x] **S3.6 `PendingSteerQueue` 与循环内柔和吸收**：依赖 S3.5，高风险。改 `data/Admission.kt`、`ui/ChatPipeline.kt`、`ui/ChatLogic.kt`。在 `ReplyRun` 内实现线程安全、带关闭态的 `PendingSteerQueue`（单条长度与排队上限受控，绑定原 `session` 与 `run` 身份）。工具批后下一轮前排空并入 `steeredTexts`；模型本轮未调工具但队列非空时构造纯文本转向轮继续下一轮（统一受软 6 / 硬 12 步预算约束）。进入 `finalizeReply`、停止、取消、撤销或异常退出时立即关闭队列拒绝新插话，并将未消费条目返还调用方回填草稿。跑 `ChatPipelineTest`、`ApiTest`、`Phase4IntegrationTest`（覆盖流式期/工具期/审批等待期插话、硬上限截断、停机竞态零丢失与三协议续轮）。
 
 #### 3D · 聊天页柔和插话交互与收口
 
