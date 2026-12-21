@@ -59,6 +59,7 @@ class ToolRegistry internal constructor(
     val budget: CapabilityBudget = CapabilityBudget(),
     private val catalog: Boolean = false,
     private val requestOwned: Boolean = false,
+    internal val hasBoundTools: Boolean = false,
 ) {
     private val byName = entries.associateBy { it.definition.name }
     internal val definitions = java.util.Collections.unmodifiableList(entries.map { it.definition })
@@ -90,7 +91,8 @@ class ToolRegistry internal constructor(
             val bind = tool.bind ?: return@mapNotNull tool
             bind()?.also { check(it.definition == tool.definition) }
         }
-        return ToolRegistry(bound, budget, requestOwned = selected.requestOwned)
+        return ToolRegistry(bound, budget, requestOwned = selected.requestOwned,
+            hasBoundTools = bound.any { selected.byName.getValue(it.definition.name).bind != null })
     }
 
     internal fun releaseAfter(run: kotlinx.coroutines.Job) {

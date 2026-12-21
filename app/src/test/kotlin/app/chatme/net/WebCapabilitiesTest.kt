@@ -5,6 +5,9 @@ import app.chatme.core.NativeWebSearchWire
 import app.chatme.core.WebSearchBackend
 import app.chatme.core.WebSearchConfig
 import app.chatme.core.WebSearchResult
+import app.chatme.features.web.TOOL_ID_WEB_SEARCH
+import app.chatme.features.web.TOOL_NAME_WEB_SEARCH
+import app.chatme.features.web.createWebFetchTool
 import kotlinx.coroutines.runBlocking
 import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
@@ -60,8 +63,8 @@ class WebCapabilitiesTest {
                 )
                 .build()
         }
-        val fetchReg = ToolRegistry(listOf(createWebFetchTool(htmlClient)))
-        val call = fetchReg.parse("f1", TOOL_NAME_WEB_FETCH, Json.Obj(linkedMapOf("url" to Json.Str(targetUrl))))
+        val fetchReg = ToolRegistry(listOf(createWebFetchTool { fetchPublicWebpage(htmlClient, it) }))
+        val call = fetchReg.parse("f1", "fetch_webpage", Json.Obj(linkedMapOf("url" to Json.Str(targetUrl))))
         assertTrue(call.preview.contains(targetUrl))
         val res = call.execute(approved = true)
         assertEquals(ToolResult.STATUS_OK, res.status)
@@ -80,8 +83,8 @@ class WebCapabilitiesTest {
                 .body("".toResponseBody("text/plain".toMediaType()))
                 .build()
         }
-        val redirReg = ToolRegistry(listOf(createWebFetchTool(redirectClient)))
-        val redirCall = redirReg.parse("f2", TOOL_NAME_WEB_FETCH, Json.Obj(linkedMapOf("url" to Json.Str(targetUrl))))
+        val redirReg = ToolRegistry(listOf(createWebFetchTool { fetchPublicWebpage(redirectClient, it) }))
+        val redirCall = redirReg.parse("f2", "fetch_webpage", Json.Obj(linkedMapOf("url" to Json.Str(targetUrl))))
         val redirRes = redirCall.executeOrError(approved = true)
         assertEquals(ToolResult.STATUS_ERROR, redirRes.status)
         assertTrue(redirRes.value.contains("重定向"))
@@ -96,8 +99,8 @@ class WebCapabilitiesTest {
                 .body(ByteArray(16).toResponseBody("application/octet-stream".toMediaType()))
                 .build()
         }
-        val binReg = ToolRegistry(listOf(createWebFetchTool(binaryClient)))
-        val binCall = binReg.parse("f3", TOOL_NAME_WEB_FETCH, Json.Obj(linkedMapOf("url" to Json.Str(targetUrl))))
+        val binReg = ToolRegistry(listOf(createWebFetchTool { fetchPublicWebpage(binaryClient, it) }))
+        val binCall = binReg.parse("f3", "fetch_webpage", Json.Obj(linkedMapOf("url" to Json.Str(targetUrl))))
         val binRes = binCall.executeOrError(approved = true)
         assertEquals(ToolResult.STATUS_ERROR, binRes.status)
         assertTrue(binRes.value.contains("不支持的网页内容类型"))

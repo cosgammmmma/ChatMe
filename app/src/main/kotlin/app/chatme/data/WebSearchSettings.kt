@@ -48,12 +48,6 @@ private fun searchSecret(db: AppDb, keys: Keys, config: WebSearchConfig): String
 internal fun hasWebSearchSecret(keys: Keys): Boolean =
     keys.get(WEB_SEARCH_SECRET_SLOT) != null
 
-internal suspend fun isWebSearchApiReady(db: AppDb, keys: Keys): Boolean {
-    val config = loadWebSearchConfig(db)
-    val hasSecret = withContext(Dispatchers.IO) { searchSecret(db, keys, config) != null }
-    return config.isSearchApiReady(hasSecret)
-}
-
 internal suspend fun saveWebSearchSettings(
     db: AppDb,
     keys: Keys,
@@ -110,6 +104,7 @@ internal fun createWebSearchRunner(
         db.admission.write(ticket) { providerWrites.withLock {
             val generation = db.admission.webGeneration
             val config = loadWebSearchConfig(db)
+            if (config.backend == WebSearchBackend.NONE) return@withLock null
             if (!config.isSearchApiReady(searchSecret(db, keys, config) != null)) return@withLock null
             WebSearchRunner { query, maxResults ->
                 val hits = client.search(config, query, maxResults) { enqueue ->

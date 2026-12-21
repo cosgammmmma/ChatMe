@@ -1,4 +1,11 @@
-package app.chatme.net
+package app.chatme.features.web
+
+import app.chatme.net.WebSearchRunner
+import app.chatme.net.LocalTool
+import app.chatme.net.ToolDefinition
+import app.chatme.net.PreparedTool
+import app.chatme.net.string
+import app.chatme.net.encoded
 
 import app.chatme.core.CapabilitySource
 import app.chatme.core.Json

@@ -38,7 +38,7 @@
 | 服务商预设、模型列表与路由 | `core/ProviderPresets.kt`、`ui/SettingsScreen.kt`、`ProviderSettingsPane.kt`、`RouteSettingsPane.kt`、`ModelPicker.kt`、`data/ProviderSettings.kt`、`Refresh.kt`、`domain/ChatPlanning.kt` | 刷新期间改配置或恢复，旧列表不覆盖新配置；`Phase2DataTest` |
 | 提示词、上下文与技能挂载 | `ui/PromptScreen.kt`、`data/Prompts.kt`、`ui/ChatLogic.kt`、`skills/SkillManager.kt`、`BuiltInSkills.kt`、`core/SkillMatcher.kt` | `ChatLogicTest`、`SkillSelectionTest`、`SkillIntegrationTest` |
 | 发送、停止、工具循环与重试 | `ui/ChatRequests.kt` → `ui/ChatPipeline.kt` → `data/ReplyStore.kt`、`net/ToolProtocol.kt`、`BuiltInCapabilities.kt` | `ChatPipelineTest`、`ChatViewModelTest`、`ApiTest` |
-| 联网搜索与网页抓取 | `net/WebFetchTool.kt`、`WebSearchTool.kt`、`WebSearchClient.kt`、`PublicHttp.kt`、`data/WebSearchSettings.kt`、`ui/AdvancedSettingsPane.kt` | 强制公网 HTTPS、禁重定向；`WebPolicyTest`、`WebCapabilitiesTest` |
+| 联网搜索与网页抓取 | `features/web/`、`net/PublicWebpage.kt`、`WebSearchClient.kt`、`PublicHttp.kt`、`data/WebSearchSettings.kt`、`ui/AdvancedSettingsPane.kt` | 强制公网 HTTPS、禁重定向；`WebPolicyTest`、`WebCapabilitiesTest` |
 | 备份与恢复冲突 | `ui/BackupController.kt` → `data/ExportBackup.kt` 的 `applyRestore`、`ui/BackupSettingsPane.kt` | 恢复互斥、技能合并按冲突选择；预览后本机变更则旧确认被拒；`BackupRecoveryTest`、`RestorePageTest` |
 
 `ChatViewModel` 持有每窗口唯一的 `ChatState` 状态流和输入缓存，`SessionController` 使用同一 `viewModelScope`，管理加载任务、恢复后重载和同库窗口间的定向更新，`onCleared` 时注销。切换会话只切换展示，`ReplyRun` 仍归发起窗口；编辑与重生由 `ChatRequests` 规划。

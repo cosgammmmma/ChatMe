@@ -19,7 +19,6 @@ import app.chatme.data.loadChatParameters
 import app.chatme.data.loadWebSearchConfig
 import app.chatme.data.resolveBranchPath
 import app.chatme.data.ModelTransport
-import app.chatme.net.TOOL_ID_WEB_SEARCH
 import app.chatme.net.ToolRegistry
 import app.chatme.data.MAX_FILE_BYTES
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +41,6 @@ internal class ChatRequests(
     private val state: MutableStateFlow<ChatState>,
     private val skillAccess: SkillAccess?,
     private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
-    private val isWebSearchReady: suspend () -> Boolean = { false },
 ) {
     private fun notice(session: String, text: String) = state.update {
         if (it.sessionKey == session) it.copy(notice = text) else it
@@ -128,12 +126,7 @@ internal class ChatRequests(
         enabledTools: Set<String>, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
         skills: SkillSelection?, text: String? = null, files: List<PendingFile> = emptyList(),
     ) = withContext(Dispatchers.IO) {
-        val effectiveTools = if (TOOL_ID_WEB_SEARCH in enabledTools && !isWebSearchReady()) {
-            enabledTools - TOOL_ID_WEB_SEARCH
-        } else {
-            enabledTools
-        }
-        val plan = planChat(model, effort, systemPrompt, params, tools.bindForRequest(effectiveTools), confirmed, path, attachments,
+        val plan = planChat(model, effort, systemPrompt, params, tools.bindForRequest(enabledTools), confirmed, path, attachments,
             binding.provider.kind, text, files, skills, skillAccess, nativeWebSearch)
         validateRequest(plan.turns, pickedDir)
         plan
@@ -159,7 +152,7 @@ internal class ChatRequests(
             prepare(run, input.row, files, enabled, epoch).also { prepared ->
                 val plan = prepared.plan
                 plan.tools.releaseAfter(run.job)
-                if (plan.nativeWebSearch != NativeWebSearchWire.NONE || plan.tools.available(TOOL_ID_WEB_SEARCH)) {
+                if (plan.nativeWebSearch != NativeWebSearchWire.NONE || plan.tools.hasBoundTools) {
                     providerWrites.withLock {
                         check(generation == db.admission.webGeneration) { "联网配置已变化，请重新发送" }
                         run.revokeWeb = {

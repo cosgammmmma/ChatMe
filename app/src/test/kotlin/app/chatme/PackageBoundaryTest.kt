@@ -90,7 +90,10 @@ class PackageBoundaryTest {
             reject("""\b(Context|Application|Activity|ViewModel|CapabilityHost|ToolRegistry|ModelTransport|MainActivity|SessionController|HostModelService|ChatPipeline|PluginContext)\b""")
             reject("""(?i)\b(\w*dao|\w*api[_-]?key)\b""")
             reject("""\b(java\.(io|nio\.file|net|lang\.reflect)|javax\.net|kotlin\.(io|reflect)|kotlinx\.io|okio|io\.ktor|retrofit2)\.""")
-            reject("""\b(File|Files|Path|FileInputStream|FileOutputStream|URL|Socket|OkHttpClient|HttpClient|ClassLoader|forName|getDeclared\w+|javaClass|readText|writeText|readBytes|writeBytes)\b|::class\.java\b""")
+            reject("""\b(File|Files|Path|FileInputStream|FileOutputStream|Socket|OkHttpClient|HttpClient|ClassLoader|forName|getDeclared\w+|javaClass|readText|writeText|readBytes|writeBytes)\b|::class\.java\b""")
+            // URL also occurs in plain tool descriptions. Keep interpolated expressions visible.
+            val code = text.replace(Regex("\"\"\"[^$]*?\"\"\"|\"[^\"$\\n]*\""), "")
+            if (Regex("""\bURL\b""").containsMatchIn(code)) bad.add("URL")
         }
         if ("$source.$file" !in setOf("app.chatme.data.ReplyStore", "app.chatme.ui.ChatPipeline", "app.chatme.data.ExportBackup")) {
             reject("""\.(insertMessage|upsertMessage|checkpoint|finish|consumeDraft)\s*\(""")

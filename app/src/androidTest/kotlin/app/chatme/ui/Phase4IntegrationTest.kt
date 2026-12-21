@@ -95,10 +95,9 @@ class Phase4IntegrationTest {
     private suspend fun createVm(
         tools: ToolRegistry = builtInCapabilities().tools,
         skillAccess: SkillAccess? = null,
-        searchReady: suspend () -> Boolean = { false },
     ) = withContext(Dispatchers.Main) {
         vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" },
-            tools = tools, skillAccess = skillAccess, isWebSearchReady = searchReady)
+            tools = tools, skillAccess = skillAccess)
         store.put("chat", vm)
     }
 
@@ -200,9 +199,12 @@ class Phase4IntegrationTest {
     @Test fun searchReadinessFiltersDeclarationsWithoutChangingSelectionOrNativeSearch() = runBlocking {
         store.clearAndJoin()
         db.providers().upsert(checkNotNull(db.providers().get("p")).copy(kind = "anthropic"))
-        val registry = builtInCapabilities { _, _ -> error("纯文本不应执行搜索") }.tools
         var ready = false
-        createVm(registry, searchReady = { ready })
+        val registry = builtInCapabilities(object : app.chatme.net.WebSearchRunner {
+            override suspend fun bind() = if (ready) this else null
+            override suspend fun search(query: String, maxResults: Int) = error("纯文本不应执行搜索")
+        }).tools
+        createVm(registry)
         openForSend()
 
         suspend fun reply(expected: List<String>) {
@@ -235,7 +237,7 @@ class Phase4IntegrationTest {
         val greeting = SkillEntry(SkillFormat.create("greeting", "打招呼", "请简短回应"),
             enabled = true, source = CapabilitySource.FIRST_PARTY, keywords = setOf("打招呼"))
         val access = SkillAccess(MutableStateFlow(SkillState(ready = true, builtInEntries = listOf(greeting))))
-        createVm(builtInCapabilities { _, _ -> error("不应执行搜索") }.tools, access, searchReady = { true })
+        createVm(builtInCapabilities { _, _ -> error("不应执行搜索") }.tools, access)
         openForSend()
         events("""{"choices":[{"delta":{"content":"你好"}}]}""", "[DONE]")
         withContext(Dispatchers.Main) {

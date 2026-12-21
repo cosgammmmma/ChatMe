@@ -1,8 +1,6 @@
 package app.chatme.net
 
-import app.chatme.core.CapabilitySource
 import app.chatme.core.Json
-import app.chatme.core.RiskLevel
 import app.chatme.core.extractReadableHtml
 import app.chatme.core.validatePublicHttpsUrl
 import kotlinx.coroutines.Dispatchers
@@ -10,9 +8,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
-
-internal const val TOOL_ID_WEB_FETCH = "web.fetch"
-internal const val TOOL_NAME_WEB_FETCH = "fetch_webpage"
 
 private const val MAX_FETCH_BYTES = 1_536_000L
 private const val MAX_EXTRACTED_CHARS = 5_500
@@ -26,28 +21,6 @@ private val ALLOWED_TEXT_MEDIA_TYPES = setOf(
     "application/xml",
     "text/xml",
 )
-
-internal fun createWebFetchTool(
-    client: OkHttpClient = createPublicHttpsClient(),
-): LocalTool = LocalTool(
-    ToolDefinition(
-        id = TOOL_ID_WEB_FETCH,
-        name = TOOL_NAME_WEB_FETCH,
-        label = "网页正文抓取",
-        description = "Fetch and extract readable text from a public HTTPS webpage URL. Redirects and private network addresses are blocked.",
-        schema = """{"type":"object","properties":{"url":{"type":"string","description":"Public HTTPS URL to read"}},"required":["url"]}""",
-        riskLevel = RiskLevel.READ_NETWORK,
-        defaultEnabled = true,
-        source = CapabilitySource.FIRST_PARTY,
-        readOnly = true,
-    ),
-) { args ->
-    require(args.map.keys == setOf("url")) { "网页抓取仅接受 url 参数" }
-    val safeUrl = validatePublicHttpsUrl(args.string("url"))
-    PreparedTool("抓取网页：$safeUrl") {
-        fetchPublicWebpage(client, safeUrl)
-    }
-}
 
 internal suspend fun fetchPublicWebpage(
     client: OkHttpClient,
