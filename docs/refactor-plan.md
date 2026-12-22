@@ -383,10 +383,21 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 
 #### Slice 4 集成验收
 
-- [ ] 逐项核对 S4.1～S4.10、变更清单、源码索引与写点。自贴公网链接自动放行仅限精确匹配规范 URL，`MUTATING_EXTERNAL` 永远弹窗；“联网只读自动放行”默认关；插件零直触 Room/DAO/文件系统。
-- [ ] `MigrationTest` 覆盖 `12 → 13 → 14` 与全链迁移；旧/新 v2 备份往返全通过；删会话、恢复备份与分支切换不留孤儿产物或附件。
-- [ ] 三协议通过运行中追加图片/文档插话与角色交替；同一会话多次 `upsert_checklist` 原地更新卡片版本且不丢失用户勾选状态；未消费多模态插话停止/失败时完整回填草稿且重启不重放。
-- [ ] 实跑全量 JVM（`--rerun`）、Debug/AndroidTest APK、AVD 全量插桩、**真机实测与 API 26 兼容验证**、Release R8 / Lint（零新增警告）、`tools/Measure-ChatMe.ps1` 冷启与首字对照、`git diff --check`。记录实际命令、设备型号/API、报告路径及结果；缺证据不勾选。
+- [x] 逐项核对 S4.1～S4.10、变更清单、源码索引与写点。自贴公网链接自动放行仅限精确匹配规范 URL，`MUTATING_EXTERNAL` 永远弹窗；“联网只读自动放行”默认关；插件零直触 Room/DAO/文件系统。
+- [ ] `MigrationTest` 覆盖 `12 → 13 → 14` 与全链迁移；旧/新 v2 备份往返全通过；删会话、恢复备份与分支切换不留孤儿产物或附件。（已完成：`ExportBackupTest` JVM 通过、`MigrationTest.kt` 已核对覆盖 `2 → 14` 与 `7 → 14` 且测试 APK 编译通过；阻塞：沙盒内 ADB 守护进程无法启动，待宿主机/设备实跑 `MigrationTest` 与 `BackupRecoveryTest` 插桩）
+- [ ] 三协议通过运行中追加图片/文档插话与角色交替；同一会话多次 `upsert_checklist` 原地更新卡片版本且不丢失用户勾选状态；未消费多模态插话停止/失败时完整回填草稿且重启不重放。（已完成：`ApiTest`/`ChatPipelineTest` JVM 通过、`Phase4IntegrationTest` 与 `ChatViewModelTest` 编译通过；阻塞：待设备实跑插桩套件）
+- [ ] 实跑全量 JVM（`--rerun`）、Debug/AndroidTest APK、AVD 全量插桩、**真机实测与 API 26 兼容验证**、Release R8 / Lint（零新增警告）、`tools/Measure-ChatMe.ps1` 冷启与首字对照、`git diff --check`。记录实际命令、设备型号/API、报告路径及结果；缺证据不勾选。（已完成：全量 JVM、Debug/AndroidTest APK、Release R8/Lint 零错误零新增警告、`git diff --check`；阻塞：AVD 全量插桩、真机与 API 26 兼容验证及 `Measure-ChatMe.ps1` 受沙盒 ADB 守护进程限制未实跑，见下方续做点）
+
+#### Slice 4 验收记录（2026-12-22，4K 阶段暂停：待真机/AVD 续跑）
+
+- 复核 `d0c8704..0260756`：核对 S4.1～S4.10（`f0bf110..38ea3d9`）变更清单（43 文件）、`docs/architecture.md` 源码索引与写点清单，并通过 `git grep -n -E 'withTransaction|execSQL|openOutputStream|\.delete\(' -- app/src/main` 核对全部持久化写点；`app/src/main/kotlin/app/chatme/features` 对 `AppDb|Dao|java.io.File|android.database|androidx.room` 检索零命中；`core/Capability.kt` 的 `RiskPolicy.evaluate` 确认自贴公网链接仅匹配规范化公网 HTTPS 完整 URL 且 `MUTATING_EXTERNAL` 永远返回 `REQUIRE_CONFIRM`；`KEY_WEB_AUTO_ALLOW_READ_NETWORK` 默认 `false`。
+- 4K Lint 复核发现并修复 1 项新增警告：`app/src/main/kotlin/app/chatme/ui/ChatMessageList.kt:71` 因 `modifier: Modifier = Modifier` 位于可选参数 `onToggleChecklistItem` 之后触发 `ModifierParameter`。已单独提交 `0260756` 调整参数顺序后全量重验。
+- 全量 JVM、Debug/AndroidTest 与 Release R8/Lint（均离线实跑）：Windows 设置 `GRADLE_RO_DEP_CACHE=C:\Users\28954\.gradle\caches`、`GRADLE_USER_HOME=$env:TEMP\gradle-home`、`ANDROID_HOME=C:\Users\28954\AppData\Local\Android\Sdk`、`GRADLE_OPTS=-Dorg.gradle.native=false`，执行 `gradle.bat :core:test --rerun :app:testDebugUnitTest --rerun :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:lintRelease --max-workers=3 --offline --no-daemon --console=plain '-Pkotlin.compiler.execution.strategy=in-process'`（5m 19s，`BUILD SUCCESSFUL`）。
+  - JVM XML：`core/build/test-results/test/` 13 文件 **53 项**、`app/build/test-results/testDebugUnitTest/` 23 文件 **162 项**（含 `PackageBoundaryTest` 6 项），失败、错误、跳过均为 0。
+  - Debug / 测试 APK：`app/build/outputs/apk/debug/app-debug.apk`（84,577,233 字节）、`app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`（1,424,749 字节）。
+  - Release R8 与 Lint：`:app:minifyReleaseWithR8` 实跑并生成 `app/build/outputs/mapping/release/mapping.txt`（61,230,967 字节）；`app/build/outputs/apk/release/app-release-unsigned.apk`（26,156,898 字节）仅含 `arm64-v8a`，SHA-256 `0F76065F635407A65DDF152E071827600E7CCC25956681953B108E08A2112CF0`。`app/build/reports/lint-results-release.txt` / `.xml` 为 **0 错误、9 警告**（离线跳过 `GradleDependency`，相较 Slice 3 基线零新增警告）。`git diff --check` 通过。
+- 阻塞原因与续做点：当前沙盒环境执行 `adb.exe devices -l` 报错 `could not read ok from ADB Server / * failed to start daemon`（受限于本地 `tcp:5037` 守护进程启动限制，且 `$USERPROFILE\.android\avd` 未挂载），导致 **AVD 全量插桩、真机实测与 API 26 兼容验证、`tools/Measure-ChatMe.ps1` 冷启与首字对照**无法在沙盒内完成，上述三项清单按规则保留 `[ ]`。
+  - 宿主机续跑命令：在宿主机 PowerShell 启动专用 AVD / 连接真机与 API 26 设备后，分别安装已构建的 `app-debug.apk` 与 `app-debug-androidTest.apk`，运行 `adb -s <serial> shell am instrument -w app.chatme.coredev.test/androidx.test.runner.AndroidJUnitRunner`（核对 `OK (N tests)`、`logcat -b crash -d` 与凭据哨兵零命中）及 `.\tools\Measure-ChatMe.ps1 -Serial <serial> -Package app.chatme.coredev -OutFile app\build\reports\slice4-perf.json -Scenario empty-DEFAULT -Runs 11`，实跑补齐证据后再勾选剩余 `[ ]`。
 
 ## 六、不可突破的底线
 
