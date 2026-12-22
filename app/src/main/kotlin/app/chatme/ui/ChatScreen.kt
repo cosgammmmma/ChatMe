@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 
 private sealed interface PendingVisionAction {
     data object Send : PendingVisionAction
+    data object Steer : PendingVisionAction
     data class Edit(val messageId: String, val text: String) : PendingVisionAction
     data class Regenerate(val assistantMessageId: String) : PendingVisionAction
 }
@@ -60,6 +61,9 @@ internal fun ChatScreen(
     onCycleEffort: () -> Unit = {},
     onSteerInput: (String) -> Unit = {},
     onSteer: () -> Unit = {},
+    onConfirmedSteer: () -> Unit = {},
+    onSteerAttach: (String, Context, List<Uri>, Boolean) -> Unit = { _, _, _, _ -> },
+    onRemoveSteerAttachment: (String) -> Unit = {},
     onToggleChecklistItem: (String, String) -> Unit = { _, _ -> },
     onboarding: (@Composable () -> Unit)? = null,
 ) {
@@ -177,7 +181,11 @@ internal fun ChatScreen(
             canMutateHistory = canMutateHistory,
             onDraft = onDraft,
             onSteerInput = onSteerInput,
-            onSteer = onSteer,
+            onSteer = {
+                val needsConfirmation = state.model?.vision == "UNKNOWN" &&
+                    state.steerPending.any { it.attachedImages().isNotEmpty() }
+                if (needsConfirmation) pendingVisionAction = PendingVisionAction.Steer else onSteer()
+            },
             onSend = {
                 val ids = includedHistoryIdsForContext(
                     state.messages,
@@ -194,6 +202,8 @@ internal fun ChatScreen(
             onChooseSkills = onChooseSkills,
             onAttach = onAttach,
             onRemoveAttachment = onRemoveAttachment,
+            onSteerAttach = onSteerAttach,
+            onRemoveSteerAttachment = onRemoveSteerAttachment,
             onConfigureDocument = onConfigureDocument,
             onShowNonVisionAlert = { nonVisionImageAlert = true },
         )
@@ -213,6 +223,7 @@ internal fun ChatScreen(
                 pendingVisionAction = null
                 when (action) {
                     PendingVisionAction.Send -> onConfirmedSend()
+                    PendingVisionAction.Steer -> onConfirmedSteer()
                     is PendingVisionAction.Edit -> onEditMessage(action.messageId, action.text, true)
                     is PendingVisionAction.Regenerate -> onRegenerate(action.assistantMessageId, true)
                 }

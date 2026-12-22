@@ -100,6 +100,8 @@ internal fun ChatComposer(
     onChooseSkills: (Any, List<app.chatme.skills.SkillEntry>, Boolean) -> Unit,
     onAttach: (String, Context, List<Uri>, Boolean) -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    onSteerAttach: (String, Context, List<Uri>, Boolean) -> Unit = { _, _, _, _ -> },
+    onRemoveSteerAttachment: (String) -> Unit = {},
     onConfigureDocument: (String, PdfMode, String) -> Unit,
     onShowNonVisionAlert: () -> Unit,
 ) {
@@ -112,37 +114,63 @@ internal fun ChatComposer(
     val otherSessionBusy = state.sending && state.activeRunSession != null && state.activeRunSession != state.sessionKey
     var imageSession by rememberSaveable { mutableStateOf<String?>(null) }
     var fileSession by rememberSaveable { mutableStateOf<String?>(null) }
+    var imageForSteer by rememberSaveable { mutableStateOf(false) }
+    var fileForSteer by rememberSaveable { mutableStateOf(false) }
     var previewPendingPath by remember { mutableStateOf<String?>(null) }
 
     val images = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
         val source = imageSession ?: return@rememberLauncherForActivityResult
+        val asSteer = imageForSteer
         imageSession = null
+        imageForSteer = false
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         if (state.model?.vision == "NO") {
             onShowNonVisionAlert()
             return@rememberLauncherForActivityResult
         }
-        onAttach(source, context.applicationContext, uris, true)
+        if (asSteer && state.sending && state.activeRunSession == source) {
+            onSteerAttach(source, context.applicationContext, uris, true)
+        } else {
+            onAttach(source, context.applicationContext, uris, true)
+        }
     }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val source = fileSession ?: return@rememberLauncherForActivityResult
+        val asSteer = fileForSteer
         fileSession = null
+        fileForSteer = false
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val targetAttach = if (asSteer && state.sending && state.activeRunSession == source) onSteerAttach else onAttach
         if (state.model?.vision == "NO") {
             val (imgUris, otherUris) = uris.partition { isImageUri(context, it) }
             if (imgUris.isNotEmpty()) {
                 onShowNonVisionAlert()
                 if (otherUris.isNotEmpty()) {
-                    onAttach(source, context.applicationContext, otherUris, false)
+                    targetAttach(source, context.applicationContext, otherUris, false)
                 }
                 return@rememberLauncherForActivityResult
             }
         }
-        onAttach(source, context.applicationContext, uris, false)
+        targetAttach(source, context.applicationContext, uris, false)
     }
 
-    if (state.pending.isNotEmpty()) PendingStrip(state.pending, compact, canMutateHistory,
-        onPreview = { previewPendingPath = it }, onRemove = onRemoveAttachment)
+    if (steerMode && state.steerPending.isNotEmpty()) {
+        PendingStrip(
+            files = state.steerPending,
+            compact = compact,
+            removable = !state.loading && !state.recovering && !state.importing,
+            onPreview = { previewPendingPath = it },
+            onRemove = onRemoveSteerAttachment,
+        )
+    } else if (state.pending.isNotEmpty()) {
+        PendingStrip(
+            files = state.pending,
+            compact = compact,
+            removable = canMutateHistory,
+            onPreview = { previewPendingPath = it },
+            onRemove = onRemoveAttachment,
+        )
+    }
     if (travels) TravelsRule()
     val gutter = if (travels || rhine) 16.dp else 10.dp
     val inline = LocalConfiguration.current.run { screenWidthDp >= 560 && screenHeightDp < 500 }
@@ -156,26 +184,28 @@ internal fun ChatComposer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
-                enabled = !steerMode && !state.loading && !state.recovering && !state.importing,
+                enabled = !state.loading && !state.recovering && !state.importing,
                 onClick = {
                     if (state.model?.vision == "NO") {
                         onShowNonVisionAlert()
                     } else {
                         imageSession = state.sessionKey
+                        imageForSteer = steerMode
                         images.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                 },
             ) {
-                Icon(Icons.Default.Image, if (steerMode) "生成中不支持追加图片" else "加载图片")
+                Icon(Icons.Default.Image, if (steerMode) "追加图片" else "加载图片")
             }
             IconButton(
-                enabled = !steerMode && !state.loading && !state.recovering && !state.importing,
+                enabled = !state.loading && !state.recovering && !state.importing,
                 onClick = {
                     fileSession = state.sessionKey
+                    fileForSteer = steerMode
                     files.launch(arrayOf("*/*"))
                 },
             ) {
-                Icon(Icons.Default.AttachFile, if (steerMode) "生成中不支持追加文件" else "加载文件")
+                Icon(Icons.Default.AttachFile, if (steerMode) "追加文件" else "加载文件")
             }
             Row(
                 Modifier.weight(1f),
@@ -251,8 +281,8 @@ internal fun ChatComposer(
                 verticalAlignment = Alignment.Bottom,
             ) {
                 val placeholderText = when {
-                    steerMode && (compact || inline) -> "补充纯文本要求…"
-                    steerMode -> "补充纯文本要求（当前步完成后生效）…"
+                    steerMode && (compact || inline) -> "补充要求或附件…"
+                    steerMode -> "补充要求或附件（当前步完成后生效）…"
                     otherSessionBusy -> "其他会话生成中，可先编辑草稿…"
                     rhine -> "输入消息…"
                     travels -> "写下消息…"
@@ -287,7 +317,7 @@ internal fun ChatComposer(
                                 contentColor = if (rhine) colors.background else colors.onPrimary,
                                 disabledContainerColor = colors.onSurface.copy(alpha = .12f).chatFill(),
                             ),
-                            enabled = state.steerInput.isNotBlank() && !state.loading && !state.recovering && !state.importing,
+                            enabled = (state.steerInput.isNotBlank() || state.steerPending.isNotEmpty()) && !state.loading && !state.recovering && !state.importing,
                         ) { Text("追加", maxLines = 1) }
                         Spacer(Modifier.width(4.dp))
                         Button(
@@ -334,7 +364,7 @@ internal fun ChatComposer(
         }
     }
     val modeHint = when {
-        steerMode -> "生成中 · 可追加纯文本要求（暂不支持向本轮追加附件）"
+        steerMode -> "生成中 · 可追加补充要求或图片/文档（当前步完成后吸收）"
         otherSessionBusy -> "其他会话正在生成回复，当前会话暂不可发送"
         else -> null
     }
@@ -361,7 +391,7 @@ internal fun ChatComposer(
     }
 
     previewPendingPath?.let { path ->
-        val file = state.pending.firstOrNull { it.path == path }
+        val file = (state.pending + state.steerPending).firstOrNull { it.path == path }
         if (file == null) {
             previewPendingPath = null
         } else {

@@ -253,6 +253,7 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                     onStop = { vm.stop(run) },
                     onSteerInput = { vm.editSteerInput(it) },
                     onSteer = { dispatch { vm.steer() } },
+                    onConfirmedSteer = { dispatch { vm.steer(confirmed = true) } },
                     onChooseSkills = { owner, entries, keep -> dispatch { vm.chooseSkills(owner, entries, keep) } },
                     onToolDecision = { call, approved -> dispatch { vm.decideTool(call, approved) } },
                     onPickModel = { picking = true },
@@ -260,6 +261,10 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                         dispatch { vm.importFiles(session, context, uris, image) }
                     },
                     onRemoveAttachment = { dispatch { vm.removeAttachment(it) } },
+                    onSteerAttach = { session, context, uris, image ->
+                        dispatch { vm.importSteerFiles(session, context, uris, image) }
+                    },
+                    onRemoveSteerAttachment = { dispatch { vm.removeSteerAttachment(it) } },
                     onConfigureDocument = { path, mode, range -> dispatch { vm.configureDocument(path, mode, range) } },
                     onConfirmedSend = { dispatch { vm.send(confirmed = true) } },
                     onEditMessage = { id, text, confirmed -> dispatch { vm.editMessage(id, text, confirmed) } },

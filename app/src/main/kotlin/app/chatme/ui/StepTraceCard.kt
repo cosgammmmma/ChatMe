@@ -70,8 +70,11 @@ internal fun formatLoopStatusLabel(status: LoopStatus): String {
     }
 }
 
-internal fun formatQueuedSteersLabel(queuedSteers: Int): String? =
-    if (queuedSteers > 0) "已排队 $queuedSteers 条补充指令（等待当前步完成）" else null
+internal fun formatQueuedSteersLabel(queuedSteers: Int, queuedSteerAttachments: Int = 0): String? = when {
+    queuedSteers <= 0 -> null
+    queuedSteerAttachments > 0 -> "已排队 $queuedSteers 条补充指令（含 $queuedSteerAttachments 个附件，等待当前步完成）"
+    else -> "已排队 $queuedSteers 条补充指令（等待当前步完成）"
+}
 
 @Composable
 internal fun LiveLoopStatusBar(
@@ -80,7 +83,9 @@ internal fun LiveLoopStatusBar(
 ) {
     val colors = MaterialTheme.colorScheme
     val headline = remember(status) { formatLoopStatusLabel(status) }
-    val queuedLabel = remember(status.queuedSteers) { formatQueuedSteersLabel(status.queuedSteers) }
+    val queuedLabel = remember(status.queuedSteers, status.queuedSteerAttachments) {
+        formatQueuedSteersLabel(status.queuedSteers, status.queuedSteerAttachments)
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
