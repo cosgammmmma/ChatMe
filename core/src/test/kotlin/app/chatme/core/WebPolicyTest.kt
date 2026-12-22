@@ -154,8 +154,10 @@ class WebPolicyTest {
         val tavilyCfg = WebSearchConfig.parse(true, "tavily", "")
         assertEquals(WebSearchBackend.TAVILY, tavilyCfg.backend)
         assertEquals(WebSearchBackend.TAVILY.defaultEndpoint, tavilyCfg.resolvedEndpoint)
+        assertFalse(tavilyCfg.autoAllowReadNetwork)
         assertFalse(tavilyCfg.isSearchApiReady(hasSecret = false))
         assertTrue(tavilyCfg.isSearchApiReady(hasSecret = true))
+        assertTrue(WebSearchConfig.parse(true, "none", "", autoAllowReadNetwork = true).autoAllowReadNetwork)
 
         assertThrows(IllegalArgumentException::class.java) {
             WebSearchConfig.parse(true, "searxng", "")

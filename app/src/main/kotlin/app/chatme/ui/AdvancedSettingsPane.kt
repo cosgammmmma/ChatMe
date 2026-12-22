@@ -43,6 +43,7 @@ import app.chatme.data.KEY_CONTEXT_MESSAGES
 import app.chatme.data.KEY_MAX_TOKENS
 import app.chatme.data.KEY_TEMPERATURE
 import app.chatme.data.KEY_TOP_P
+import app.chatme.data.KEY_WEB_AUTO_ALLOW_READ_NETWORK
 import app.chatme.data.KEY_WEB_NATIVE_SEARCH
 import app.chatme.data.KEY_WEB_SEARCH_BACKEND
 import app.chatme.data.KEY_WEB_SEARCH_ENDPOINT
@@ -123,16 +124,20 @@ private fun AdvancedParamsAndWebTab(app: ChatMeApp) {
     val savedNativeWeb by app.db.settings().observe(KEY_WEB_NATIVE_SEARCH).collectAsState(null)
     val savedSearchBackend by app.db.settings().observe(KEY_WEB_SEARCH_BACKEND).collectAsState(null)
     val savedSearchEndpoint by app.db.settings().observe(KEY_WEB_SEARCH_ENDPOINT).collectAsState(null)
+    val savedAutoAllowWeb by app.db.settings().observe(KEY_WEB_AUTO_ALLOW_READ_NETWORK).collectAsState(null)
 
     var tempDraft by remember(savedTemp) { mutableStateOf(savedTemp.orEmpty()) }
     var topPDraft by remember(savedTopP) { mutableStateOf(savedTopP.orEmpty()) }
     var maxTokensDraft by remember(savedMaxTokens) { mutableStateOf(savedMaxTokens.orEmpty()) }
     var contextMsgsDraft by remember(savedContextMsgs) { mutableStateOf(savedContextMsgs.orEmpty()) }
-    val savedWeb = remember(savedNativeWeb, savedSearchBackend, savedSearchEndpoint) {
+    val savedWeb = remember(savedNativeWeb, savedSearchBackend, savedSearchEndpoint, savedAutoAllowWeb) {
         storedWebConfig(mapOf(KEY_WEB_NATIVE_SEARCH to (savedNativeWeb ?: "true"),
-            KEY_WEB_SEARCH_BACKEND to (savedSearchBackend ?: "none"), KEY_WEB_SEARCH_ENDPOINT to savedSearchEndpoint.orEmpty()))
+            KEY_WEB_SEARCH_BACKEND to (savedSearchBackend ?: "none"),
+            KEY_WEB_SEARCH_ENDPOINT to savedSearchEndpoint.orEmpty(),
+            KEY_WEB_AUTO_ALLOW_READ_NETWORK to (savedAutoAllowWeb ?: "false")))
     }
     var nativeWebDraft by remember(savedWeb) { mutableStateOf(savedWeb?.nativeWebSearch == true) }
+    var autoAllowWebDraft by remember(savedWeb) { mutableStateOf(savedWeb?.autoAllowReadNetwork == true) }
     var searchBackendDraft by remember(savedSearchBackend) { mutableStateOf(WebSearchBackend.fromId(savedSearchBackend)) }
     var searchEndpointDraft by remember(savedSearchEndpoint) { mutableStateOf(savedSearchEndpoint.orEmpty()) }
     var searchSecretDraft by remember(searchBackendDraft, searchEndpointDraft) { mutableStateOf("") }
@@ -283,6 +288,21 @@ private fun AdvancedParamsAndWebTab(app: ChatMeApp) {
             }
             Switch(checked = nativeWebDraft, onCheckedChange = { nativeWebDraft = it }, enabled = !busy)
         }
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("联网只读自动放行", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    "开启后公网只读网页抓取与搜索免确认；外部变更操作仍永远强制确认。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = autoAllowWebDraft, onCheckedChange = { autoAllowWebDraft = it }, enabled = !busy)
+        }
         Text(
             "可选搜索 API 后端",
             fontSize = 13.sp,
@@ -353,6 +373,7 @@ private fun AdvancedParamsAndWebTab(app: ChatMeApp) {
                                 nativeWebSearch = nativeWebDraft,
                                 backendId = searchBackendDraft.id,
                                 rawEndpoint = searchEndpointDraft,
+                                autoAllowReadNetwork = autoAllowWebDraft,
                             )
                             saveWebSearchSettings(
                                 db = app.db,
@@ -389,6 +410,7 @@ private fun AdvancedParamsAndWebTab(app: ChatMeApp) {
                                     nativeWebSearch = nativeWebDraft,
                                     backendId = searchBackendDraft.id,
                                     rawEndpoint = searchEndpointDraft,
+                                    autoAllowReadNetwork = autoAllowWebDraft,
                                 )
                                 saveWebSearchSettings(
                                     db = app.db,

@@ -37,6 +37,7 @@ data class WebSearchConfig(
     val nativeWebSearch: Boolean = true,
     val backend: WebSearchBackend = WebSearchBackend.NONE,
     val endpoint: String = "",
+    val autoAllowReadNetwork: Boolean = false,
 ) {
     val resolvedEndpoint: String
         get() = endpoint.trim().ifEmpty { backend.defaultEndpoint }
@@ -51,6 +52,7 @@ data class WebSearchConfig(
             nativeWebSearch: Boolean,
             backendId: String,
             rawEndpoint: String,
+            autoAllowReadNetwork: Boolean = false,
         ): WebSearchConfig {
             val backend = WebSearchBackend.fromId(backendId)
             val trimmed = rawEndpoint.trim()
@@ -68,6 +70,7 @@ data class WebSearchConfig(
                 nativeWebSearch = nativeWebSearch,
                 backend = backend,
                 endpoint = validatedEndpoint,
+                autoAllowReadNetwork = autoAllowReadNetwork,
             )
         }
     }

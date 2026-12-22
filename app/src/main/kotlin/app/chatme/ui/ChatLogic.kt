@@ -120,6 +120,7 @@ internal fun planChat(
     skills: SkillSelection? = null, skillAccess: SkillAccess? = null,
     nativeWebSearch: NativeWebSearchWire = NativeWebSearchWire.NONE,
     enableSkillCatalog: Boolean = false,
+    autoAllowReadNetwork: Boolean = false,
 ): ChatPlan {
     val turns = if (newText == null) {
         requestHistoryForPath(model, path, attachments, prompt, params.contextMessages)
@@ -198,6 +199,7 @@ internal fun planChat(
             directSkills = resolvedSkills,
             skillCatalog = catalog,
             dynamicSkillSlot = dynamicSlot,
+            autoAllowReadNetwork = autoAllowReadNetwork,
         )
     }
     return plan.copy(params = params.copy(maxTokens = plan.roundBudget(kind, emptyList())))

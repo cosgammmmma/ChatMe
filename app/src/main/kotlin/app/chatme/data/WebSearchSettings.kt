@@ -14,15 +14,17 @@ import kotlinx.coroutines.sync.withLock
 const val KEY_WEB_NATIVE_SEARCH = "web_native_search"
 const val KEY_WEB_SEARCH_BACKEND = "web_search_backend"
 const val KEY_WEB_SEARCH_ENDPOINT = "web_search_endpoint"
+const val KEY_WEB_AUTO_ALLOW_READ_NETWORK = "web_auto_allow_read_network"
 
 /** Dedicated EncryptedSharedPreferences key slot; never written to Room or backups. */
 internal const val WEB_SEARCH_SECRET_SLOT = "web_search:api_key"
 
-internal val webKeys = setOf(KEY_WEB_NATIVE_SEARCH, KEY_WEB_SEARCH_BACKEND, KEY_WEB_SEARCH_ENDPOINT)
+internal val webKeys = setOf(KEY_WEB_NATIVE_SEARCH, KEY_WEB_SEARCH_BACKEND, KEY_WEB_SEARCH_ENDPOINT, KEY_WEB_AUTO_ALLOW_READ_NETWORK)
 
 internal fun validateWebField(key: String, value: String) {
     when (key) {
         KEY_WEB_NATIVE_SEARCH -> require(value == "true" || value == "false") { "原生联网开关无效" }
+        KEY_WEB_AUTO_ALLOW_READ_NETWORK -> require(value == "true" || value == "false") { "联网只读自动放行开关无效" }
         KEY_WEB_SEARCH_BACKEND -> require(WebSearchBackend.entries.any { it.id == value }) { "搜索后端无效" }
         KEY_WEB_SEARCH_ENDPOINT -> if (value.isNotEmpty()) app.chatme.core.validatePublicHttpsUrl(value)
     }
@@ -30,8 +32,12 @@ internal fun validateWebField(key: String, value: String) {
 
 internal fun webConfig(values: Map<String, String>): WebSearchConfig {
     values.forEach { (key, value) -> validateWebField(key, value) }
-    return WebSearchConfig.parse(values[KEY_WEB_NATIVE_SEARCH] != "false", values[KEY_WEB_SEARCH_BACKEND] ?: "none",
-        values[KEY_WEB_SEARCH_ENDPOINT].orEmpty())
+    return WebSearchConfig.parse(
+        values[KEY_WEB_NATIVE_SEARCH] != "false",
+        values[KEY_WEB_SEARCH_BACKEND] ?: "none",
+        values[KEY_WEB_SEARCH_ENDPOINT].orEmpty(),
+        values[KEY_WEB_AUTO_ALLOW_READ_NETWORK] == "true",
+    )
 }
 
 internal val WebSearchConfig.target get() = "${backend.id}:$resolvedEndpoint"
@@ -68,7 +74,7 @@ internal suspend fun saveWebSearchSettings(
         config.backend != WebSearchBackend.NONE)) { "请选择搜索服务并填写有效密钥" }
     db.admission.write(epoch) {
         withContext(Dispatchers.IO + NonCancellable) { providerWrites.withLock {
-            require(config == WebSearchConfig.parse(config.nativeWebSearch, config.backend.id, config.endpoint))
+            require(config == WebSearchConfig.parse(config.nativeWebSearch, config.backend.id, config.endpoint, config.autoAllowReadNetwork))
             val previous = keys.get(WEB_SEARCH_SECRET_SLOT)
             val binding = keys.get("$WEB_SEARCH_SECRET_SLOT:target")
             val replacing = clearSecret || cleanedSecret != null
@@ -85,6 +91,7 @@ internal suspend fun saveWebSearchSettings(
                     db.settings().upsert(AppSettingEntity(KEY_WEB_NATIVE_SEARCH, config.nativeWebSearch.toString()))
                     db.settings().upsert(AppSettingEntity(KEY_WEB_SEARCH_BACKEND, config.backend.id))
                     db.settings().upsert(AppSettingEntity(KEY_WEB_SEARCH_ENDPOINT, config.endpoint))
+                    db.settings().upsert(AppSettingEntity(KEY_WEB_AUTO_ALLOW_READ_NETWORK, config.autoAllowReadNetwork.toString()))
                 }
             } catch (failure: Exception) {
                 if (replacing) try {

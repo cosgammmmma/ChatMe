@@ -55,13 +55,16 @@ internal class ChatRequests(
         val params: ChatParameters,
         val actualModelLabel: String,
         val nativeWebSearch: NativeWebSearchWire,
+        val autoAllowReadNetwork: Boolean = false,
     )
 
     private suspend fun resolveSendTarget(snapshot: ConversationEntity, epoch: Long): SendTarget {
         val globalPrompt = db.settings().get(KEY_GLOBAL_SYSTEM_PROMPT).orEmpty()
         val prompts = db.prompts().all()
         val params = loadChatParameters(db)
-        val nativeEnabled = loadWebSearchConfig(db)?.nativeWebSearch == true
+        val webCfg = loadWebSearchConfig(db)
+        val nativeEnabled = webCfg?.nativeWebSearch == true
+        val autoAllowReadNetwork = webCfg?.autoAllowReadNetwork == true
         val convPrompt = db.chat().conversation(snapshot.id)?.systemPrompt ?: snapshot.systemPrompt
         val modeId = snapshot.routeModeId
         if (modeId != null) {
@@ -97,6 +100,7 @@ internal class ChatRequests(
                 params,
                 "${currentModel.displayName} · ${routeCase.caseName}",
                 nativeWeb,
+                autoAllowReadNetwork,
             )
         }
         val modelId = checkNotNull(snapshot.modelId)
@@ -120,6 +124,7 @@ internal class ChatRequests(
             params,
             currentModel.displayName,
             nativeWeb,
+            autoAllowReadNetwork,
         )
     }
 
@@ -130,7 +135,8 @@ internal class ChatRequests(
         val boundTools = tools.bindForRequest(enabledTools)
         val useSkillCatalog = createActivateSkillTool != null && skillAccess != null && enabledTools.isNotEmpty()
         var plan = planChat(model, effort, systemPrompt, params, boundTools, confirmed, path, attachments,
-            binding.provider.kind, text, files, skills, skillAccess, nativeWebSearch, enableSkillCatalog = useSkillCatalog)
+            binding.provider.kind, text, files, skills, skillAccess, nativeWebSearch, enableSkillCatalog = useSkillCatalog,
+            autoAllowReadNetwork = autoAllowReadNetwork)
         val slot = plan.dynamicSkillSlot
         if (useSkillCatalog && !plan.skillCatalog.isEmpty && slot != null) {
             val activateTool = createActivateSkillTool?.invoke(slot)
