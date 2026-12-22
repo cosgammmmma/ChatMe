@@ -402,6 +402,7 @@ internal class SessionController(
                             db.withTransaction {
                                 db.chat().deleteAttachments(id)
                                 db.chat().deleteMessages(id)
+                                db.artifacts().deleteForConversation(id)
                                 db.chat().deleteConversation(id)
                             }
                             committed = true

@@ -1,0 +1,36 @@
+package app.chatme.data
+
+import app.chatme.core.Json
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+
+internal const val MAX_ARTIFACT_PAYLOAD_BYTES = 64 * 1024
+internal const val ARTIFACT_TYPE_CHECKLIST = "checklist"
+
+private val ARTIFACT_ID_REGEX = Regex("[a-zA-Z0-9_.:-]{1,64}")
+private val ARTIFACT_TYPE_REGEX = Regex("[a-z0-9_.-]{1,32}")
+
+internal fun validateArtifactEntity(row: ArtifactEntity) {
+    require(row.conversationId.isNotBlank()) { "产物缺少所属会话 ID" }
+    require(ARTIFACT_ID_REGEX.matches(row.artifactId)) { "产物 ID 无效：${row.artifactId}" }
+    require(ARTIFACT_TYPE_REGEX.matches(row.type)) { "产物类型无效：${row.type}" }
+    require(row.title.isNotBlank() && row.title.length <= 120) { "产物标题无效" }
+    require(row.version >= 1) { "产物版本号必须大于等于 1" }
+    val bytes = row.payloadJson.encodeToByteArray(throwOnInvalidSequence = true)
+    require(bytes.size in 2..MAX_ARTIFACT_PAYLOAD_BYTES) { "产物内容超出 64 KiB 限制" }
+    require(Json.parse(row.payloadJson) is Json.Obj) { "产物 payloadJson 必须是 JSON 对象" }
+}
+
+internal suspend fun upsertArtifact(db: AppDb, epoch: Long, row: ArtifactEntity): ArtifactEntity {
+    validateArtifactEntity(row)
+    return db.admission.write(epoch) {
+        withContext(Dispatchers.IO + NonCancellable) {
+            db.admission.writes.withLock {
+                check(db.chat().conversation(row.conversationId) != null) { "会话已不存在，无法保存产物" }
+                db.artifacts().upsert(row)
+                row
+            }
+        }
+    }
+}

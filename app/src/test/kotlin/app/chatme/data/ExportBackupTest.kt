@@ -18,6 +18,48 @@ class ExportBackupTest {
         assertThrows(IllegalArgumentException::class.java) { roundTrip(KEY_WEB_SEARCH_ENDPOINT, "http://example.org") }
         assertThrows(IllegalArgumentException::class.java) { roundTrip(KEY_WEB_SEARCH_BACKEND, "unknown") }
         assertThrows(IllegalArgumentException::class.java) { roundTrip(KEY_WEB_NATIVE_SEARCH, "yes") }
+        assertEquals("true", roundTrip(KEY_WEB_AUTO_ALLOW_READ_NETWORK, "true"))
+        assertThrows(IllegalArgumentException::class.java) { roundTrip(KEY_WEB_AUTO_ALLOW_READ_NETWORK, "1") }
+    }
+
+    @Test fun backupRoundTripsOptionalArtifactsAndRejectsCorruptPayload() {
+        val chat = ConversationEntity("c1", "清单会话", null, null, 1, 2)
+        val artifact = ArtifactEntity(
+            conversationId = "c1",
+            artifactId = "checklist-main",
+            type = ARTIFACT_TYPE_CHECKLIST,
+            title = "明日准备",
+            version = 2,
+            payloadJson = """{"title":"明日准备","items":[{"id":"1","text":"带水杯","done":true}]}""",
+            sourceReplyId = "a1",
+            updatedAt = 200L,
+        )
+        val raw = serializeKeylessBackup(
+            KeylessBackup(
+                exportedAt = 100L,
+                providers = emptyList(),
+                models = emptyList(),
+                conversations = listOf(chat),
+                messages = emptyList(),
+                settings = emptyList(),
+                routeModes = emptyList(),
+                routeCases = emptyList(),
+                artifacts = listOf(artifact),
+            ),
+        )
+        val restored = parseKeylessBackup(raw)
+        assertEquals(listOf(artifact), restored.artifacts)
+
+        // Legacy v2 backup without "artifacts" key remains valid.
+        val legacyRaw = serializeKeylessBackup(
+            KeylessBackup(100L, emptyList(), emptyList(), listOf(chat), emptyList(), emptyList(), emptyList(), emptyList()),
+        )
+        assertFalse(legacyRaw.contains("\"artifacts\""))
+        assertTrue(parseKeylessBackup(legacyRaw).artifacts.isEmpty())
+
+        // Corrupt payloadJson is rejected.
+        val corrupt = artifact.copy(payloadJson = "not-json")
+        assertThrows(IllegalArgumentException::class.java) { validateArtifactEntity(corrupt) }
     }
 
     private val trace = """[{"version":1,"source":"chatme","tool":"calculator","id":"calc1","summary":"计算器 · 6 * 7","result":"42"}]"""

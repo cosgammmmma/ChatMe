@@ -115,3 +115,19 @@ data class RouteCaseEntity(
     val modelId: String,
     val effort: String,
 )
+
+@Entity(
+    tableName = "artifacts",
+    primaryKeys = ["conversationId", "artifactId"],
+    indices = [Index("conversationId")],
+)
+data class ArtifactEntity(
+    val conversationId: String,
+    val artifactId: String,
+    val type: String,
+    val title: String,
+    val version: Int,
+    val payloadJson: String,
+    val sourceReplyId: String? = null,
+    val updatedAt: Long,
+)

@@ -22,8 +22,9 @@ import kotlinx.coroutines.cancel
         RouteModeEntity::class,
         RouteCaseEntity::class,
         PromptEntity::class,
+        ArtifactEntity::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = true,
 )
 abstract class AppDb : RoomDatabase() {
@@ -40,6 +41,7 @@ abstract class AppDb : RoomDatabase() {
     abstract fun settings(): SettingsDao
     abstract fun routes(): RouteDao
     abstract fun prompts(): PromptDao
+    abstract fun artifacts(): ArtifactDao
 
     companion object {
         private fun insertSystemPrompt(db: SupportSQLiteDatabase) {
@@ -53,6 +55,14 @@ abstract class AppDb : RoomDatabase() {
             override fun onCreate(db: SupportSQLiteDatabase) = insertSystemPrompt(db)
         }
 
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `artifacts` (`conversationId` TEXT NOT NULL, `artifactId` TEXT NOT NULL, `type` TEXT NOT NULL, `title` TEXT NOT NULL, `version` INTEGER NOT NULL, `payloadJson` TEXT NOT NULL, `sourceReplyId` TEXT, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`conversationId`, `artifactId`))",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_artifacts_conversationId` ON `artifacts` (`conversationId`)")
+            }
+        }
         val MIGRATION_12_13 = object : Migration(12, 13) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE attachments ADD COLUMN draftDocument TEXT")
@@ -144,6 +154,7 @@ abstract class AppDb : RoomDatabase() {
                 MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
                 MIGRATION_11_12,
                 MIGRATION_12_13,
+                MIGRATION_13_14,
             ).build()
     }
 }

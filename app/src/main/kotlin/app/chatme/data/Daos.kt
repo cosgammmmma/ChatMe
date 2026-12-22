@@ -263,6 +263,27 @@ interface RouteDao {
     suspend fun deleteCasesForMode(modeId: String)
 }
 
+@Dao
+interface ArtifactDao {
+    @Query("SELECT * FROM artifacts WHERE conversationId = :conversationId ORDER BY updatedAt DESC, artifactId ASC")
+    fun observeForConversation(conversationId: String): Flow<List<ArtifactEntity>>
+
+    @Query("SELECT * FROM artifacts WHERE conversationId = :conversationId ORDER BY updatedAt DESC, artifactId ASC")
+    suspend fun forConversation(conversationId: String): List<ArtifactEntity>
+
+    @Query("SELECT * FROM artifacts WHERE conversationId = :conversationId AND artifactId = :artifactId")
+    suspend fun get(conversationId: String, artifactId: String): ArtifactEntity?
+
+    @Query("SELECT * FROM artifacts ORDER BY conversationId, artifactId")
+    suspend fun all(): List<ArtifactEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(row: ArtifactEntity)
+
+    @Query("DELETE FROM artifacts WHERE conversationId = :conversationId")
+    suspend fun deleteForConversation(conversationId: String)
+}
+
 data class ConversationSearchHit(
     val id: String,
     val title: String,

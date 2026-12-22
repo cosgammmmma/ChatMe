@@ -49,6 +49,7 @@ data class KeylessBackup(
     val routeCases: List<RouteCaseEntity>,
     val prompts: List<PromptEntity> = emptyList(),
     val userSkills: List<BackupSkill> = emptyList(),
+    val artifacts: List<ArtifactEntity> = emptyList(),
 )
 
 data class BackupSummary(
@@ -183,6 +184,7 @@ suspend fun exportKeylessBackup(
                 routeCases = db.routes().allCases(),
                 prompts = db.prompts().all(),
                 userSkills = userSkills,
+                artifacts = db.artifacts().all(),
             )
         }
     }
@@ -332,6 +334,23 @@ fun serializeKeylessBackup(backup: KeylessBackup): String = buildString {
             append("{\"name\":").appendJson(skill.name)
             append(",\"enabled\":").append(skill.enabled)
             append(",\"source\":").appendJson(skill.source)
+            append('}')
+        }
+        append("]")
+    }
+    if (backup.artifacts.isNotEmpty()) {
+        append(",\"artifacts\":[")
+        backup.artifacts.forEachIndexed { i, a ->
+            validateArtifactEntity(a)
+            if (i > 0) append(',')
+            append("{\"conversationId\":").appendJson(a.conversationId)
+            append(",\"artifactId\":").appendJson(a.artifactId)
+            append(",\"type\":").appendJson(a.type)
+            append(",\"title\":").appendJson(a.title)
+            append(",\"version\":").append(a.version)
+            append(",\"payloadJson\":").appendJson(a.payloadJson)
+            append(",\"sourceReplyId\":").appendNullableJson(a.sourceReplyId)
+            append(",\"updatedAt\":").append(a.updatedAt)
             append('}')
         }
         append("]")
@@ -543,6 +562,23 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
     }
     validateBackupSkills(userSkills)
 
+    val artifacts = root.optArray("artifacts").map { item ->
+        val o = item as? Json.Obj ?: error("artifact 条目不是对象")
+        ArtifactEntity(
+            conversationId = o.reqNonBlankString("conversationId"),
+            artifactId = o.reqNonBlankString("artifactId"),
+            type = o.reqNonBlankString("type"),
+            title = o.reqNonBlankString("title"),
+            version = o.optInt("version") ?: 1,
+            payloadJson = o.reqString("payloadJson"),
+            sourceReplyId = o.optString("sourceReplyId"),
+            updatedAt = o.optLong("updatedAt") ?: exportedAt,
+        ).also(::validateArtifactEntity)
+    }
+    val conversationIds = conversations.mapTo(hashSetOf()) { it.id }
+    require(artifacts.all { it.conversationId in conversationIds }) { "备份产物引用了不存在的对话" }
+    require(artifacts.distinctBy { it.conversationId to it.artifactId }.size == artifacts.size) { "备份包含重复产物" }
+
     validateBackupBranches(conversations, messages)
     require(providers.distinctBy { it.id }.size == providers.size && models.distinctBy { it.id }.size == models.size &&
         models.distinctBy { it.providerId to it.remoteId }.size == models.size &&
@@ -550,7 +586,7 @@ fun parseKeylessBackup(rawJson: String): KeylessBackup {
         prompts.distinctBy { it.id }.size == prompts.size && settings.distinctBy { it.key }.size == settings.size) {
         "备份包含重复服务、模型、路由、提示词或设置"
     }
-    return KeylessBackup(exportedAt, providers, models, conversations, messages, settings, routeModes, routeCases, prompts, userSkills)
+    return KeylessBackup(exportedAt, providers, models, conversations, messages, settings, routeModes, routeCases, prompts, userSkills, artifacts)
 }
 
 enum class ConflictChoice { LOCAL, BACKUP }
@@ -565,7 +601,8 @@ class RestorePreview internal constructor(
 )
 
 private suspend fun AppDb.localRows() = KeylessBackup(0, providers().all(), models().all(),
-    chat().allConversations(), chat().allMessages(), settings().all(), routes().allModes(), routes().allCases(), prompts().all())
+    chat().allConversations(), chat().allMessages(), settings().all(), routes().allModes(), routes().allCases(), prompts().all(),
+    artifacts = artifacts().all())
 
 internal suspend fun previewRestore(
     db: AppDb,
@@ -701,6 +738,12 @@ internal suspend fun applyRestore(
             }
             if (backup.routeCases.isNotEmpty()) db.routes().upsertCases(backup.routeCases)
             backup.prompts.forEach { if (choice != ConflictChoice.LOCAL || it.id !in localPrompts) db.prompts().upsert(it) }
+            val localArtifacts = preview.local.artifacts.associateBy { it.conversationId to it.artifactId }
+            backup.artifacts.forEach {
+                if (choice != ConflictChoice.LOCAL || (it.conversationId to it.artifactId) !in localArtifacts) {
+                    db.artifacts().upsert(it)
+                }
+            }
         }
             committed()
             val summary = BackupSummary(
