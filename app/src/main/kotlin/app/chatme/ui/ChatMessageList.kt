@@ -67,8 +67,8 @@ internal fun ChatMessageList(
     onRequestRegenerate: (MessageEntity) -> Unit,
     onRequestDelete: (MessageEntity) -> Unit,
     onSwitchBranch: (String) -> Unit,
-    onToggleChecklistItem: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
+    onToggleChecklistItem: (String, String) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
