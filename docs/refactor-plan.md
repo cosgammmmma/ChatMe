@@ -337,9 +337,56 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 - Release R8 与 Lint：离线执行 `gradle.bat :app:assembleRelease :app:lintRelease --max-workers=3 --offline --no-daemon --console=plain '-Pkotlin.compiler.execution.strategy=in-process'`（3m 12s），`:app:minifyReleaseWithR8` 实际执行并输出 `app/build/outputs/mapping/release/mapping.txt`。`app/build/outputs/apk/release/app-release-unsigned.apk` 仅 `arm64-v8a`，SHA-256 `4ED6FCE3BCC8497CC52E141327969124B757DBE288EEB6F2F7AE0B810F045734`。`app/build/reports/lint-results-release.txt` 为 **0 错误、19 警告**（与 Slice 2 基线一致，零新增警告）。
 - 性能对照：`tools/Measure-ChatMe.ps1 -Serial emulator-5554 -Package app.chatme.coredev -OutFile app\build\reports\slice3-perf.json -Scenario empty-DEFAULT -Runs 11`（丢弃首次后 11 次）：冷启中位数 3382 ms（Slice 2 基线 `126907b` 为 1843 ms；Slice 3 未改 `ChatMeApp`/`MainActivity` 启动路径，本次采样期间模拟器刚冷启动且后台蓝牙进程重启，存在宿主机与环境负载差异，不据此推断真机退化），PSS 中位数 126179 KiB（低于基线 128382 KiB），启动卡顿帧占比中位数 75%（4 帧中 3 帧，低于基线 100%）。报告见 `app/build/reports/slice3-perf.json`。未测 API 26、真机及独立首字延迟基准脚本。`git diff --check` 通过。
 
-### 后续里程碑
+### Slice 4：上下文风控授权、会话产物卡片与运行中多模态插话
 
-- **Slice 4（体验打磨与会话产物）**：落地 `ExecutionContext`（自贴链接自动抓网页与只读联网自动放行开关）、`ArtifactEntity`（可原地更新的待办清单卡片）及运行中补发附件支持，完成真机验收。
+**交付边界**：在 `d0c8704`（Slice 3 验收基线）上完成三块体验闭环与真机验收：`ExecutionContext`（自贴公网链接精确放行与“联网只读自动放行”开关）、`ArtifactEntity` 与可原地更新的待办清单卡片（`upsert_checklist` + `ResultCard`）、以及运行中追加图片/文档附件的多模态柔和插话。
+
+#### 设计约束与迁移规则
+
+- **风控底线不可降级**：`ExecutionContext` 与 `RiskPolicy.evaluate` 留在纯 JVM `:core`。自贴链接匹配必须基于规范化公网 HTTPS URL 精确比对（含 `host`、端口、路径、查询串，拒绝仅匹配域名或前缀），`fetchPublicWebpage` 仍强制公网 HTTPS、全 DNS 校验与禁自动重定向；“联网只读自动放行”默认 `false`，仅放行 `READ_NETWORK`，对 `MUTATING_EXTERNAL` 无效，且变更立即触发 `Admission.invalidateWeb()`。
+- **插件零直触数据库**：`upsert_checklist` 等产物工具严禁直接依赖 `AppDb` 或 `DAO`。复用 Slice 3 `SkillActivator` 工厂绑定范式，由宿主经 `:core` 窄接口（`ChecklistArtifactStore`）按请求绑定当前 `conversationId`、`replyId` 与 `epoch`，在受控事务内完成校验、版本递增与落盘，守住 `PackageBoundaryTest`。
+- **Room `version 13 → 14` 与 v2 备份向后兼容**：新增 `ArtifactEntity`（唯一约束 `(conversationId, artifactId)`，含 `type`、`title`、`version`、`payloadJson`、`sourceReplyId`、`updatedAt`），`MIGRATION_13_14` 仅增量建表；删会话同事务级联清理产物；v2 备份支持可选 `artifacts` 数组（缺省为空，单条 `payloadJson <= 64 KiB`）。
+- **多模态插话与单 `ReplyRun` 不变量**：运行中追加附件不中途插入新 `MessageEntity` 或移动 `currentLeafId`。附件复制与 PDF/DOCX/OCR 解析严格在 `SessionWrites` 锁外完成，绑定发起 `session`、`run` 与恢复 `epoch`；队列内附件纳入 `AttachmentFiles.cleanupUnusedFiles` 活跃引用集合；停止/失败/撤销时连同文本与附件回填原会话草稿，重启绝不自动重放。
+- **逐项门禁与回退规则**：沿用第五章总则——每项独立可编译、先补失败/基线断言再改实现、必跑 `:app:compileDebugKotlin`、`PackageBoundaryTest`、`git diff --check` 及[验证矩阵](development-guide.md)并集（均带 `--rerun`）；涉及写点同步 [architecture.md](architecture.md)；每批完成上限 3 个切片后暂停汇报，绝不自动 `git push`。
+
+#### 4A · 基线与上下文风控授权（`ExecutionContext`）
+
+- [ ] **S4.1 固定基线与风控规格防线**：无前置，低风险。仅改测试，扩 `CapabilityTest`、`WebPolicyTest`、`ChatPipelineTest`、`Phase4IntegrationTest`。固定当前 `web.fetch`/`web.search` 默认弹窗、`MUTATING_EXTERNAL` 始终 `REQUIRE_CONFIRM`、`WebSearchSettings` 三键往返、运行中禁追加附件行为，并建立自贴 URL 精确/子路径/伪造同域/重定向反例基线。验收：基线全过。
+- [ ] **S4.2 `ExecutionContext` 与自贴公网链接精确放行**：依赖 S4.1，高风险。改 `core/Capability.kt`、`core/WebPolicy.kt`、`net/Tools.kt`、`features/web/WebFetchTool.kt`、`ui/ChatPipeline.kt`、`ui/ChatRequests.kt`。在 `:core` 定义只读 `ExecutionContext(explicitUrls, autoAllowReadNetwork)` 与严格公网 HTTPS URL 提取/规范化器；`PreparedTool` 增加可选 `targetUrl: String?`（仅 `web.fetch` 填充规范化 URL）；本轮用户输入/系统分享/已吸收插话显式包含的规范 URL 直接 `AUTO_ALLOW`，参数被篡改（同域不同路径/查询串）仍 `REQUIRE_CONFIRM`。跑 `CapabilityTest`、`WebPolicyTest`、`WebCapabilitiesTest`、`ChatPipelineTest`、`Phase4IntegrationTest`、`PackageBoundaryTest`。
+- [ ] **S4.3 “联网只读自动放行”开关与备份一致性**：依赖 S4.2，中风险。改 `core/WebPolicy.kt`、`data/WebSearchSettings.kt`、`data/ExportBackup.kt`、`ui/AdvancedSettingsPane.kt`、`ui/ChatRequests.kt`。新增 `KEY_WEB_AUTO_ALLOW_READ_NETWORK = "web_auto_allow_read_network"`（默认 `false`），纳入 `validateWebField`、`saveWebSearchSettings`（变更触发 `invalidateWeb()`）与 v2 备份白名单；在 `AdvancedSettingsPane` 联网区渲染显式说明开关。跑 `WebPolicyTest`、`ExportBackupTest`、`Phase2DataTest`、`BackupRecoveryTest`、`RestorePageTest`、`PackageBoundaryTest`。
+
+#### 4B · 会话产物存储与交互卡片
+
+- [ ] **S4.4 `ArtifactEntity`、`MIGRATION_13_14` 与 v2 备份兼容**：依赖 S4.3，高风险。改 `data/Entities.kt`、`data/Daos.kt`、`data/AppDb.kt`、新 `data/Artifacts.kt`、`data/ExportBackup.kt`、`ui/SessionController.kt`。新增 `artifacts` 表与 `ArtifactDao`；实现 `MIGRATION_13_14` 并导出 `14.json`；删会话与恢复备份同步处理 `artifacts`；v2 备份读写支持可选 `artifacts` 数组（缺省为空，损坏 payload 拒绝）。跑 `ExportBackupTest`、`MigrationTest`、`Phase2DataTest`、`BackupRecoveryTest`、`PackageBoundaryTest`。
+- [ ] **S4.5 `ChecklistArtifactStore` 窄接口与 `upsert_checklist` 工具**：依赖 S4.4，高风险。新 `core/ArtifactContract.kt`，改 `core/LocalChecklistEngine.kt`、`features/localtools/ChecklistTool.kt`、`BuiltInCapabilities.kt`、`capability/CapabilityHost.kt`、`ui/ChatRequests.kt`、`ui/ChatPipeline.kt`。通过宿主按请求注入的窄接口写入/原地更新同会话清单产物（保留用户勾选状态、区分“通知要求/额外建议”、版本递增）；`ToolResult` 与 `toolTrace` 仅记简短摘要与 `(artifactId, version)`。跑 `LocalToolsContractTest`、`CapabilityHostTest`、`ChatPipelineTest`、`Phase4IntegrationTest`、`PackageBoundaryTest`。
+- [ ] **S4.6 聊天流 `ResultCard` 插槽与可勾选清单卡片**：依赖 S4.5，中风险。新 `ui/ResultCard.kt`、`ui/ChecklistArtifactCard.kt`，改 `ui/ChatMessageList.kt`、`ui/MessageBubble.kt`、`ui/ChatViewModel.kt`、`ui/SessionController.kt`、`ui/Root.kt`。按 `artifact.type` 分派渲染，同一 `artifactId` 最新版本原地更新为可勾选交互卡片（版本号、完成计数、一键复制 Markdown）；勾选经 `Admission.dispatch(epoch)` 落盘。跑 `ChatViewModelTest`、`RestorePageTest`、`TravelsAppearanceTest`、`Phase5BranchIntegrationTest`、`PackageBoundaryTest`。
+
+#### 4C · 运行中多模态柔和插话
+
+- [ ] **S4.7 扩展 `PendingSteerQueue` 与三协议多模态转向轮**：依赖 S4.6，高风险。改 `data/Admission.kt`、`net/ToolProtocol.kt`、`net/Api.kt`、`domain/ContextBuilder.kt`、`data/ToolHistory.kt`。升级队列元素为 `SteerInput(text, attachments)`（守住附件数与总字节预算）；三协议 `writeRounds` 与 `toolTokens` 支持多模态插话块并保持角色严格交替；`toolTrace` 仅存摘要，不落盘图片 base64。跑 `ApiTest`、`ChatLogicTest`、`ChatPipelineTest`、`ExportBackupTest`、`PackageBoundaryTest`。
+- [ ] **S4.8 运行中附件解析、防误删引用与停机回填**：依赖 S4.7，高风险。改 `ui/ChatAttachments.kt`、`ui/ChatRequests.kt`、`ui/ChatViewModel.kt`、`ui/SessionController.kt`、`data/AttachmentFiles.kt`。允许活跃会话运行中选图/文档；复制与 `DocumentParser` 解析严格在锁外完成并核对视觉能力；队列附件纳入 `cleanupUnusedFiles` 活跃引用集合；停止/失败/撤销时连同文本与附件回填原会话草稿（已删会话安全清理孤儿文件）。跑 `ChatViewModelTest`、`DocumentIntegrationTest`、`ShareIntegrationTest`、`BackupRecoveryTest`、`PackageBoundaryTest`。
+- [ ] **S4.9 `ChatComposer` 与 `StepTraceCard` 多模态插话交互**：依赖 S4.8，中风险。改 `ui/ChatComposer.kt`、`ui/ChatScreen.kt`、`ui/StepTraceCard.kt`。解除运行中禁追加附件限制，提供独立插话附件条、移除、视觉拦截提示；排队芯片显示文本+附件数，吸收后在 `StepTraceCard` 展示 `[插话]` 及附件摘要；兼容四主题、横屏 `inline` 与 `ToolApprovalDialog`。跑 Debug 实测、`TravelsAppearanceTest`、`RestorePageTest`。
+
+#### 4D · 收口与真机/性能验收
+
+- [ ] **S4.10 边界封口、写点同步与产品纲领场景回归**：依赖 S4.9，低风险。扩 `PackageBoundaryTest` 与 `Phase4IntegrationTest`（补齐《产品纲领》第四章端到端场景），同步 [architecture.md](architecture.md) 源码索引与写点清单。跑全量 JVM + `PackageBoundaryTest` + `git diff --check`。
+
+#### Session 分组
+
+| 批次 | 执行切片 | 目标 | 风险 | 验收重点 |
+|---|---|---|---|---|
+| 4A | S4.1～S4.3 | 基线与上下文风控授权 | 高 | 精确 URL 自动放行、默认关开关、变更失效、备份兼容 |
+| 4B | S4.4～S4.6 | 会话产物与交互卡片 | 高 | `MIGRATION_13_14`、窄接口、原地更新与勾选落盘 |
+| 4C | S4.7～S4.9 | 运行中多模态插话 | 高 | 三协议交替、锁外解析、防误删与停机回填 |
+| 4D | S4.10 | 收口与纲领场景 | 低 | 边界测试、写点同步、端到端场景 |
+| 4K（全新） | 集成与真机验收 | 独立复核 | 高 | 全量 JVM / AVD + 真机 + API 26 / R8 / 冷启与首字复测 |
+
+#### Slice 4 集成验收
+
+- [ ] 逐项核对 S4.1～S4.10、变更清单、源码索引与写点。自贴公网链接自动放行仅限精确匹配规范 URL，`MUTATING_EXTERNAL` 永远弹窗；“联网只读自动放行”默认关；插件零直触 Room/DAO/文件系统。
+- [ ] `MigrationTest` 覆盖 `12 → 13 → 14` 与全链迁移；旧/新 v2 备份往返全通过；删会话、恢复备份与分支切换不留孤儿产物或附件。
+- [ ] 三协议通过运行中追加图片/文档插话与角色交替；同一会话多次 `upsert_checklist` 原地更新卡片版本且不丢失用户勾选状态；未消费多模态插话停止/失败时完整回填草稿且重启不重放。
+- [ ] 实跑全量 JVM（`--rerun`）、Debug/AndroidTest APK、AVD 全量插桩、**真机实测与 API 26 兼容验证**、Release R8 / Lint（零新增警告）、`tools/Measure-ChatMe.ps1` 冷启与首字对照、`git diff --check`。记录实际命令、设备型号/API、报告路径及结果；缺证据不勾选。
 
 ## 六、不可突破的底线
 
