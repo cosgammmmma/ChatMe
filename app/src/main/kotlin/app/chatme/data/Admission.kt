@@ -161,6 +161,24 @@ internal class ReplyRun(val session: String, val leaf: String?, val job: Job) {
     var visible: MessageEntity? = null
     val loopStatus = MutableStateFlow(LoopStatus())
     val steers = PendingSteerQueue(session)
+    private val retainedSteerPaths = LinkedHashSet<String>()
+
+    fun retainSteerPaths(paths: Collection<String>) {
+        if (paths.isEmpty()) return
+        synchronized(retainedSteerPaths) { retainedSteerPaths.addAll(paths) }
+    }
+
+    fun releaseSteerPaths(paths: Collection<String>) {
+        if (paths.isEmpty()) return
+        synchronized(retainedSteerPaths) { retainedSteerPaths.removeAll(paths.toSet()) }
+    }
+
+    fun activeSteerPaths(): Set<String> {
+        val out = LinkedHashSet<String>()
+        synchronized(retainedSteerPaths) { out.addAll(retainedSteerPaths) }
+        out.addAll(steers.activeAttachmentPaths())
+        return out
+    }
 
     fun enqueueSteer(expectedSession: String, raw: String): SteerEnqueueResult =
         enqueueSteer(expectedSession, SteerInput(text = raw))
@@ -168,6 +186,7 @@ internal class ReplyRun(val session: String, val leaf: String?, val job: Job) {
     fun enqueueSteer(expectedSession: String, input: SteerInput): SteerEnqueueResult {
         val result = steers.enqueue(expectedSession, input)
         if (result.accepted) {
+            retainSteerPaths(input.attachments.flatMap { it.allLocalPaths })
             loopStatus.value = loopStatus.value.copy(
                 queuedSteers = result.queuedCount,
                 queuedSteerAttachments = steers.queuedAttachmentCount,
@@ -255,7 +274,9 @@ internal class Admission {
     @Synchronized fun draftPending(id: String) = id in dirtyDrafts
     @Synchronized fun pendingDraft(id: String) = dirtyDrafts[id]
     @Synchronized fun pendingQuick() = dirtyDrafts.values.firstOrNull { it.quick && it.row.id !in deleted }?.row?.id
-    @Synchronized fun pendingPaths() = dirtyDrafts.values.flatMap { draft -> draft.files.orEmpty().map { it.localPath } }
+    @Synchronized fun pendingPaths(): List<String> =
+        dirtyDrafts.values.flatMap { draft -> draft.files.orEmpty().map { it.localPath } } +
+            active.value?.activeSteerPaths().orEmpty()
     @Synchronized fun editing(draft: PendingDraft, epoch: Long): Boolean {
         val id = draft.row.id
         if (!ready || restoring || epoch != restored.value || id in deleted) return false

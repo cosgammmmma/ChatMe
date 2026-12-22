@@ -702,4 +702,52 @@ class ChatPipelineTest {
             assertTrue(steerStep.summary.contains("notice.pdf"))
         }
     }
+
+    @Test fun queuedSteerAttachmentPathsAreRetainedInPendingPathsAndRefilledOnStop(): Unit = runBlocking {
+        withTimeout(5000) {
+            val streamStarted = CompletableDeferred<Unit>()
+            val unconsumed = mutableListOf<List<SteerInput>>()
+            val blockingTransport = object : ModelTransport {
+                override suspend fun bind(id: String, ticket: Long) = binding
+                override suspend fun checkCurrent(binding: Binding, model: ModelEntity) = Unit
+                override suspend fun stream(
+                    binding: Binding, model: ModelEntity, messages: List<ChatTurn>, effort: String, options: ChatOptions,
+                    onUsage: (ChatUsage) -> Unit, onReasoningDelta: (String) -> Unit, onDelta: (String) -> Unit, beforeSend: () -> Unit,
+                ): String {
+                    beforeSend()
+                    streamStarted.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+            val pipeline = ChatPipeline(
+                store = store,
+                adapter = blockingTransport,
+                scope = this,
+                publish = { _, _, _ -> },
+                onUnconsumedSteers = { _, items -> unconsumed += items },
+            )
+            assertTrue(start(pipeline))
+            streamStarted.await()
+
+            val attachment = SteerAttachment(
+                name = "photo.jpg",
+                mime = "image/jpeg",
+                localPath = "/tmp/steer-photo.jpg",
+                renderedImages = listOf("/tmp/steer-page-1.png"),
+                sizeBytes = 512,
+            )
+            assertTrue(pipeline.steer("s", SteerInput("补充图片", listOf(attachment))).accepted)
+            val retained = store.admission.pendingPaths()
+            assertTrue("/tmp/steer-photo.jpg" in retained)
+            assertTrue("/tmp/steer-page-1.png" in retained)
+
+            val run = checkNotNull(store.admission.active.value)
+            pipeline.stop(run)
+            run.job.join()
+
+            assertEquals(1, unconsumed.size)
+            assertEquals("补充图片", unconsumed.single().single().text)
+            assertEquals(listOf(attachment), unconsumed.single().single().attachments)
+        }
+    }
 }

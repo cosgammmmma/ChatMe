@@ -564,18 +564,61 @@ internal class SessionController(
             }
         }
 
-        fun unconsumedSteerProjection(db: AppDb): (String, List<app.chatme.data.SteerInput>) -> Unit = { id, items ->
+        fun unconsumedSteerProjection(db: AppDb, pickedDir: File): (String, List<app.chatme.data.SteerInput>) -> Unit = { id, items ->
             val merged = items.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
-            if (merged.isNotEmpty() && id !in db.admission.deleted) {
+            val rawAttachments = items.flatMap { it.attachments }
+            if (id in db.admission.deleted) {
+                val orphanPaths = rawAttachments.flatMap { it.allLocalPaths }
+                if (orphanPaths.isNotEmpty()) {
+                    db.draftWrites.launch {
+                        runCatching {
+                            db.admission.writes.withLock {
+                                cleanupUnusedFiles(db, pickedDir, orphanPaths)
+                            }
+                        }
+                    }
+                }
+            } else if (merged.isNotEmpty() || rawAttachments.isNotEmpty()) {
+                val refilledFiles = rawAttachments.map { attachment ->
+                    PendingFile(
+                        name = attachment.name,
+                        mime = attachment.mime,
+                        path = attachment.localPath,
+                        bytes = attachment.sizeBytes,
+                        text = attachment.documentText.takeIf { it.isNotEmpty() },
+                    )
+                }
+                val docJsonByPath = rawAttachments.mapNotNull { a -> a.draftDocumentJson?.let { a.localPath to it } }.toMap()
                 var persistedDraft: PendingDraft? = null
                 val epoch = db.admission.restored.value
                 windows.filter { it.db === db }.forEach { window ->
                     window.applyProjection(id) { current ->
-                        val nextDraft = if (current.draft.isBlank()) merged else "${current.draft.trimEnd()}\n$merged"
-                        if (persistedDraft == null && current.sessionKey == id) {
-                            persistedDraft = current.draftWrite(id, nextDraft)
+                        val nextDraft = when {
+                            merged.isEmpty() -> current.draft
+                            current.draft.isBlank() -> merged
+                            else -> "${current.draft.trimEnd()}\n$merged"
                         }
-                        current.copy(draft = nextDraft, notice = "已将未执行的补充指令放回草稿")
+                        val existingPaths = current.pending.mapTo(hashSetOf()) { it.path }
+                        val nextPending = current.pending + refilledFiles.filter { it.path !in existingPaths }
+                        if (persistedDraft == null && current.sessionKey == id) {
+                            val baseDraft = current.draftWrite(
+                                id,
+                                nextDraft,
+                                if (refilledFiles.isNotEmpty()) nextPending else null,
+                            )
+                            persistedDraft = if (docJsonByPath.isEmpty()) baseDraft else baseDraft.copy(
+                                files = baseDraft.files?.map { entity ->
+                                    if (entity.draftDocument == null) {
+                                        docJsonByPath[entity.localPath]?.let { entity.copy(draftDocument = it) } ?: entity
+                                    } else entity
+                                },
+                            )
+                        }
+                        current.copy(
+                            draft = nextDraft,
+                            pending = nextPending,
+                            notice = "已将未执行的补充指令放回草稿",
+                        )
                     }
                 }
                 persistedDraft?.let { draft ->

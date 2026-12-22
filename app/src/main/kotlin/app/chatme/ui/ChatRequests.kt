@@ -424,22 +424,57 @@ internal class ChatRequests(
         }
     }
 
-    fun steer(rawText: String): Boolean {
+    fun steer(rawText: String = state.value.steerInput, confirmed: Boolean = false): Boolean {
         val snapshot = state.value
-        if (!db.admission.ready || db.admission.restoring || snapshot.recovering || snapshot.importing || snapshot.loading) {
+        if (!db.admission.ready || db.admission.restoring || snapshot.recovering || snapshot.loading) {
             return false
         }
         val session = snapshot.sessionKey
+        val files = snapshot.steerPending
+        if (rawText.isBlank() && files.isEmpty()) return false
+        if (snapshot.importing) {
+            notice(session, "请等待附件读取完成")
+            return false
+        }
+        val unready = files.firstOrNull { it.doc?.ready == false }
+        if (unready != null) {
+            notice(session, unready.doc?.blockingReason?.ifBlank { "文档尚未就绪" } ?: "文档尚未就绪")
+            return false
+        }
+        val hasImages = files.any { it.mime.startsWith("image/") || it.doc?.renderedImages?.isNotEmpty() == true }
+        if (hasImages) {
+            when (snapshot.model?.vision) {
+                "NO" -> {
+                    notice(session, "当前模型仅支持文字，不能追加图片")
+                    return false
+                }
+                "UNKNOWN" -> if (!confirmed) {
+                    notice(session, "当前模型看图能力未知，请确认后再追加图片")
+                    return false
+                }
+            }
+        }
         val active = db.admission.active.value
         if (active == null || active.session != session) {
             notice(session, "当前会话未在生成，无法追加指令")
             return false
         }
-        val result = pipeline.steer(session, rawText)
+        val steerAttachments = files.map { file ->
+            app.chatme.data.SteerAttachment(
+                name = file.name,
+                mime = file.mime,
+                localPath = file.path,
+                documentText = file.text.orEmpty(),
+                renderedImages = file.doc?.renderedImages.orEmpty(),
+                draftDocumentJson = file.documentJson(),
+                sizeBytes = file.bytes.takeIf { it > 0L } ?: File(file.path).length(),
+            )
+        }
+        val result = pipeline.steer(session, app.chatme.data.SteerInput(rawText, steerAttachments))
         return when (result.status) {
             app.chatme.data.SteerEnqueueStatus.ACCEPTED -> {
                 updateSession(session) {
-                    it.copy(steerInput = "", notice = "已加入补充指令，等待当前步骤完成后吸收")
+                    it.copy(steerInput = "", steerPending = emptyList(), notice = "已加入补充指令，等待当前步骤完成后吸收")
                 }
                 true
             }

@@ -284,4 +284,141 @@ internal class AttachmentController(
             }
         }
     }
+
+    fun importSteerFiles(session: String, context: Context, uris: List<Uri>, image: Boolean, fallbackMime: String? = null) {
+        if (!db.admission.ready || db.admission.restoring || state.value.recovering) return
+        val run = db.admission.active.value
+        if (run == null || run.session != session) {
+            notice(session, "当前会话未在生成，无法添加插话附件")
+            return
+        }
+        if (imports != 0) {
+            notice(session, "请等待当前附件读取完成")
+            return
+        }
+        if (uris.size > MAX_FILES) {
+            notice(session, "每次最多选择 4 个附件，未导入任何文件")
+            return
+        }
+        val vision = currentVision()
+        uris.forEach { uri -> importSteerFile(session, run, context, uri, image, fallbackMime, vision) }
+    }
+
+    private fun importSteerFile(
+        session: String,
+        run: app.chatme.data.ReplyRun,
+        context: Context,
+        uri: Uri,
+        image: Boolean,
+        fallbackMime: String?,
+        modelVision: Cap,
+    ) {
+        val epoch = db.admission.restored.value
+        imports++
+        state.update { it.copy(importing = true) }
+        scope.launch {
+            var copied: PendingFile? = null
+            var transferred = false
+            try {
+                withContext(Dispatchers.IO) {
+                    copied = copyPicked(context, uri, image, fallbackMime, modelVision, ocr)
+                }
+                check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
+                transferred = true
+                storeSteerAttachment(session, run, checkNotNull(copied), epoch)
+            } catch (e: TimeoutCancellationException) {
+                notice(session, "附件读取超过 30 秒，未添加此文件")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notice(session, "附件读取失败：${e.message}")
+            } finally {
+                imports--
+                state.update { it.copy(importing = imports != 0) }
+                if (!transferred) withContext(Dispatchers.IO + NonCancellable) {
+                    copied?.allLocalPaths()?.forEach { deletePickedFile(pickedDir, it) }
+                }
+            }
+        }
+    }
+
+    internal fun attachSteer(session: String, file: PendingFile) {
+        val run = db.admission.active.value ?: return
+        if (run.session != session) return
+        val epoch = db.admission.restored.value
+        scope.launch { storeSteerAttachment(session, run, file, epoch) }
+    }
+
+    private suspend fun storeSteerAttachment(
+        session: String,
+        run: app.chatme.data.ReplyRun,
+        file: PendingFile,
+        epoch: Long,
+    ) {
+        var kept = false
+        var localPaths = file.allLocalPaths()
+        try {
+            check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
+            check(db.admission.active.value === run && !run.steers.isClosed) { "当前回复已结束，请直接添加到草稿" }
+            app.chatme.data.readingFiles(file.allLocalPaths()) {
+                val vision = currentVision()
+                val inspected = withContext(Dispatchers.IO) {
+                    require(File(file.path).canonicalFile.parentFile == pickedDir.canonicalFile) { "附件路径无效" }
+                    (if (file.doc != null) file else inspectPicked(file, pickedDir, vision, ocr)).freezeDocument()
+                }
+                localPaths = inspected.allLocalPaths()
+                val existing = if (state.value.sessionKey == session) state.value.steerPending else emptyList()
+                withContext(Dispatchers.IO) {
+                    app.chatme.data.readingFiles(existing.map { it.path }) {
+                        validateFiles(existing + inspected)
+                        val digest = fileDigest(inspected.path)
+                        require(existing.none { fileDigest(it.path) == digest }) { "同一内容的附件已添加，请勿重复选择" }
+                    }
+                }
+                check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
+                require(session !in deletedSessions) { "原对话已删除或已放弃" }
+                check(db.admission.active.value === run && !run.steers.isClosed) { "当前回复已结束，请直接添加到草稿" }
+                run.retainSteerPaths(localPaths)
+                updateSession(session) {
+                    it.copy(
+                        steerPending = it.steerPending + inspected,
+                        notice = if (inspected.doc?.ready == false) inspected.doc.blockingReason else it.notice,
+                    )
+                }
+                kept = true
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            notice(session, "插话附件未添加：${e.message}")
+        } finally {
+            if (!kept) withContext(Dispatchers.IO + NonCancellable) {
+                try {
+                    writes.withLock { cleanupUnusedFiles(db, pickedDir, localPaths) }
+                } catch (e: Exception) {
+                    state.update { it.copy(notice = "附件清理失败，请重启重试：${e.message}") }
+                }
+            }
+        }
+    }
+
+    fun removeSteerAttachment(path: String) {
+        val snapshot = state.value
+        val session = snapshot.sessionKey
+        val run = db.admission.active.value
+        if (run == null || run.session != session) return
+        val target = snapshot.steerPending.firstOrNull { it.path == path } ?: return
+        val remaining = snapshot.steerPending.filterNot { it.path == path }
+        run.releaseSteerPaths(target.allLocalPaths())
+        updateSession(session) { it.copy(steerPending = remaining) }
+        scope.launch {
+            withContext(Dispatchers.IO + NonCancellable) {
+                try {
+                    writes.withLock { cleanupUnusedFiles(db, pickedDir, target.allLocalPaths()) }
+                } catch (e: Exception) {
+                    notice(session, "移除插话附件失败：${e.message}")
+                }
+            }
+        }
+    }
 }

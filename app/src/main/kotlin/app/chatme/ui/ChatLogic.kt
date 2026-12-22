@@ -67,6 +67,7 @@ data class ChatState(
     val activeRunSession: String? = null,
     val loopStatus: app.chatme.data.LoopStatus? = null,
     val steerInput: String = "",
+    val steerPending: List<PendingFile> = emptyList(),
     val artifacts: List<ArtifactEntity> = emptyList(),
 ) {
     /** Unified single-target view of the current model selection. */

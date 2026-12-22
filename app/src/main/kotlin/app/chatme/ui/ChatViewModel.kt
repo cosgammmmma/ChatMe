@@ -82,7 +82,7 @@ class ChatViewModel internal constructor(
 
     private val streamer = ChatPipeline(app.chatme.data.RoomReplyStore(db), adapter, viewModelScope,
         SessionController.replyProjection(db.admission), afterReplyCommit,
-        SessionController.unconsumedSteerProjection(db))
+        SessionController.unconsumedSteerProjection(db, pickedDir))
     private val sessions = SessionController(db, pickedDir, viewModelScope, _state, catalogState, inputs, streamer, tools)
     private val attachments = AttachmentController(
         db = db,
@@ -121,20 +121,47 @@ class ChatViewModel internal constructor(
             activeRun.collect { run ->
                 statusJob?.cancel()
                 if (run == null) {
+                    var carriedDraft: PendingDraft? = null
+                    val carryEpoch = db.admission.restored.value
                     _state.update { current ->
-                        val carrySteer = current.steerInput.takeIf { it.isNotBlank() && current.activeRunSession == current.sessionKey }
+                        val isSameSession = current.activeRunSession == current.sessionKey
+                        val carrySteer = current.steerInput.takeIf { it.isNotBlank() && isSameSession }
+                        val carryFiles = current.steerPending.takeIf { it.isNotEmpty() && isSameSession }.orEmpty()
                         val nextDraft = when {
                             carrySteer == null -> current.draft
                             current.draft.isBlank() -> carrySteer
                             else -> "${current.draft.trimEnd()}\n$carrySteer"
+                        }
+                        val existingPaths = current.pending.mapTo(hashSetOf()) { it.path }
+                        val nextPending = current.pending + carryFiles.filter { it.path !in existingPaths }
+                        if ((carrySteer != null || carryFiles.isNotEmpty()) && current.sessionKey !in db.admission.deleted) {
+                            carriedDraft = current.draftWrite(
+                                current.sessionKey,
+                                nextDraft,
+                                if (carryFiles.isNotEmpty()) nextPending else null,
+                            )
                         }
                         current.copy(
                             sending = false,
                             activeRunSession = null,
                             loopStatus = null,
                             steerInput = "",
+                            steerPending = emptyList(),
                             draft = nextDraft,
+                            pending = nextPending,
                         )
+                    }
+                    carriedDraft?.let { draft ->
+                        if (db.admission.editing(draft, carryEpoch)) {
+                            viewModelScope.launch {
+                                runCatching {
+                                    writes.withLock {
+                                        val latest = db.admission.pendingDraft(draft.row.id) ?: return@withLock
+                                        if (latest.row === draft.row) db.saveDraft(latest)
+                                    }
+                                }
+                            }
+                        }
                     }
                 } else {
                     _state.update { current ->
@@ -433,14 +460,21 @@ class ChatViewModel internal constructor(
     fun importFiles(session: String, context: Context, uris: List<Uri>, image: Boolean) =
         attachments.importFiles(session, context, uris, image)
 
+    fun importSteerFiles(session: String, context: Context, uris: List<Uri>, image: Boolean) =
+        attachments.importSteerFiles(session, context, uris, image)
+
     internal fun receiveShare(context: Context, share: IncomingShare) = attachments.receiveShare(context, share)
 
     fun attach(session: String, file: PendingFile) = attachments.attach(session, file)
+
+    internal fun attachSteer(session: String, file: PendingFile) = attachments.attachSteer(session, file)
 
     fun configureDocument(path: String, mode: PdfMode, rangeSpec: String) =
         attachments.configureDocument(path, mode, rangeSpec)
 
     fun removeAttachment(path: String) = attachments.removeAttachment(path)
+
+    fun removeSteerAttachment(path: String) = attachments.removeSteerAttachment(path)
 
     fun stop() = streamer.stop(activeRun.value)
     internal fun stop(expected: app.chatme.data.ReplyRun?) = streamer.stop(expected)
@@ -487,7 +521,7 @@ class ChatViewModel internal constructor(
         }
     }
 
-    fun steer(text: String = _state.value.steerInput): Boolean = requests.steer(text)
+    fun steer(text: String = _state.value.steerInput, confirmed: Boolean = false): Boolean = requests.steer(text, confirmed)
 
     override fun onCleared() = sessions.close()
 
