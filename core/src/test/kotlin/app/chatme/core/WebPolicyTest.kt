@@ -71,6 +71,20 @@ class WebPolicyTest {
         assertEquals(listOf(u1, u2), extractPublicHttpsUrls(text))
     }
 
+    @Test fun slice4BaselineUrlExtractionPreservesExactPathAndQuery() {
+        val exact = makeUrl("https", "example.com", "/docs/guide?v=2")
+        val fragment = "$exact#section-1"
+        val extracted = extractPublicHttpsUrls("请看 $fragment")
+        assertEquals(listOf(exact), extracted)
+
+        val differentPath = validatePublicHttpsUrl(makeUrl("https", "example.com", "/docs/other?v=2"))
+        val differentQuery = validatePublicHttpsUrl(makeUrl("https", "example.com", "/docs/guide?v=3"))
+        val differentSubdomain = validatePublicHttpsUrl(makeUrl("https", "evil.example.com", "/docs/guide?v=2"))
+        assertFalse(differentPath in extracted)
+        assertFalse(differentQuery in extracted)
+        assertFalse(differentSubdomain in extracted)
+    }
+
     @Test fun extractsReadableHtmlPreferringArticleAndDecodingEntities() {
         val html = """
             <html>

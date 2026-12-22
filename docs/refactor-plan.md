@@ -351,7 +351,7 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 
 #### 4A · 基线与上下文风控授权（`ExecutionContext`）
 
-- [ ] **S4.1 固定基线与风控规格防线**：无前置，低风险。仅改测试，扩 `CapabilityTest`、`WebPolicyTest`、`ChatPipelineTest`、`Phase4IntegrationTest`。固定当前 `web.fetch`/`web.search` 默认弹窗、`MUTATING_EXTERNAL` 始终 `REQUIRE_CONFIRM`、`WebSearchSettings` 三键往返、运行中禁追加附件行为，并建立自贴 URL 精确/子路径/伪造同域/重定向反例基线。验收：基线全过。
+- [x] **S4.1 固定基线与风控规格防线**：无前置，低风险。仅改测试，扩 `CapabilityTest`、`WebPolicyTest`、`ChatPipelineTest`、`Phase4IntegrationTest`。固定当前 `web.fetch`/`web.search` 默认弹窗、`MUTATING_EXTERNAL` 始终 `REQUIRE_CONFIRM`、`WebSearchSettings` 三键往返、运行中禁追加附件行为，并建立自贴 URL 精确/子路径/伪造同域/重定向反例基线。验收：基线全过。
 - [ ] **S4.2 `ExecutionContext` 与自贴公网链接精确放行**：依赖 S4.1，高风险。改 `core/Capability.kt`、`core/WebPolicy.kt`、`net/Tools.kt`、`features/web/WebFetchTool.kt`、`ui/ChatPipeline.kt`、`ui/ChatRequests.kt`。在 `:core` 定义只读 `ExecutionContext(explicitUrls, autoAllowReadNetwork)` 与严格公网 HTTPS URL 提取/规范化器；`PreparedTool` 增加可选 `targetUrl: String?`（仅 `web.fetch` 填充规范化 URL）；本轮用户输入/系统分享/已吸收插话显式包含的规范 URL 直接 `AUTO_ALLOW`，参数被篡改（同域不同路径/查询串）仍 `REQUIRE_CONFIRM`。跑 `CapabilityTest`、`WebPolicyTest`、`WebCapabilitiesTest`、`ChatPipelineTest`、`Phase4IntegrationTest`、`PackageBoundaryTest`。
 - [ ] **S4.3 “联网只读自动放行”开关与备份一致性**：依赖 S4.2，中风险。改 `core/WebPolicy.kt`、`data/WebSearchSettings.kt`、`data/ExportBackup.kt`、`ui/AdvancedSettingsPane.kt`、`ui/ChatRequests.kt`。新增 `KEY_WEB_AUTO_ALLOW_READ_NETWORK = "web_auto_allow_read_network"`（默认 `false`），纳入 `validateWebField`、`saveWebSearchSettings`（变更触发 `invalidateWeb()`）与 v2 备份白名单；在 `AdvancedSettingsPane` 联网区渲染显式说明开关。跑 `WebPolicyTest`、`ExportBackupTest`、`Phase2DataTest`、`BackupRecoveryTest`、`RestorePageTest`、`PackageBoundaryTest`。
 

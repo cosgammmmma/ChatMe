@@ -63,4 +63,14 @@ class CapabilityTest {
         assertEquals(netTool, registry.get("net.fetch"))
         assertTrue(runCatching { CapabilityRegistry(listOf(safeTool, safeTool.copy(kind = CapabilityKind.SKILL))) }.isFailure)
     }
+
+    @Test fun slice4BaselineReadNetworkAndMutatingRequireConfirmByDefault() {
+        val webFetch = netTool.copy(id = "web.fetch", defaultEnabled = true, readOnly = true)
+        val webSearch = netTool.copy(id = "web.search", defaultEnabled = true, readOnly = true)
+        assertEquals(ExecutionDecision.REQUIRE_CONFIRM, RiskPolicy.evaluate(webFetch, enabled = true))
+        assertEquals(ExecutionDecision.REQUIRE_CONFIRM, RiskPolicy.evaluate(webSearch, enabled = true))
+        assertEquals(ExecutionDecision.REQUIRE_CONFIRM, RiskPolicy.evaluate(mutatingTool, enabled = true))
+        assertEquals(ExecutionDecision.AUTO_ALLOW, RiskPolicy.evaluate(safeTool, enabled = true))
+        assertEquals(ExecutionDecision.DENY, RiskPolicy.evaluate(webFetch, enabled = false))
+    }
 }
