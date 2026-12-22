@@ -30,5 +30,5 @@ internal fun createWebFetchTool(fetch: suspend (String) -> String) = LocalTool(
 ) { args ->
     require(args.map.keys == setOf("url")) { "网页抓取仅接受 url 参数" }
     val safeUrl = validatePublicHttpsUrl(args.string("url"))
-    PreparedTool("抓取网页：$safeUrl") { fetch(safeUrl) }
+    PreparedTool("抓取网页：$safeUrl", targetUrl = safeUrl) { fetch(safeUrl) }
 }

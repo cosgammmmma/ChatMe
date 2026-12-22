@@ -54,17 +54,58 @@ interface Capability {
     val descriptor: CapabilityDescriptor
 }
 
+/** Immutable per-request authorization context evaluated by [RiskPolicy]. */
+data class ExecutionContext(
+    val explicitUrls: Set<String> = emptySet(),
+    val autoAllowReadNetwork: Boolean = false,
+) {
+    val normalizedExplicitUrls: Set<String> by lazy {
+        explicitUrls.mapNotNullTo(linkedSetOf()) { raw ->
+            runCatching { validatePublicHttpsUrl(raw) }.getOrNull()
+        }
+    }
+
+    companion object {
+        val EMPTY = ExecutionContext()
+    }
+}
+
 /** Central authorization policy: plugins never call each other; the host decides from risk and state. */
 object RiskPolicy {
-    fun evaluate(descriptor: CapabilityDescriptor, enabled: Boolean): ExecutionDecision = when {
+    fun evaluate(descriptor: CapabilityDescriptor, enabled: Boolean): ExecutionDecision =
+        evaluate(descriptor, enabled, ExecutionContext.EMPTY, null)
+
+    fun evaluate(
+        descriptor: CapabilityDescriptor,
+        enabled: Boolean,
+        context: ExecutionContext,
+        targetUrl: String? = null,
+    ): ExecutionDecision = when {
         !enabled -> ExecutionDecision.DENY
         descriptor.riskLevel == RiskLevel.SAFE_LOCAL -> ExecutionDecision.AUTO_ALLOW
-        descriptor.riskLevel == RiskLevel.READ_NETWORK -> ExecutionDecision.REQUIRE_CONFIRM
+        descriptor.riskLevel == RiskLevel.READ_NETWORK -> {
+            if (context.autoAllowReadNetwork) {
+                ExecutionDecision.AUTO_ALLOW
+            } else if (descriptor.id == "web.fetch" && targetUrl != null) {
+                val normalizedTarget = runCatching { validatePublicHttpsUrl(targetUrl) }.getOrNull()
+                if (normalizedTarget != null && normalizedTarget in context.normalizedExplicitUrls) {
+                    ExecutionDecision.AUTO_ALLOW
+                } else {
+                    ExecutionDecision.REQUIRE_CONFIRM
+                }
+            } else {
+                ExecutionDecision.REQUIRE_CONFIRM
+            }
+        }
         else -> ExecutionDecision.REQUIRE_CONFIRM
     }
 
-    fun canAutoExecute(descriptor: CapabilityDescriptor, enabled: Boolean): Boolean =
-        evaluate(descriptor, enabled) == ExecutionDecision.AUTO_ALLOW
+    fun canAutoExecute(
+        descriptor: CapabilityDescriptor,
+        enabled: Boolean,
+        context: ExecutionContext = ExecutionContext.EMPTY,
+        targetUrl: String? = null,
+    ): Boolean = evaluate(descriptor, enabled, context, targetUrl) == ExecutionDecision.AUTO_ALLOW
 
     fun canRunConcurrently(descriptors: List<CapabilityDescriptor>): Boolean =
         descriptors.size > 1 && descriptors.all { it.readOnly && it.riskLevel != RiskLevel.MUTATING_EXTERNAL }

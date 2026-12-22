@@ -1,8 +1,10 @@
 package app.chatme.ui
 
 import app.chatme.core.CapabilityBudget
+import app.chatme.core.ExecutionContext
 import app.chatme.core.ExecutionDecision
 import app.chatme.core.RiskPolicy
+import app.chatme.core.extractPublicHttpsUrls
 import app.chatme.data.MessageEntity
 import app.chatme.data.Binding
 import app.chatme.data.ReplyRun
@@ -72,6 +74,7 @@ internal suspend fun executeToolBatch(
     requestApproval: suspend (ToolCall) -> Boolean,
     beforeExecute: suspend () -> Unit = {},
     onExecuteStart: suspend (List<ToolCall>) -> Unit = {},
+    executionContext: () -> ExecutionContext = { ExecutionContext.EMPTY },
 ): ToolBatchOutcome {
     val results = arrayOfNulls<ToolResult>(calls.size)
     val toExecute = mutableListOf<Pair<Int, ToolCall>>()
@@ -93,7 +96,7 @@ internal suspend fun executeToolBatch(
             continue
         }
         plannedSteps++
-        when (RiskPolicy.evaluate(call.definition.descriptor, enabled = true)) {
+        when (RiskPolicy.evaluate(call.definition.descriptor, enabled = true, context = executionContext(), targetUrl = call.targetUrl)) {
             ExecutionDecision.AUTO_ALLOW -> toExecute += index to call
             ExecutionDecision.REQUIRE_CONFIRM -> {
                 val approved = requestApproval(call)
@@ -268,6 +271,10 @@ internal class ChatPipeline(
         val reply = checkNotNull(pending.assistant)
         val sessionKey = pending.run.session
         val initialSteps = target.initialSteps
+        val explicitUrls = linkedSetOf<String>().apply {
+            val latestUserText = target.turns.lastOrNull { it.role == "user" }?.text.orEmpty()
+            addAll(extractPublicHttpsUrls(latestUserText, limit = 16))
+        }
         val rounds = mutableListOf<ToolRound>()
         val checkpoints = Mutex()
         fun buildTrace(runningCalls: List<ToolCall> = emptyList()): String {
@@ -421,6 +428,7 @@ internal class ChatPipeline(
                             break
                         }
                         completedSteps++
+                        steered.forEach { explicitUrls.addAll(extractPublicHttpsUrls(it, limit = 16)) }
                         rounds += ToolRound(entries = emptyList(), text = text, steeredTexts = steered)
                         val trace = buildTrace()
                         pending.assistant = (pending.assistant ?: reply).copy(toolTrace = trace)
@@ -478,9 +486,18 @@ internal class ChatPipeline(
                             publish(sessionKey, pending.run.visible, null)
                             saveCheckpoint()
                         },
+                        executionContext = {
+                            ExecutionContext(
+                                explicitUrls = explicitUrls.toSet(),
+                                autoAllowReadNetwork = target.autoAllowReadNetwork,
+                            )
+                        },
                     )
                     ensureActive()
                     val steeredAfterBatch = pending.run.steers.drain()
+                    if (steeredAfterBatch.isNotEmpty()) {
+                        steeredAfterBatch.forEach { explicitUrls.addAll(extractPublicHttpsUrls(it, limit = 16)) }
+                    }
                     if (outcome.allBudgetBlocked && budgetWarned) {
                         if (steeredAfterBatch.isNotEmpty()) {
                             pending.run.loopStatus.value = pending.run.loopStatus.value.copy(queuedSteers = 0)

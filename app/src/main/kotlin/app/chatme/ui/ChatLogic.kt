@@ -92,6 +92,7 @@ internal data class ChatPlan(
     val directSkills: SkillSelection? = null,
     val skillCatalog: app.chatme.core.SkillCatalog = app.chatme.core.SkillCatalog(emptyList()),
     val dynamicSkillSlot: DynamicSkillSlot? = null,
+    val autoAllowReadNetwork: Boolean = false,
 ) {
     fun turnsForRound(): List<ChatTurn> = dynamicSkillSlot?.applyDynamicTo(turns) ?: turns
 }

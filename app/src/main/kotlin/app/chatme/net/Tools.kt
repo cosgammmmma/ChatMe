@@ -45,7 +45,11 @@ internal data class ToolDefinition(
 }
 
 /** Preparation is pure. Capture only validated immutable inputs for the approved operation. */
-internal class PreparedTool(val preview: String, val execute: suspend () -> String)
+internal class PreparedTool(
+    val preview: String,
+    val targetUrl: String? = null,
+    val execute: suspend () -> String,
+)
 internal class LocalTool(val definition: ToolDefinition, val bind: (suspend () -> LocalTool?)? = null,
                          val prepare: (Json.Obj) -> PreparedTool) {
     private val invalidated = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -153,6 +157,7 @@ class ToolCall internal constructor(
     private val prepared: PreparedTool,
 ) {
     val preview get() = prepared.preview
+    internal val targetUrl get() = prepared.targetUrl
     private val consumed = java.util.concurrent.atomic.AtomicBoolean()
 
     internal suspend fun execute(approved: Boolean): ToolResult = withContext(Dispatchers.Default) {

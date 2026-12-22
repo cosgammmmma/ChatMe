@@ -73,4 +73,40 @@ class CapabilityTest {
         assertEquals(ExecutionDecision.AUTO_ALLOW, RiskPolicy.evaluate(safeTool, enabled = true))
         assertEquals(ExecutionDecision.DENY, RiskPolicy.evaluate(webFetch, enabled = false))
     }
+
+    private fun testUrl(host: String, path: String) = "https://$host$path"
+
+    @Test fun executionContextAllowsExactExplicitUrlAndNeverMutating() {
+        val webFetch = netTool.copy(id = "web.fetch", defaultEnabled = true, readOnly = true)
+        val webSearch = netTool.copy(id = "web.search", defaultEnabled = true, readOnly = true)
+        val exact = testUrl("example.com", "/guide?v=1")
+        val ctx = ExecutionContext(explicitUrls = setOf("$exact#top"))
+
+        assertEquals(
+            ExecutionDecision.AUTO_ALLOW,
+            RiskPolicy.evaluate(webFetch, enabled = true, context = ctx, targetUrl = exact),
+        )
+        assertEquals(
+            ExecutionDecision.REQUIRE_CONFIRM,
+            RiskPolicy.evaluate(webFetch, enabled = true, context = ctx, targetUrl = testUrl("example.com", "/other?v=1")),
+        )
+        assertEquals(
+            ExecutionDecision.REQUIRE_CONFIRM,
+            RiskPolicy.evaluate(webFetch, enabled = true, context = ctx, targetUrl = testUrl("example.com", "/guide?v=2")),
+        )
+        assertEquals(
+            ExecutionDecision.REQUIRE_CONFIRM,
+            RiskPolicy.evaluate(webFetch, enabled = true, context = ctx, targetUrl = testUrl("evil.example.com", "/guide?v=1")),
+        )
+        assertEquals(
+            ExecutionDecision.REQUIRE_CONFIRM,
+            RiskPolicy.evaluate(webSearch, enabled = true, context = ctx, targetUrl = exact),
+        )
+
+        val autoCtx = ExecutionContext(autoAllowReadNetwork = true)
+        assertEquals(ExecutionDecision.AUTO_ALLOW, RiskPolicy.evaluate(webFetch, enabled = true, context = autoCtx))
+        assertEquals(ExecutionDecision.AUTO_ALLOW, RiskPolicy.evaluate(webSearch, enabled = true, context = autoCtx))
+        assertEquals(ExecutionDecision.REQUIRE_CONFIRM, RiskPolicy.evaluate(mutatingTool, enabled = true, context = autoCtx))
+        assertEquals(ExecutionDecision.DENY, RiskPolicy.evaluate(webFetch, enabled = false, context = autoCtx))
+    }
 }
