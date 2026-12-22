@@ -59,6 +59,7 @@ class ChatViewModel internal constructor(
     private val skillAccess: SkillAccess? = null,
     skillManager: app.chatme.skills.SkillManager? = null,
     private val createActivateSkillTool: ((app.chatme.core.SkillActivator) -> app.chatme.net.LocalTool?)? = null,
+    private val createUpsertChecklistTool: ((app.chatme.core.ChecklistArtifactStore) -> app.chatme.net.LocalTool?)? = null,
 ) : ViewModel() {
     constructor(app: ChatMeApp) : this(app.db, ProviderAdapter(app.db, app.api, app.keys::get), {
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
@@ -67,7 +68,8 @@ class ChatViewModel internal constructor(
         tools = app.capabilities.tools,
         skillAccess = SkillAccess(app.skills.state),
         skillManager = app.skills,
-        createActivateSkillTool = app.capabilities::createActivateSkillTool)
+        createActivateSkillTool = app.capabilities::createActivateSkillTool,
+        createUpsertChecklistTool = app.capabilities::createUpsertChecklistTool)
 
     private val _state = MutableStateFlow(ChatState(enabledTools = tools.defaultEnabledIds, restoreEpoch = db.admission.restored.value))
     private val catalogState = MutableStateFlow<CatalogSnapshot?>(null)
@@ -102,7 +104,7 @@ class ChatViewModel internal constructor(
     internal val hostModels = HostModelService(db, adapter, state, skillAccess)
     internal val backup = BackupController(db, _state, skillManager)
     private val requests = ChatRequests(streamer, db, tools, adapter, pickedDir, _state, skillAccess,
-        SessionController.sessionProjection(db.admission), createActivateSkillTool)
+        SessionController.sessionProjection(db.admission), createActivateSkillTool, createUpsertChecklistTool)
 
     init {
         if (skillAccess != null) viewModelScope.launch {

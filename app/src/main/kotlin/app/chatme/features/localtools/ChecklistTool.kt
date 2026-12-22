@@ -1,5 +1,9 @@
 package app.chatme.features.localtools
 
+import app.chatme.core.ChecklistArtifactItem
+import app.chatme.core.ChecklistArtifactStore
+import app.chatme.core.ChecklistArtifactUpsertRequest
+import app.chatme.core.Json
 import app.chatme.core.LocalChecklistEngine
 import app.chatme.core.RiskLevel
 import app.chatme.net.LocalTool
@@ -18,4 +22,66 @@ internal val checklistTool: LocalTool = LocalTool(
 ) { args ->
     val prepared = LocalChecklistEngine.prepare(args)
     PreparedTool(prepared.preview) { prepared.execute() }
+}
+
+private val upsertChecklistDefinition = ToolDefinition(
+    id = "local.checklist.upsert",
+    name = "upsert_checklist",
+    label = "更新待办清单卡片",
+    description = "在当前会话中创建或原地更新可勾选的待办清单卡片（保留用户已勾选状态并递增版本号；支持区分通知要求 required 与额外建议 extra）。",
+    schema = """{"type":"object","properties":{"artifact_id":{"type":"string"},"title":{"type":"string"},"replace_all":{"type":"boolean"},"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"done":{"type":"boolean"},"category":{"type":"string","enum":["required","extra"]},"priority":{"type":"string","enum":["high","normal","low"]},"due":{"type":"string"}},"required":["text"]}}},"required":["title","items"]}""",
+    riskLevel = RiskLevel.SAFE_LOCAL,
+    defaultEnabled = true,
+    readOnly = false,
+)
+
+internal fun upsertChecklistTool(store: ChecklistArtifactStore): LocalTool = LocalTool(upsertChecklistDefinition) { args ->
+    val allowed = setOf("artifact_id", "title", "items", "replace_all")
+    require(args.map.keys.all { it in allowed }) { "upsert_checklist 包含未知参数" }
+    val artifactId = (args.map["artifact_id"] as? Json.Str)?.value?.trim()?.takeIf { it.isNotEmpty() }
+        ?: ChecklistArtifactUpsertRequest.DEFAULT_ARTIFACT_ID
+    val title = (args.map["title"] as? Json.Str)?.value?.trim()?.takeIf { it.isNotEmpty() }
+        ?: throw IllegalArgumentException("title 不能为空")
+    val replaceAll = (args.map["replace_all"] as? Json.Bool)?.value ?: false
+    val rawItems = args.map["items"] as? Json.Arr ?: throw IllegalArgumentException("items 必须为数组")
+    val parsedItems = rawItems.items.mapIndexed { idx, node ->
+        when (node) {
+            is Json.Str -> {
+                val text = node.value.trim()
+                require(text.isNotEmpty()) { "清单项文本不能为空" }
+                ChecklistArtifactItem(id = "item-${idx + 1}", text = text)
+            }
+            is Json.Obj -> {
+                val text = (node.map["text"] as? Json.Str)?.value?.trim()
+                    ?: throw IllegalArgumentException("清单项缺少 text")
+                require(text.isNotEmpty()) { "清单项文本不能为空" }
+                val done = (node.map["done"] as? Json.Bool)?.value ?: false
+                val category = (node.map["category"] as? Json.Str)?.value?.trim()?.lowercase()
+                    ?: ChecklistArtifactItem.CATEGORY_REQUIRED
+                val priority = (node.map["priority"] as? Json.Str)?.value?.trim()?.lowercase() ?: "normal"
+                val due = (node.map["due"] as? Json.Str)?.value?.trim()?.takeIf { it.isNotEmpty() }?.take(40)
+                ChecklistArtifactItem(
+                    id = "item-${idx + 1}",
+                    text = text.take(ChecklistArtifactItem.MAX_ITEM_TEXT_CHARS),
+                    done = done,
+                    category = category,
+                    priority = priority,
+                    due = due,
+                )
+            }
+            else -> throw IllegalArgumentException("items 中的每一项必须为字符串或对象")
+        }
+    }
+    val request = ChecklistArtifactUpsertRequest(
+        artifactId = artifactId,
+        title = title,
+        items = parsedItems,
+        replaceAll = replaceAll,
+    )
+    PreparedTool("更新清单卡片：$title（${parsedItems.size} 项）") {
+        val saved = store.upsert(request)
+        val safeTitle = saved.title.replace("\\", "\\\\").replace("\"", "\\\"")
+        val safeId = saved.artifactId.replace("\\", "\\\\").replace("\"", "\\\"")
+        """{"artifact_id":"$safeId","title":"$safeTitle","version":${saved.version},"total":${saved.payload.items.size},"done":${saved.payload.doneCount}}"""
+    }
 }

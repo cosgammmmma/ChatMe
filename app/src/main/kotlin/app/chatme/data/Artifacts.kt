@@ -1,5 +1,9 @@
 package app.chatme.data
 
+import app.chatme.core.ChecklistArtifactMerge
+import app.chatme.core.ChecklistArtifactPayload
+import app.chatme.core.ChecklistArtifactSnapshot
+import app.chatme.core.ChecklistArtifactUpsertRequest
 import app.chatme.core.Json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -31,6 +35,78 @@ internal suspend fun upsertArtifact(db: AppDb, epoch: Long, row: ArtifactEntity)
                 db.artifacts().upsert(row)
                 row
             }
+        }
+    }
+}
+
+internal suspend fun upsertChecklistArtifact(
+    db: AppDb,
+    epoch: Long,
+    conversationId: String,
+    replyId: String?,
+    request: ChecklistArtifactUpsertRequest,
+    now: Long = System.currentTimeMillis(),
+): ChecklistArtifactSnapshot = db.admission.write(epoch) {
+    withContext(Dispatchers.IO + NonCancellable) {
+        db.admission.writes.withLock {
+            check(db.chat().conversation(conversationId) != null) { "会话已不存在，无法更新清单" }
+            val currentRow = db.artifacts().get(conversationId, request.artifactId)
+            val existing = currentRow?.takeIf { it.type == ARTIFACT_TYPE_CHECKLIST }?.let { row ->
+                runCatching {
+                    ChecklistArtifactSnapshot(
+                        artifactId = row.artifactId,
+                        title = row.title,
+                        version = row.version,
+                        payload = ChecklistArtifactPayload.parse(row.payloadJson),
+                    )
+                }.getOrNull()
+            }
+            val merged = ChecklistArtifactMerge.merge(existing, request)
+            val nextRow = ArtifactEntity(
+                conversationId = conversationId,
+                artifactId = merged.artifactId,
+                type = ARTIFACT_TYPE_CHECKLIST,
+                title = merged.title,
+                version = merged.version,
+                payloadJson = merged.payload.toJson(),
+                sourceReplyId = replyId ?: currentRow?.sourceReplyId,
+                updatedAt = now,
+            )
+            validateArtifactEntity(nextRow)
+            db.artifacts().upsert(nextRow)
+            merged
+        }
+    }
+}
+
+internal suspend fun toggleChecklistArtifactItem(
+    db: AppDb,
+    epoch: Long,
+    conversationId: String,
+    artifactId: String,
+    itemId: String,
+    now: Long = System.currentTimeMillis(),
+): ChecklistArtifactSnapshot = db.admission.write(epoch) {
+    withContext(Dispatchers.IO + NonCancellable) {
+        db.admission.writes.withLock {
+            check(db.chat().conversation(conversationId) != null) { "会话已不存在" }
+            val currentRow = checkNotNull(db.artifacts().get(conversationId, artifactId)) { "清单卡片已不存在" }
+            check(currentRow.type == ARTIFACT_TYPE_CHECKLIST) { "目标产物不是清单类型" }
+            val existing = ChecklistArtifactSnapshot(
+                artifactId = currentRow.artifactId,
+                title = currentRow.title,
+                version = currentRow.version,
+                payload = ChecklistArtifactPayload.parse(currentRow.payloadJson),
+            )
+            val toggled = ChecklistArtifactMerge.toggleItem(existing, itemId)
+            val nextRow = currentRow.copy(
+                version = toggled.version,
+                payloadJson = toggled.payload.toJson(),
+                updatedAt = now,
+            )
+            validateArtifactEntity(nextRow)
+            db.artifacts().upsert(nextRow)
+            toggled
         }
     }
 }

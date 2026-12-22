@@ -3,6 +3,7 @@ package app.chatme.capability
 import app.chatme.core.CapabilityDescriptor
 import app.chatme.core.CapabilityKind
 import app.chatme.core.CapabilityRegistry
+import app.chatme.core.ChecklistArtifactStore
 import app.chatme.core.SkillActivator
 import app.chatme.net.LocalTool
 import app.chatme.net.ToolRegistry
@@ -16,6 +17,7 @@ internal class CapabilityPlugin(
     tools: List<LocalTool>,
     val skills: List<BuiltInSkillSpec> = emptyList(),
     val activateSkillFactory: ((SkillActivator) -> LocalTool)? = null,
+    val upsertChecklistFactory: ((ChecklistArtifactStore) -> LocalTool)? = null,
 ) {
     val tools = tools.toList()
 
@@ -36,6 +38,7 @@ internal class CapabilityHost(
     val specs = plugins.flatMap { it.skills }
     private val staticDescriptors: List<CapabilityDescriptor>
     private val activateSkillFactory: ((SkillActivator) -> LocalTool)?
+    private val upsertChecklistFactory: ((ChecklistArtifactStore) -> LocalTool)?
     val capabilities get() = CapabilityRegistry(staticDescriptors + skillDescriptors())
 
     init {
@@ -45,6 +48,8 @@ internal class CapabilityHost(
         val entries = mutableListOf<LocalTool>()
         var skillFactory: ((SkillActivator) -> LocalTool)? = null
         var skillFactoryOwner: String? = null
+        var checklistFactory: ((ChecklistArtifactStore) -> LocalTool)? = null
+        var checklistFactoryOwner: String? = null
 
         plugins.forEachIndexed { index, plugin ->
             pluginIds.claim("插件 ID", plugin.id, "plugins[$index]")
@@ -70,6 +75,17 @@ internal class CapabilityHost(
                 skillFactory = factory
                 skillFactoryOwner = plugin.id
             }
+            plugin.upsertChecklistFactory?.let { factory ->
+                require(checklistFactory == null) { "清单产物工具工厂重复：$checklistFactoryOwner 与 ${plugin.id}" }
+                val probe = factory(ChecklistArtifactStore { error("probe only") })
+                val def = probe.definition
+                val owner = "${plugin.id}.upsertChecklistFactory (${def.id})"
+                require(!def.id.startsWith("skill.")) { "工具不能使用 skill. 前缀：$owner" }
+                capabilityIds.claim("能力 ID", def.id, owner)
+                names.claim("协议名", def.name, owner)
+                checklistFactory = factory
+                checklistFactoryOwner = plugin.id
+            }
         }
         nonToolDescriptors.forEachIndexed { index, descriptor ->
             require(descriptor.kind != CapabilityKind.TOOL) { "工具必须由插件提供：${descriptor.id}" }
@@ -79,9 +95,12 @@ internal class CapabilityHost(
         fields = tools.definitions.map { ToolSettingField(it.id, it.label, it.description) }
         staticDescriptors = tools.definitions.map { it.descriptor } + nonToolDescriptors
         activateSkillFactory = skillFactory
+        upsertChecklistFactory = checklistFactory
     }
 
     fun createActivateSkillTool(activator: SkillActivator): LocalTool? = activateSkillFactory?.invoke(activator)
+
+    fun createUpsertChecklistTool(store: ChecklistArtifactStore): LocalTool? = upsertChecklistFactory?.invoke(store)
 }
 
 private fun MutableMap<String, String>.claim(field: String, key: String, owner: String) {

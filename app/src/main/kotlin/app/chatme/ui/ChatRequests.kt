@@ -42,6 +42,7 @@ internal class ChatRequests(
     private val skillAccess: SkillAccess?,
     private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
     private val createActivateSkillTool: ((app.chatme.core.SkillActivator) -> app.chatme.net.LocalTool?)? = null,
+    private val createUpsertChecklistTool: ((app.chatme.core.ChecklistArtifactStore) -> app.chatme.net.LocalTool?)? = null,
 ) {
     private fun notice(session: String, text: String) = state.update {
         if (it.sessionKey == session) it.copy(notice = text) else it
@@ -129,6 +130,7 @@ internal class ChatRequests(
     }
 
     private suspend fun SendTarget.prepareHistory(
+        conversationId: String, replyId: String, epoch: Long,
         enabledTools: Set<String>, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
         skills: SkillSelection?, text: String? = null, files: List<PendingFile> = emptyList(),
     ) = withContext(Dispatchers.IO) {
@@ -143,6 +145,15 @@ internal class ChatRequests(
             if (activateTool != null) {
                 val withActivate = plan.copy(tools = plan.tools.withExtraTool(activateTool))
                 plan = withActivate.copy(params = params.copy(maxTokens = withActivate.roundBudget(binding.provider.kind, emptyList())))
+            }
+        }
+        if ("local.checklist" in enabledTools && createUpsertChecklistTool != null) {
+            val upsertTool = createUpsertChecklistTool.invoke { req ->
+                app.chatme.data.upsertChecklistArtifact(db, epoch, conversationId, replyId, req)
+            }
+            if (upsertTool != null) {
+                val withUpsert = plan.copy(tools = plan.tools.withExtraTool(upsertTool))
+                plan = withUpsert.copy(params = params.copy(maxTokens = withUpsert.roundBudget(binding.provider.kind, emptyList())))
             }
         }
         validateRequest(plan.turns, pickedDir)
@@ -230,7 +241,7 @@ internal class ChatRequests(
             }
             val requestPath = ancestorPath + newUser
             val requestAttachments = ancestorAttachments + clonedAttachments
-            val prepared = sendTarget.prepareHistory(enabled, confirmed, requestPath, requestAttachments, snapshot.skillSelection)
+            val prepared = sendTarget.prepareHistory(id, run.replyId, epoch, enabled, confirmed, requestPath, requestAttachments, snapshot.skillSelection)
             val newPath = requestPath + newReply
             val change = ReplyCreation(newReply, newUser, newPath.map { it.id }, clonedAttachments)
             PreparedReply(sendTarget.binding, prepared, { change }) {
@@ -280,7 +291,7 @@ internal class ChatRequests(
                 ?: error("找不到对应的提问消息")
             val userPath = resolveBranchPath(allMessages, userMsg.id)
             val pathAttachments = branchAttachments(userPath, allAttachments)
-            val prepared = sendTarget.prepareHistory(enabled, confirmed, userPath, pathAttachments, snapshot.skillSelection)
+            val prepared = sendTarget.prepareHistory(id, run.replyId, epoch, enabled, confirmed, userPath, pathAttachments, snapshot.skillSelection)
             val now = System.currentTimeMillis()
             val newReply = MessageEntity(
                 run.replyId, id, userMsg.id, "assistant", "", now, true, "streaming",
@@ -368,7 +379,7 @@ internal class ChatRequests(
             }
             val allAttachments = db.chat().attachments(id)
             val currentAttachments = branchAttachments(currentPath, allAttachments)
-            val prepared = sendTarget.prepareHistory(enabled, confirmed, currentPath, currentAttachments,
+            val prepared = sendTarget.prepareHistory(id, run.replyId, epoch, enabled, confirmed, currentPath, currentAttachments,
                 snapshot.skillSelection, userText, currentFiles)
             val user = MessageEntity(UUID.randomUUID().toString(), id, currentPath.lastOrNull()?.id, "user", userText, now, true)
             val reply = MessageEntity(

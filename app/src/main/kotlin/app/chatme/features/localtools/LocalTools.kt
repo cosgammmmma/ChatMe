@@ -12,6 +12,7 @@ import java.time.Clock
 internal fun localToolsPlugin(clock: Clock = Clock.systemDefaultZone()): CapabilityPlugin = CapabilityPlugin(
     "localtools",
     listOf(calculator, unitConverter, createDateTimeTool(clock), checklistTool),
+    upsertChecklistFactory = ::upsertChecklistTool,
 )
 
 internal val calculator = LocalTool(
