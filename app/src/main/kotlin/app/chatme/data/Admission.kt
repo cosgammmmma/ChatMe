@@ -23,12 +23,39 @@ data class LoopStatus(
     val completedSteps: Int = 0,
     val maxSteps: Int = 12,
     val queuedSteers: Int = 0,
+    val queuedSteerAttachments: Int = 0,
 )
+
+internal data class SteerAttachment(
+    val name: String,
+    val mime: String,
+    val localPath: String,
+    val documentText: String = "",
+    val renderedImages: List<String> = emptyList(),
+    val draftDocumentJson: String? = null,
+    val sizeBytes: Long = 0L,
+) {
+    val allLocalPaths: List<String>
+        get() = buildList {
+            add(localPath)
+            addAll(renderedImages)
+        }
+}
+
+internal data class SteerInput(
+    val text: String = "",
+    val attachments: List<SteerAttachment> = emptyList(),
+) {
+    val hasContent: Boolean get() = text.isNotBlank() || attachments.isNotEmpty()
+    val totalAttachmentBytes: Long get() = attachments.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+}
 
 enum class SteerEnqueueStatus {
     ACCEPTED,
     EMPTY,
     TOO_LONG,
+    TOO_MANY_ATTACHMENTS,
+    ATTACHMENTS_TOO_LARGE,
     QUEUE_FULL,
     CLOSED,
     SESSION_MISMATCH,
@@ -49,31 +76,57 @@ internal class PendingSteerQueue(
     val session: String,
     private val maxChars: Int = MAX_STEER_CHARS,
     private val maxQueued: Int = MAX_QUEUED_STEERS,
+    private val maxQueuedAttachments: Int = MAX_QUEUED_ATTACHMENTS,
+    private val maxQueuedAttachmentBytes: Long = MAX_QUEUED_ATTACHMENT_BYTES,
 ) {
     private val lock = Any()
-    private val items = ArrayDeque<String>()
+    private val items = ArrayDeque<SteerInput>()
     private var closed = false
 
     val queuedCount: Int
         get() = synchronized(lock) { items.size }
 
+    val queuedAttachmentCount: Int
+        get() = synchronized(lock) { items.sumOf { it.attachments.size } }
+
     val isClosed: Boolean
         get() = synchronized(lock) { closed }
 
-    fun enqueue(expectedSession: String, raw: String): SteerEnqueueResult {
+    fun activeAttachmentPaths(): Set<String> = synchronized(lock) {
+        if (items.isEmpty()) return emptySet()
+        val out = LinkedHashSet<String>()
+        items.forEach { item ->
+            item.attachments.forEach { attachment -> out.addAll(attachment.allLocalPaths) }
+        }
+        out
+    }
+
+    fun enqueue(expectedSession: String, raw: String): SteerEnqueueResult =
+        enqueue(expectedSession, SteerInput(text = raw))
+
+    fun enqueue(expectedSession: String, input: SteerInput): SteerEnqueueResult {
         if (expectedSession != session) return SteerEnqueueResult(SteerEnqueueStatus.SESSION_MISMATCH)
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return SteerEnqueueResult(SteerEnqueueStatus.EMPTY)
+        val trimmed = input.text.trim()
+        val files = input.attachments
+        if (trimmed.isEmpty() && files.isEmpty()) return SteerEnqueueResult(SteerEnqueueStatus.EMPTY)
         if (trimmed.length > maxChars) return SteerEnqueueResult(SteerEnqueueStatus.TOO_LONG)
         synchronized(lock) {
             if (closed) return SteerEnqueueResult(SteerEnqueueStatus.CLOSED)
             if (items.size >= maxQueued) return SteerEnqueueResult(SteerEnqueueStatus.QUEUE_FULL, items.size)
-            items.addLast(trimmed)
+            val nextAttachments = items.sumOf { it.attachments.size } + files.size
+            if (nextAttachments > maxQueuedAttachments) {
+                return SteerEnqueueResult(SteerEnqueueStatus.TOO_MANY_ATTACHMENTS, items.size)
+            }
+            val nextBytes = items.sumOf { it.totalAttachmentBytes } + input.totalAttachmentBytes
+            if (nextBytes > maxQueuedAttachmentBytes) {
+                return SteerEnqueueResult(SteerEnqueueStatus.ATTACHMENTS_TOO_LARGE, items.size)
+            }
+            items.addLast(SteerInput(text = trimmed, attachments = files))
             return SteerEnqueueResult(SteerEnqueueStatus.ACCEPTED, items.size)
         }
     }
 
-    fun drain(): List<String> = synchronized(lock) {
+    fun drain(): List<SteerInput> = synchronized(lock) {
         if (items.isEmpty()) return emptyList()
         val out = items.toList()
         items.clear()
@@ -86,7 +139,7 @@ internal class PendingSteerQueue(
     }
 
     /** Atomically closes the queue and returns any unconsumed items exactly once. */
-    fun closeAndDrain(): List<String> = synchronized(lock) {
+    fun closeAndDrain(): List<SteerInput> = synchronized(lock) {
         closed = true
         if (items.isEmpty()) return emptyList()
         val out = items.toList()
@@ -97,6 +150,8 @@ internal class PendingSteerQueue(
     companion object {
         const val MAX_STEER_CHARS = 2000
         const val MAX_QUEUED_STEERS = 5
+        const val MAX_QUEUED_ATTACHMENTS = 6
+        const val MAX_QUEUED_ATTACHMENT_BYTES = 16L * 1024 * 1024
     }
 }
 
@@ -107,10 +162,16 @@ internal class ReplyRun(val session: String, val leaf: String?, val job: Job) {
     val loopStatus = MutableStateFlow(LoopStatus())
     val steers = PendingSteerQueue(session)
 
-    fun enqueueSteer(expectedSession: String, raw: String): SteerEnqueueResult {
-        val result = steers.enqueue(expectedSession, raw)
+    fun enqueueSteer(expectedSession: String, raw: String): SteerEnqueueResult =
+        enqueueSteer(expectedSession, SteerInput(text = raw))
+
+    fun enqueueSteer(expectedSession: String, input: SteerInput): SteerEnqueueResult {
+        val result = steers.enqueue(expectedSession, input)
         if (result.accepted) {
-            loopStatus.value = loopStatus.value.copy(queuedSteers = result.queuedCount)
+            loopStatus.value = loopStatus.value.copy(
+                queuedSteers = result.queuedCount,
+                queuedSteerAttachments = steers.queuedAttachmentCount,
+            )
         }
         return result
     }

@@ -564,8 +564,8 @@ internal class SessionController(
             }
         }
 
-        fun unconsumedSteerProjection(db: AppDb): (String, List<String>) -> Unit = { id, items ->
-            val merged = items.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+        fun unconsumedSteerProjection(db: AppDb): (String, List<app.chatme.data.SteerInput>) -> Unit = { id, items ->
+            val merged = items.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
             if (merged.isNotEmpty() && id !in db.admission.deleted) {
                 var persistedDraft: PendingDraft? = null
                 val epoch = db.admission.restored.value

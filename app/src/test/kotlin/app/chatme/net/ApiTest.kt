@@ -695,6 +695,78 @@ class ApiTest {
             }
         }
     }
+
+    @Test
+    fun multimodalSteerRoundEncodesImagesAcrossAllThreeProtocolsAndTokenBudget() = runBlocking {
+        val img = File.createTempFile("steer-img-", ".png").apply {
+            writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+            deleteOnExit()
+        }
+        val tools = catalogTools.select(setOf("calculator"))
+        val calcCall = tools.parse("c1", "calculator", Json.parse("""{"a":"2","op":"+","b":"3"}""") as Json.Obj)
+        val calcResult = calcCall.execute(true)
+        val chatImg = ChatImage(img.absolutePath, "image/png")
+        val toolWithImage = ToolRound(
+            entries = listOf(ToolCallEntry(calcResult, "sig-1")),
+            text = "已计算",
+            steeredTexts = listOf("结合这张截图看看"),
+            steeredImages = listOf(chatImg),
+        )
+        val imageOnlySteer = ToolRound(
+            entries = emptyList(),
+            text = "第一段总结",
+            steeredTexts = emptyList(),
+            steeredImages = listOf(chatImg),
+        )
+        val textOnlyTokens = toolTokens(PROVIDER_OPENAI, tools, listOf(ToolRound(entries = listOf(ToolCallEntry(calcResult, "sig-1")), text = "已计算", steeredTexts = listOf("结合这张截图看看"))))
+        val multiTokens = toolTokens(PROVIDER_OPENAI, tools, listOf(toolWithImage))
+        assertTrue(multiTokens >= textOnlyTokens + 1024L)
+
+        for (kind in listOf(PROVIDER_OPENAI, PROVIDER_ANTHROPIC, PROVIDER_GEMINI)) MockWebServer().use { server ->
+            val api = Api()
+            val turns = listOf(ChatTurn("system", "rules"), ChatTurn("user", "start"))
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
+            api.streamChat(
+                server.loopback("/v1"), { it("test") }, "model", turns, kind = kind,
+                options = ChatOptions(tools = tools, rounds = listOf(toolWithImage, imageOnlySteer)),
+            ) {}
+            val req = (Json.parse(server.takeRequest().body.readUtf8(), uniqueKeys = true) as Json.Obj).map
+            val key = if (kind == PROVIDER_GEMINI) "contents" else "messages"
+            val messages = (req.getValue(key) as Json.Arr).items.map { it as Json.Obj }
+            val roles = messages.map { (it.map.getValue("role") as Json.Str).value }
+            when (kind) {
+                PROVIDER_OPENAI -> {
+                    assertEquals(listOf("system", "user", "assistant", "tool", "user", "assistant", "user"), roles)
+                    val u1Parts = (messages[4].map.getValue("content") as Json.Arr).items.map { it as Json.Obj }
+                    assertEquals(Json.Str("text"), u1Parts[0].map["type"])
+                    assertEquals(Json.Str("结合这张截图看看"), u1Parts[0].map["text"])
+                    assertEquals(Json.Str("image_url"), u1Parts[1].map["type"])
+                    val url1 = ((u1Parts[1].map["image_url"] as Json.Obj).map["url"] as Json.Str).value
+                    assertTrue(url1.startsWith("data:image/png;base64,"))
+                    val u2Parts = (messages[6].map.getValue("content") as Json.Arr).items.map { it as Json.Obj }
+                    assertEquals(Json.Str("image_url"), u2Parts[1].map["type"])
+                }
+                PROVIDER_ANTHROPIC -> {
+                    assertEquals(listOf("user", "assistant", "user", "assistant", "user"), roles)
+                    val u1Blocks = (messages[2].map.getValue("content") as Json.Arr).items.map { it as Json.Obj }
+                    assertEquals(listOf("tool_result", "image", "text"), u1Blocks.map { (it.map["type"] as Json.Str).value })
+                    val u2Blocks = (messages[4].map.getValue("content") as Json.Arr).items.map { it as Json.Obj }
+                    assertEquals(listOf("image"), u2Blocks.map { (it.map["type"] as Json.Str).value })
+                }
+                PROVIDER_GEMINI -> {
+                    assertEquals(listOf("user", "model", "user", "model", "user"), roles)
+                    val u1Parts = (messages[2].map.getValue("parts") as Json.Arr).items.map { it as Json.Obj }
+                    assertEquals(3, u1Parts.size)
+                    assertTrue("functionResponse" in u1Parts[0].map)
+                    assertEquals(Json.Str("结合这张截图看看"), u1Parts[1].map["text"])
+                    assertTrue("inlineData" in u1Parts[2].map)
+                    val u2Parts = (messages[4].map.getValue("parts") as Json.Arr).items.map { it as Json.Obj }
+                    assertEquals(1, u2Parts.size)
+                    assertTrue("inlineData" in u2Parts[0].map)
+                }
+            }
+        }
+    }
 }
 
 // A reverse lookup of the loopback address may return the PC name on Windows.

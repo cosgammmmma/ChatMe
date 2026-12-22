@@ -448,6 +448,14 @@ internal class ChatRequests(
                 notice(session, "补充指令过长（最多 ${app.chatme.data.PendingSteerQueue.MAX_STEER_CHARS} 字）")
                 false
             }
+            app.chatme.data.SteerEnqueueStatus.TOO_MANY_ATTACHMENTS -> {
+                notice(session, "待吸收附件过多（最多 ${app.chatme.data.PendingSteerQueue.MAX_QUEUED_ATTACHMENTS} 个）")
+                false
+            }
+            app.chatme.data.SteerEnqueueStatus.ATTACHMENTS_TOO_LARGE -> {
+                notice(session, "待吸收附件总大小超过上限（最多 16 MiB）")
+                false
+            }
             app.chatme.data.SteerEnqueueStatus.QUEUE_FULL -> {
                 notice(session, "待吸收指令已满（最多 ${app.chatme.data.PendingSteerQueue.MAX_QUEUED_STEERS} 条），请稍候")
                 false

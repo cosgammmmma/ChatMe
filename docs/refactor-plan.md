@@ -363,7 +363,7 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 
 #### 4C · 运行中多模态柔和插话
 
-- [ ] **S4.7 扩展 `PendingSteerQueue` 与三协议多模态转向轮**：依赖 S4.6，高风险。改 `data/Admission.kt`、`net/ToolProtocol.kt`、`net/Api.kt`、`domain/ContextBuilder.kt`、`data/ToolHistory.kt`。升级队列元素为 `SteerInput(text, attachments)`（守住附件数与总字节预算）；三协议 `writeRounds` 与 `toolTokens` 支持多模态插话块并保持角色严格交替；`toolTrace` 仅存摘要，不落盘图片 base64。跑 `ApiTest`、`ChatLogicTest`、`ChatPipelineTest`、`ExportBackupTest`、`PackageBoundaryTest`。
+- [x] **S4.7 扩展 `PendingSteerQueue` 与三协议多模态转向轮**：依赖 S4.6，高风险。改 `data/Admission.kt`、`net/ToolProtocol.kt`、`net/Api.kt`、`domain/ContextBuilder.kt`、`data/ToolHistory.kt`。升级队列元素为 `SteerInput(text, attachments)`（守住附件数与总字节预算）；三协议 `writeRounds` 与 `toolTokens` 支持多模态插话块并保持角色严格交替；`toolTrace` 仅存摘要，不落盘图片 base64。跑 `ApiTest`、`ChatLogicTest`、`ChatPipelineTest`、`ExportBackupTest`、`PackageBoundaryTest`。
 - [ ] **S4.8 运行中附件解析、防误删引用与停机回填**：依赖 S4.7，高风险。改 `ui/ChatAttachments.kt`、`ui/ChatRequests.kt`、`ui/ChatViewModel.kt`、`ui/SessionController.kt`、`data/AttachmentFiles.kt`。允许活跃会话运行中选图/文档；复制与 `DocumentParser` 解析严格在锁外完成并核对视觉能力；队列附件纳入 `cleanupUnusedFiles` 活跃引用集合；停止/失败/撤销时连同文本与附件回填原会话草稿（已删会话安全清理孤儿文件）。跑 `ChatViewModelTest`、`DocumentIntegrationTest`、`ShareIntegrationTest`、`BackupRecoveryTest`、`PackageBoundaryTest`。
 - [ ] **S4.9 `ChatComposer` 与 `StepTraceCard` 多模态插话交互**：依赖 S4.8，中风险。改 `ui/ChatComposer.kt`、`ui/ChatScreen.kt`、`ui/StepTraceCard.kt`。解除运行中禁追加附件限制，提供独立插话附件条、移除、视觉拦截提示；排队芯片显示文本+附件数，吸收后在 `StepTraceCard` 展示 `[插话]` 及附件摘要；兼容四主题、横屏 `inline` 与 `ToolApprovalDialog`。跑 Debug 实测、`TravelsAppearanceTest`、`RestorePageTest`。
 

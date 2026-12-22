@@ -503,7 +503,7 @@ private class GeminiChatRequestBody(
     }
 }
 
-private fun streamBase64Image(file: File, sink: BufferedSink) {
+internal fun streamBase64Image(file: File, sink: BufferedSink) {
     if (!file.isFile) throw IOException("图片文件已不存在")
     val nonClosingSink = object : OutputStream() {
         override fun write(b: Int) { sink.writeByte(b) }

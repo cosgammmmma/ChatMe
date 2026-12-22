@@ -599,7 +599,7 @@ class ChatPipelineTest {
                 adapter = blockingTransport,
                 scope = this,
                 publish = { _, _, _ -> },
-                onUnconsumedSteers = { session, items -> unconsumedCalls += session to items },
+                onUnconsumedSteers = { session, items -> unconsumedCalls += session to items.map { it.text } },
             )
             assertTrue(start(pipeline))
             streamStarted.await()
@@ -617,6 +617,89 @@ class ChatPipelineTest {
             assertEquals(1, unconsumedCalls.size)
             assertEquals("s", unconsumedCalls.single().first)
             assertEquals(listOf("补充1", "补充2", "补充3", "补充4", "补充5"), unconsumedCalls.single().second)
+        }
+    }
+
+    @Test fun multimodalSteerFeedsImagesAndDocTextIntoContinuationAndKeepsBase64OutOfTrace(): Unit = runBlocking {
+        withTimeout(5000) {
+            val streamStarted = CompletableDeferred<Unit>()
+            val allowFinishRound1 = CompletableDeferred<Unit>()
+            var callCount = 0
+            val capturedRounds = mutableListOf<List<ToolRound>>()
+            val multiTransport = object : ModelTransport {
+                override suspend fun bind(id: String, ticket: Long) = binding
+                override suspend fun checkCurrent(binding: Binding, model: ModelEntity) = Unit
+                override suspend fun stream(
+                    binding: Binding, model: ModelEntity, messages: List<ChatTurn>, effort: String, options: ChatOptions,
+                    onUsage: (ChatUsage) -> Unit, onReasoningDelta: (String) -> Unit, onDelta: (String) -> Unit, beforeSend: () -> Unit,
+                ): String {
+                    callCount++
+                    capturedRounds += options.rounds
+                    beforeSend()
+                    return if (callCount == 1) {
+                        streamStarted.complete(Unit)
+                        allowFinishRound1.await()
+                        onDelta("第一段回答")
+                        "第一段回答"
+                    } else {
+                        onDelta("结合附件后的回答")
+                        "结合附件后的回答"
+                    }
+                }
+            }
+            val pipeline = ChatPipeline(store, multiTransport, this, { _, _, _ -> })
+            assertTrue(start(pipeline))
+            streamStarted.await()
+
+            val tooMany = List(7) { idx ->
+                app.chatme.data.SteerAttachment("p$idx.png", "image/png", "/tmp/p$idx.png", sizeBytes = 100)
+            }
+            assertEquals(
+                app.chatme.data.SteerEnqueueStatus.TOO_MANY_ATTACHMENTS,
+                pipeline.steer("s", app.chatme.data.SteerInput("太多", tooMany)).status,
+            )
+            val tooLarge = listOf(
+                app.chatme.data.SteerAttachment("huge.png", "image/png", "/tmp/huge.png", sizeBytes = 17L * 1024 * 1024),
+            )
+            assertEquals(
+                app.chatme.data.SteerEnqueueStatus.ATTACHMENTS_TOO_LARGE,
+                pipeline.steer("s", app.chatme.data.SteerInput("太大", tooLarge)).status,
+            )
+
+            val accepted = pipeline.steer(
+                "s",
+                app.chatme.data.SteerInput(
+                    text = "请对照这两份材料",
+                    attachments = listOf(
+                        app.chatme.data.SteerAttachment("shot.png", "image/png", "/tmp/shot.png", sizeBytes = 1024),
+                        app.chatme.data.SteerAttachment(
+                            name = "notice.pdf",
+                            mime = "application/pdf",
+                            localPath = "/tmp/notice.pdf",
+                            documentText = "周五前提交材料",
+                            sizeBytes = 2048,
+                        ),
+                    ),
+                ),
+            )
+            assertTrue(accepted.accepted)
+            assertEquals(2, store.admission.active.value?.loopStatus?.value?.queuedSteerAttachments)
+
+            allowFinishRound1.complete(Unit)
+            checkNotNull(store.admission.active.value).job.join()
+
+            assertEquals(2, callCount)
+            val round = capturedRounds[1].single()
+            assertEquals(listOf(ChatImage("/tmp/shot.png", "image/png")), round.steeredImages)
+            assertTrue(round.steeredTexts.single().contains("请对照这两份材料"))
+            assertTrue(round.steeredTexts.single().contains("[附件：notice.pdf]\n周五前提交材料"))
+
+            val finalRow = store.rows.last()
+            assertFalse(finalRow.toolTrace.contains("base64"))
+            assertFalse(finalRow.toolTrace.contains("data:image"))
+            val steerStep = finalRow.history().single { it.kind == app.chatme.data.STEP_KIND_STEER }
+            assertTrue(steerStep.summary.contains("shot.png"))
+            assertTrue(steerStep.summary.contains("notice.pdf"))
         }
     }
 }

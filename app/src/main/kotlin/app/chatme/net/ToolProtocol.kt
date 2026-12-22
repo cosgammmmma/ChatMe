@@ -2,6 +2,7 @@ package app.chatme.net
 
 import app.chatme.core.Json
 import app.chatme.core.NativeWebSearchWire
+import java.io.File
 import okio.BufferedSink
 
 // One collector per HTTP response. Only a completed stream may yield calls.
@@ -121,18 +122,21 @@ internal class ToolStream(private val protocol: String, private val round: Int) 
 
 data class ToolCallEntry(val result: ToolResult, val signature: String? = null)
 
+private const val STEER_IMAGE_TOKENS_ESTIMATE = 1024L
+
 data class ToolRound(
     val entries: List<ToolCallEntry>,
     val text: String,
     val steeredTexts: List<String> = emptyList(),
+    val steeredImages: List<ChatImage> = emptyList(),
 ) {
     init {
-        require(entries.isNotEmpty() || steeredTexts.isNotEmpty()) { "工具或插话轮次不能为空" }
+        require(entries.isNotEmpty() || steeredTexts.isNotEmpty() || steeredImages.isNotEmpty()) { "工具或插话轮次不能为空" }
         require(steeredTexts.all { it.isNotBlank() }) { "插话内容不能为空" }
     }
 
     constructor(result: ToolResult, text: String, signature: String?) :
-        this(listOf(ToolCallEntry(result, signature)), text, emptyList())
+        this(listOf(ToolCallEntry(result, signature)), text, emptyList(), emptyList())
 
     val result: ToolResult get() = entries.first().result
     val signature: String? get() = entries.first().signature
@@ -147,9 +151,10 @@ internal fun toolTokens(
     val protocol = normalizeProviderKind(kind)
     val bytes = okio.Buffer().apply {
         writeDefinition(protocol, tools, nativeWebSearch)
-        writeRounds(protocol, rounds)
+        writeRounds(protocol, rounds, encodeImages = false)
     }.size
-    return (bytes + 2) / 3
+    val imageTokens = rounds.sumOf { it.steeredImages.size * STEER_IMAGE_TOKENS_ESTIMATE }
+    return (bytes + 2) / 3 + imageTokens
 }
 
 private fun String.quoted(): String {
@@ -219,11 +224,12 @@ internal fun BufferedSink.writeDefinition(
     }
 }
 
-internal fun BufferedSink.writeRounds(protocol: String, rounds: List<ToolRound>) {
+internal fun BufferedSink.writeRounds(protocol: String, rounds: List<ToolRound>, encodeImages: Boolean = true) {
     for (round in rounds) {
         val entries = round.entries
         val text = round.text
         val steered = round.steeredTexts.joinToString("\n\n").trim()
+        val images = round.steeredImages
         when (protocol) {
             PROVIDER_OPENAI -> {
                 if (entries.isNotEmpty()) {
@@ -249,9 +255,23 @@ internal fun BufferedSink.writeRounds(protocol: String, rounds: List<ToolRound>)
                     writeJsonString(text)
                     writeUtf8("}")
                 }
-                if (steered.isNotEmpty()) {
+                if (steered.isNotEmpty() || images.isNotEmpty()) {
                     writeUtf8(""",{"role":"user","content":""")
-                    writeJsonString(steered)
+                    if (images.isEmpty()) {
+                        writeJsonString(steered)
+                    } else {
+                        writeUtf8("""[{"type":"text","text":""")
+                        writeJsonString(steered.ifEmpty { "请结合补充图片继续回答。" })
+                        writeByte('}'.code)
+                        images.forEach { image ->
+                            writeUtf8(",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:")
+                            writeUtf8(image.mime)
+                            writeUtf8(";base64,")
+                            if (encodeImages) streamBase64Image(File(image.path), this)
+                            writeUtf8("\"}}")
+                        }
+                        writeByte(']'.code)
+                    }
                     writeUtf8("}")
                 }
             }
@@ -282,7 +302,16 @@ internal fun BufferedSink.writeRounds(protocol: String, rounds: List<ToolRound>)
                     val errFlag = if (result.isError) ""","is_error":true""" else ""
                     writeUtf8("""{"type":"tool_result","tool_use_id":"${result.call.id}"$errFlag,"content":${result.value.quoted()}}""")
                 }
-                if (steered.isNotEmpty()) {
+                images.forEach { image ->
+                    if (wroteUserBlock) writeByte(','.code)
+                    wroteUserBlock = true
+                    writeUtf8("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":")
+                    writeJsonString(image.mime)
+                    writeUtf8(",\"data\":\"")
+                    if (encodeImages) streamBase64Image(File(image.path), this)
+                    writeUtf8("\"}}")
+                }
+                if (steered.isNotEmpty() || !wroteUserBlock) {
                     if (wroteUserBlock) writeByte(','.code)
                     writeUtf8("""{"type":"text","text":""")
                     writeJsonString(steered)
@@ -325,11 +354,21 @@ internal fun BufferedSink.writeRounds(protocol: String, rounds: List<ToolRound>)
                     val respKey = if (result.isError) "error" else "result"
                     writeUtf8("""{"functionResponse":{${ref}"name":${call.definition.name.quoted()},"response":{"$respKey":${result.value.quoted()}}}}""")
                 }
-                if (steered.isNotEmpty()) {
+                if (steered.isNotEmpty() || (images.isEmpty() && !wroteUserPart)) {
                     if (wroteUserPart) writeByte(','.code)
+                    wroteUserPart = true
                     writeUtf8("""{"text":""")
                     writeJsonString(steered)
                     writeUtf8("}")
+                }
+                images.forEach { image ->
+                    if (wroteUserPart) writeByte(','.code)
+                    wroteUserPart = true
+                    writeUtf8("{\"inlineData\":{\"mimeType\":")
+                    writeJsonString(image.mime)
+                    writeUtf8(",\"data\":\"")
+                    if (encodeImages) streamBase64Image(File(image.path), this)
+                    writeUtf8("\"}}")
                 }
                 writeUtf8("]}")
             }
