@@ -369,7 +369,7 @@ Slice 1 建议分六个 Session：设置页 S1.1～S1.5、聊天页 S1.6～S1.8�
 
 #### 4D · 收口与真机/性能验收
 
-- [ ] **S4.10 边界封口、写点同步与产品纲领场景回归**：依赖 S4.9，低风险。扩 `PackageBoundaryTest` 与 `Phase4IntegrationTest`（补齐《产品纲领》第四章端到端场景），同步 [architecture.md](architecture.md) 源码索引与写点清单。跑全量 JVM + `PackageBoundaryTest` + `git diff --check`。
+- [x] **S4.10 边界封口、写点同步与产品纲领场景回归**：依赖 S4.9，低风险。扩 `PackageBoundaryTest` 与 `Phase4IntegrationTest`（补齐《产品纲领》第四章端到端场景），同步 [architecture.md](architecture.md) 源码索引与写点清单。跑全量 JVM + `PackageBoundaryTest` + `git diff --check`。
 
 #### Session 分组
 

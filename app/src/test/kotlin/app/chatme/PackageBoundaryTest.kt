@@ -84,7 +84,7 @@ class PackageBoundaryTest {
         fun reject(pattern: String) {
             Regex(pattern).find(text)?.let { bad.add(it.value) }
         }
-        if (runtime || file in setOf("Api", "ToolProtocol", "Tools")) reject("""\b(calculator|builtInTools|builtInCapabilities|Calculator|unitConverter|convert_units|dateTimeTool|date_time|checklistTool|organize_checklist|webFetchTool|fetch_webpage|search_web|activate_skill)\b""")
+        if (runtime || file in setOf("Api", "ToolProtocol", "Tools")) reject("""\b(calculator|builtInTools|builtInCapabilities|Calculator|unitConverter|convert_units|dateTimeTool|date_time|checklistTool|organize_checklist|upsert_checklist|webFetchTool|fetch_webpage|search_web|activate_skill)\b""")
         if (runtime || tools || plugin) reject("""\b(Keys|apiKey|keyFor|providerCredentials|credential|ProviderInput|ChatMeApp|ProviderAdapter|keyReader)\b|\b(val|var)\s+(key|secret|token)\b|\bkeys\s*(::|\.)\s*get\b""")
         if (tools || controller || plugin) reject("""\b(ChatViewModel|ChatState|AppDb|\w+Dao|Api|RoomReplyStore)\b""")
         if (plugin) {
@@ -98,6 +98,9 @@ class PackageBoundaryTest {
         }
         if ("$source.$file" !in setOf("app.chatme.data.ReplyStore", "app.chatme.ui.ChatPipeline", "app.chatme.data.ExportBackup")) {
             reject("""\.(insertMessage|upsertMessage|checkpoint|finish|consumeDraft)\s*\(""")
+        }
+        if ("$source.$file" !in setOf("app.chatme.data.Artifacts", "app.chatme.data.ExportBackup", "app.chatme.ui.SessionController")) {
+            reject("""\.artifacts\s*\(\s*\)\s*\.\s*(upsert|deleteForConversation|deleteAll)\s*\(""")
         }
         return bad
     }
@@ -140,12 +143,16 @@ class PackageBoundaryTest {
         assertTrue(scan("import app.chatme.core.*").isEmpty())
         assertTrue(violations("package app.chatme.features.web\nimport app.chatme.net.WebSearchRunner").isEmpty())
         assertTrue(violations("package app.chatme.features.skills\nimport app.chatme.core.SkillActivator").isEmpty())
+        assertTrue(violations("package app.chatme.features.localtools\nimport app.chatme.core.ChecklistArtifactStore").isEmpty())
+        assertTrue(violations("package app.chatme.features.web\nimport app.chatme.core.ExecutionContext").isEmpty())
         assertTrue(scan("import app.chatme.features.localtools.other.*").isEmpty())
 
         for (target in listOf(
             "app.chatme.features.localtools2.Helper", "app.chatme.features.web.Fetch", "app.chatme.data.ChatDao",
-            "app.chatme.data.Admission", "app.chatme.data.PendingSteerQueue", "app.chatme.data.LoopStatus",
-            "app.chatme.secure.Keys", "app.chatme.ui.Screen", "app.chatme.ui.DynamicSkillSlot", "app.chatme.skills.SkillManager", "app.chatme.ChatMeApp",
+            "app.chatme.data.ArtifactDao", "app.chatme.data.ArtifactEntity", "app.chatme.data.Artifacts",
+            "app.chatme.data.Admission", "app.chatme.data.PendingSteerQueue", "app.chatme.data.SteerInput", "app.chatme.data.LoopStatus",
+            "app.chatme.secure.Keys", "app.chatme.ui.Screen", "app.chatme.ui.ResultCard", "app.chatme.ui.ChecklistArtifactCard",
+            "app.chatme.ui.DynamicSkillSlot", "app.chatme.skills.SkillManager", "app.chatme.ChatMeApp",
             "app.chatme.capability.CapabilityHost", "app.chatme.net.WebSearchRunner", "app.chatme.net.PublicHttp",
             "app.chatme.net.PublicWebSearchClient", "app.chatme.net.ToolStream", "android.content.Context",
             "java.io.RandomAccessFile", "java.nio.file.Paths", "kotlin.io.path.readText", "okio.FileSystem",
@@ -190,6 +197,7 @@ class PackageBoundaryTest {
         blocked("Api", "net", "val tool = unitConverter")
         blocked("Tools", "net", "val tool = dateTimeTool")
         blocked("ChatPipeline", "ui", "val tool = checklistTool")
+        blocked("ChatPipeline", "ui", "val tool = upsert_checklist")
         blocked("Other", "net", "import app.chatme.data.Binding as B")
         blocked("Other", "net", "import app.chatme.builtInCapabilities as assemble")
         blocked("ChatRequests", "ui", "val tools = app.chatme.builtInCapabilities().tools")
@@ -207,6 +215,7 @@ class PackageBoundaryTest {
         blocked("Tools", "net", "val read = keys::get")
         blocked("HostModelService", "ui", "val keyFor: (String) -> String?")
         blocked("Root", "ui", "db.chat().finish(row)")
+        blocked("Root", "ui", "db.artifacts().upsert(row)")
         blocked("ReplyStore", "features.web", "store.finish(row)")
     }
 

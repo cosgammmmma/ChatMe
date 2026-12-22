@@ -94,9 +94,10 @@ class Phase4IntegrationTest {
     private suspend fun createVm(
         tools: ToolRegistry = testCapabilities().tools,
         skillAccess: SkillAccess? = null,
+        createUpsertChecklistTool: ((app.chatme.core.ChecklistArtifactStore) -> app.chatme.net.LocalTool?)? = null,
     ) = withContext(Dispatchers.Main) {
         vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" },
-            tools = tools, skillAccess = skillAccess)
+            tools = tools, skillAccess = skillAccess, createUpsertChecklistTool = createUpsertChecklistTool)
         store.put("chat", vm)
     }
 
@@ -1169,5 +1170,139 @@ class Phase4IntegrationTest {
         assertEquals(3, server.requestCount)
         assertEquals(1, toolEnd.messages.last().history().size)
         assertEquals("42", toolEnd.messages.last().history().single().result)
+    }
+
+    @Test fun productCharterChapter4ExplicitUrlChecklistAndMultimodalSteerScenario() = runBlocking {
+        store.clearAndJoin()
+        db.models().upsert(listOf(model.copy(vision = "YES")))
+        val explicitUrl = "https" + "://notice.example.edu/2026/checkin?term=fall"
+        val normalizedExplicitUrl = app.chatme.core.validatePublicHttpsUrl(explicitUrl)
+        val fetchStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseFetch = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var fetchCalls = 0
+        val fakeFetchDef = app.chatme.net.ToolDefinition(
+            id = "web.fetch",
+            name = "fetch_webpage",
+            label = "读取网页",
+            description = "读取指定公网网页正文",
+            schema = """{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}""",
+            riskLevel = app.chatme.core.RiskLevel.READ_NETWORK,
+            defaultEnabled = true,
+        )
+        val fakeFetchTool = app.chatme.net.LocalTool(fakeFetchDef) { args ->
+            val rawUrl = (args.map["url"] as app.chatme.core.Json.Str).value
+            val normalized = app.chatme.core.validatePublicHttpsUrl(rawUrl)
+            app.chatme.net.PreparedTool(
+                preview = "读取网页：$normalized",
+                targetUrl = normalized,
+            ) {
+                fetchCalls++
+                fetchStarted.complete(Unit)
+                releaseFetch.await()
+                "报道通知：请携带身份证与录取通知书。"
+            }
+        }
+        val cap = testCapabilities()
+        val registry = ToolRegistry(listOf(fakeFetchTool))
+        createVm(registry, createUpsertChecklistTool = cap::createUpsertChecklistTool)
+        openForSend()
+
+        val fetchArgs = JSONObject().put("url", explicitUrl).toString()
+        val checklistV1Args = JSONObject()
+            .put("artifact_id", "checkin-prep")
+            .put("title", "报道准备清单")
+            .put("items", org.json.JSONArray()
+                .put(JSONObject().put("text", "携带身份证").put("category", "required"))
+                .put(JSONObject().put("text", "携带录取通知书").put("category", "required")))
+            .toString()
+        val checklistV2Args = JSONObject()
+            .put("artifact_id", "checkin-prep")
+            .put("title", "报道准备清单")
+            .put("items", org.json.JSONArray()
+                .put(JSONObject().put("text", "携带身份证").put("category", "required"))
+                .put(JSONObject().put("text", "携带录取通知书").put("category", "required"))
+                .put(JSONObject().put("text", "准备一寸证件照").put("category", "extra")))
+            .toString()
+
+        // Round 1: model calls web.fetch on the user's explicit URL (must auto-allow without dialog)
+        events("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-fetch","function":{"name":"fetch_webpage","arguments":${JSONObject.quote(fetchArgs)}}}]},"finish_reason":"tool_calls"}]}""", "[DONE]")
+        // Round 2: model creates v1 checklist artifact
+        events("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-v1","function":{"name":"upsert_checklist","arguments":${JSONObject.quote(checklistV1Args)}}}]},"finish_reason":"tool_calls"}]}""", "[DONE]")
+        // Round 3: model absorbs multimodal steer and updates checklist in place to include photo item
+        events("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-v2","function":{"name":"upsert_checklist","arguments":${JSONObject.quote(checklistV2Args)}}}]},"finish_reason":"tool_calls"}]}""", "[DONE]")
+        // Round 4: final summary reply
+        events("""{"choices":[{"delta":{"content":"已根据通知链接与补充图片更新报道准备清单。"}}]}""", "[DONE]")
+
+        withContext(Dispatchers.Main) {
+            vm.editDraft("帮我整理这个通知的报道准备清单：$explicitUrl")
+            vm.send()
+        }
+
+        // Wait until fakeFetchTool actually executes -> proves explicit URL auto-allowed without approval dialog
+        withTimeout(5000) { fetchStarted.await() }
+        assertNull(vm.state.value.toolRequest)
+        assertEquals(1, fetchCalls)
+
+        // While running, user attaches an image as a multimodal steer and queues it
+        val imgFile = File(context.cacheDir, "charter-steer-${UUID.randomUUID()}.png")
+        val bmp = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        Canvas(bmp).drawColor(Color.BLUE)
+        imgFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+        try {
+            val imgUri = FileProvider.getUriForFile(context, "${context.packageName}.files", imgFile)
+            withContext(Dispatchers.Main) {
+                vm.importSteerFiles("c1", context, listOf(imgUri), image = true)
+            }
+            waitFor { it.steerPending.size == 1 }
+            val queued = withContext(Dispatchers.Main) {
+                vm.steer("再补上一寸证件照，见截图")
+            }
+            assertTrue(queued)
+            releaseFetch.complete(Unit)
+
+            // Wait for v1 checklist artifact to appear, then user toggles "id-card" while reply continues or completes
+            val endState = waitFor { !it.sending && it.messages.lastOrNull()?.text == "已根据通知链接与补充图片更新报道准备清单。" }
+            assertEquals("complete", endState.messages.last().status)
+            assertEquals(4, server.requestCount)
+
+            val firstReq = body("openai")
+            val secondReq = body("openai")
+            val thirdReq = body("openai")
+            val fourthReq = body("openai")
+            assertTrue(firstReq.toString().contains(normalizedExplicitUrl))
+            // Multimodal steer text + image_url payload must be sent in the continuation request
+            val combinedContinuations = secondReq.toString() + thirdReq.toString() + fourthReq.toString()
+            assertTrue(combinedContinuations.contains("再补上一寸证件照"))
+            assertTrue(combinedContinuations.contains("image_url"))
+
+            // Artifact exists and has all 3 items (v2 from model), verify user toggle persists across version bump
+            val artifact = endState.artifacts.single { it.artifactId == "checkin-prep" }
+            assertEquals(2, artifact.version)
+            val beforeToggle = app.chatme.core.ChecklistArtifactPayload.parse(artifact.payloadJson)
+            assertEquals(3, beforeToggle.items.size)
+            val firstItemId = beforeToggle.items.first { it.text == "携带身份证" }.id
+            assertFalse(beforeToggle.items.first { it.id == firstItemId }.done)
+
+            withContext(Dispatchers.Main) {
+                vm.toggleChecklistItem("checkin-prep", firstItemId)
+            }
+            val toggledState = waitFor { st ->
+                st.artifacts.any { it.artifactId == "checkin-prep" && it.version == 3 }
+            }
+            val afterToggle = app.chatme.core.ChecklistArtifactPayload.parse(
+                toggledState.artifacts.single { it.artifactId == "checkin-prep" }.payloadJson,
+            )
+            assertTrue(afterToggle.items.first { it.id == firstItemId }.done)
+
+            // Trace contains fetch, checklist updates, and steer summary without base64
+            val trace = endState.messages.last().history()
+            assertTrue(trace.any { it.tool == "fetch_webpage" })
+            assertTrue(trace.any { it.tool == "upsert_checklist" })
+            assertTrue(trace.any { it.kind == app.chatme.data.STEP_KIND_STEER })
+            assertFalse(endState.messages.last().toolTrace.contains("data:image/"))
+        } finally {
+            imgFile.delete()
+        }
     }
 }
