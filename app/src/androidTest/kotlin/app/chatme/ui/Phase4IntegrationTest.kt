@@ -1203,7 +1203,8 @@ class Phase4IntegrationTest {
             }
         }
         val cap = testCapabilities()
-        val registry = ToolRegistry(listOf(fakeFetchTool))
+        val checklistDef = cap.tools.definitions.first { it.id == "local.checklist" }
+        val registry = ToolRegistry(listOf(fakeFetchTool, app.chatme.net.LocalTool(checklistDef) { error("unused") }))
         createVm(registry, createUpsertChecklistTool = cap::createUpsertChecklistTool)
         openForSend()
 
@@ -1270,7 +1271,7 @@ class Phase4IntegrationTest {
             val secondReq = body("openai")
             val thirdReq = body("openai")
             val fourthReq = body("openai")
-            assertTrue(firstReq.toString().contains(normalizedExplicitUrl))
+            assertTrue(firstReq.toString().replace("\\/", "/").contains(normalizedExplicitUrl))
             // Multimodal steer text + image_url payload must be sent in the continuation request
             val combinedContinuations = secondReq.toString() + thirdReq.toString() + fourthReq.toString()
             assertTrue(combinedContinuations.contains("再补上一寸证件照"))
@@ -1297,8 +1298,8 @@ class Phase4IntegrationTest {
 
             // Trace contains fetch, checklist updates, and steer summary without base64
             val trace = endState.messages.last().history()
-            assertTrue(trace.any { it.tool == "fetch_webpage" })
-            assertTrue(trace.any { it.tool == "upsert_checklist" })
+            assertTrue(trace.any { it.tool == "web.fetch" })
+            assertTrue(trace.any { it.tool == "local.checklist.upsert" })
             assertTrue(trace.any { it.kind == app.chatme.data.STEP_KIND_STEER })
             assertFalse(endState.messages.last().toolTrace.contains("data:image/"))
         } finally {

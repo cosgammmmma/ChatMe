@@ -111,7 +111,7 @@ internal class AttachmentController(
             var transferred = false
             try {
                 withContext(Dispatchers.IO) {
-                    copied = copyPicked(context, uri, image, fallbackMime, modelVision, ocr)
+                    copied = copyPicked(context, uri, image, fallbackMime, modelVision, ocr, pickedDir)
                 }
                 check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
                 transferred = true
@@ -321,7 +321,7 @@ internal class AttachmentController(
             var transferred = false
             try {
                 withContext(Dispatchers.IO) {
-                    copied = copyPicked(context, uri, image, fallbackMime, modelVision, ocr)
+                    copied = copyPicked(context, uri, image, fallbackMime, modelVision, ocr, pickedDir)
                 }
                 check(db.admission.ticket() == epoch) { "数据已恢复，请重新选择附件" }
                 transferred = true

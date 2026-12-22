@@ -39,6 +39,7 @@ internal suspend fun copyPicked(
     fallbackMime: String? = null,
     modelVision: Cap = Cap.UNKNOWN,
     ocr: suspend (Bitmap) -> String = ::recognizeTextOnDevice,
+    pickedDir: File = File(context.filesDir, "picked"),
 ): PendingFile {
     ensurePdfBoxInit(context)
     val resolver = context.contentResolver
@@ -57,7 +58,7 @@ internal suspend fun copyPicked(
         !fallbackMime.isNullOrBlank() -> fallbackMime.trim().lowercase()
         else -> resolvedMime ?: "application/octet-stream"
     }
-    val dir = File(context.filesDir, "picked")
+    val dir = pickedDir
     val file = newPickedFile(dir)
     var kept = false
     var result: PendingFile? = null
