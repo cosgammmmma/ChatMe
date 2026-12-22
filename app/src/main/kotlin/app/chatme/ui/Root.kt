@@ -268,6 +268,7 @@ private fun SessionRoot(app: ChatMeApp, epoch: Long) {
                     onDeleteMessage = { dispatch { vm.deleteMessage(it) } },
                     onUpdateSystemPrompt = { dispatch { vm.updateSystemPrompt(it) } },
                     onCycleEffort = { dispatch { vm.cycleEffort() } },
+                    onToggleChecklistItem = { artifactId, itemId -> dispatch { vm.toggleChecklistItem(artifactId, itemId) } },
                     onboarding = {
                         QuickSetupCard(
                             app = app,

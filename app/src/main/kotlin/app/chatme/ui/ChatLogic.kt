@@ -3,6 +3,7 @@ package app.chatme.ui
 import app.chatme.core.ModelResolver
 import app.chatme.core.ModelTarget
 import app.chatme.core.NativeWebSearchWire
+import app.chatme.data.ArtifactEntity
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.BranchInfo
 import app.chatme.data.ChatDefaults
@@ -66,6 +67,7 @@ data class ChatState(
     val activeRunSession: String? = null,
     val loopStatus: app.chatme.data.LoopStatus? = null,
     val steerInput: String = "",
+    val artifacts: List<ArtifactEntity> = emptyList(),
 ) {
     /** Unified single-target view of the current model selection. */
     val modelTarget: ModelTarget

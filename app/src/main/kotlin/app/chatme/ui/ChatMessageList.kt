@@ -67,11 +67,21 @@ internal fun ChatMessageList(
     onRequestRegenerate: (MessageEntity) -> Unit,
     onRequestDelete: (MessageEntity) -> Unit,
     onSwitchBranch: (String) -> Unit,
+    onToggleChecklistItem: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val attachmentsByMessage = remember(state.attachments) { state.attachments.groupBy { it.messageId } }
+    val messageIds = remember(state.messages) { state.messages.mapTo(hashSetOf()) { it.id } }
+    val artifactsByReply = remember(state.artifacts, messageIds) {
+        state.artifacts
+            .filter { it.sourceReplyId != null && it.sourceReplyId in messageIds }
+            .groupBy { it.sourceReplyId!! }
+    }
+    val unanchoredArtifacts = remember(state.artifacts, messageIds) {
+        state.artifacts.filter { it.sourceReplyId == null || it.sourceReplyId !in messageIds }
+    }
     val listState = rememberLazyListState()
     var followBottom by remember(state.sessionKey) { mutableStateOf(true) }
     val isAtBottom by remember(listState) { derivedStateOf { !listState.canScrollForward } }
@@ -83,10 +93,10 @@ internal fun ChatMessageList(
         if (state.sending) followBottom = true
     }
     val anchorPixels = with(LocalDensity.current) { 1.dp.roundToPx() }
-    LaunchedEffect(state.sessionKey, state.messages.lastOrNull()?.id, followBottom) {
+    LaunchedEffect(state.sessionKey, state.messages.lastOrNull()?.id, unanchoredArtifacts.size, followBottom) {
         if (!followBottom || state.messages.isEmpty()) return@LaunchedEffect
         val last = state.messages.lastIndex
-        listState.scrollToItem(last + 1)
+        listState.scrollToItem(state.messages.size + unanchoredArtifacts.size)
         // Only follow layout changes. Scrolling itself changes offsets, not these dimensions.
         snapshotFlow {
             val info = listState.layoutInfo
@@ -225,6 +235,27 @@ internal fun ChatMessageList(
                                     Icon(Icons.Default.DeleteOutline, "删除", Modifier.size(18.dp))
                                 }
                             }
+                        },
+                    )
+                    artifactsByReply[message.id]?.forEach { artifact ->
+                        ResultCard(
+                            artifact = artifact,
+                            onToggleChecklistItem = onToggleChecklistItem,
+                            onCopyMarkdown = { md ->
+                                copyToClipboard(context, "checklist", md)
+                                Toast.makeText(context, "已复制清单", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+                items(unanchoredArtifacts, key = { "artifact:${it.artifactId}" }) { artifact ->
+                    ResultCard(
+                        artifact = artifact,
+                        onToggleChecklistItem = onToggleChecklistItem,
+                        onCopyMarkdown = { md ->
+                            copyToClipboard(context, "checklist", md)
+                            Toast.makeText(context, "已复制清单", Toast.LENGTH_SHORT).show()
                         },
                     )
                 }

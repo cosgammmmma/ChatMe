@@ -60,6 +60,7 @@ internal fun ChatScreen(
     onCycleEffort: () -> Unit = {},
     onSteerInput: (String) -> Unit = {},
     onSteer: () -> Unit = {},
+    onToggleChecklistItem: (String, String) -> Unit = { _, _ -> },
     onboarding: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -157,6 +158,7 @@ internal fun ChatScreen(
             },
             onRequestDelete = { deletingMessage = it },
             onSwitchBranch = onSwitchBranch,
+            onToggleChecklistItem = onToggleChecklistItem,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()

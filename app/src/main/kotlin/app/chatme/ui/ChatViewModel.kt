@@ -226,6 +226,27 @@ class ChatViewModel internal constructor(
     fun editDraft(text: String) = sessions.editDraft(text)
     fun notice(session: String, message: String) = sessions.notice(session, message)
 
+    fun toggleChecklistItem(artifactId: String, itemId: String) {
+        val snapshot = _state.value
+        val conversationId = snapshot.conversationId ?: return
+        val epoch = snapshot.restoreEpoch
+        viewModelScope.launch {
+            try {
+                app.chatme.data.toggleChecklistArtifactItem(
+                    db = db,
+                    epoch = epoch,
+                    conversationId = conversationId,
+                    artifactId = artifactId,
+                    itemId = itemId,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                sessions.notice(snapshot.sessionKey, "更新清单失败：${e.message}")
+            }
+        }
+    }
+
     fun pickModel(providerId: String, modelId: String) {
         val snapshot = _state.value
         if (snapshot.loading) return

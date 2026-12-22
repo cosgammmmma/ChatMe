@@ -30,6 +30,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -80,6 +82,15 @@ internal class SessionController(
         scope.launch {
             db.chat().observeConversations().collect { rows ->
                 state.update { it.copy(conversations = rows) }
+            }
+        }
+        scope.launch {
+            state.map { it.sessionKey }.distinctUntilChanged().collectLatest { id ->
+                db.artifacts().observeForConversation(id).collect { rows ->
+                    state.update { current ->
+                        if (current.sessionKey == id) current.copy(artifacts = rows) else current
+                    }
+                }
             }
         }
     }
@@ -300,6 +311,7 @@ internal class SessionController(
         if (saved != null) rememberLastChat(id)
         val unsavedDraft = db.admission.pendingDraft(id)
         val restored = SessionInput(unsavedDraft?.row?.draftText ?: conversation.draftText, files)
+        val artifacts = db.artifacts().forConversation(id)
         inputs[id] = restored
         updateSession(id) {
             it.copy(
@@ -313,7 +325,7 @@ internal class SessionController(
                 conversationId = saved?.id,
                 loading = false, notice = attachmentError.ifEmpty { if (unsavedDraft != null) "草稿尚未保存，请重新编辑保存" else issue },
                 draft = restored.text, pending = restored.files, attachments = historyFiles,
-                currentLeafId = leafId, branches = branches,
+                currentLeafId = leafId, branches = branches, artifacts = artifacts,
             )
         }
         true
