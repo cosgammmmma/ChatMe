@@ -3,10 +3,10 @@ package app.chatme.features.localtools
 import app.chatme.capability.CapabilityPlugin
 import app.chatme.core.LocalCalculator
 import app.chatme.core.RiskLevel
-import app.chatme.net.LocalTool
-import app.chatme.net.PreparedTool
-import app.chatme.net.ToolDefinition
-import app.chatme.net.string
+import app.chatme.capability.LocalTool
+import app.chatme.capability.PreparedTool
+import app.chatme.capability.ToolDefinition
+import app.chatme.capability.string
 import java.time.Clock
 
 internal fun localToolsPlugin(clock: Clock = Clock.systemDefaultZone()): CapabilityPlugin = CapabilityPlugin(

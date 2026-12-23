@@ -6,9 +6,9 @@ import app.chatme.core.ChecklistArtifactUpsertRequest
 import app.chatme.core.Json
 import app.chatme.core.LocalChecklistEngine
 import app.chatme.core.RiskLevel
-import app.chatme.net.LocalTool
-import app.chatme.net.PreparedTool
-import app.chatme.net.ToolDefinition
+import app.chatme.capability.LocalTool
+import app.chatme.capability.PreparedTool
+import app.chatme.capability.ToolDefinition
 
 internal val checklistTool: LocalTool = LocalTool(
     ToolDefinition(

@@ -1,10 +1,10 @@
 package app.chatme.features.probe
 
 import app.chatme.capability.CapabilityPlugin
-import app.chatme.net.LocalTool
-import app.chatme.net.PreparedTool
-import app.chatme.net.ToolDefinition
-import app.chatme.net.string
+import app.chatme.capability.LocalTool
+import app.chatme.capability.PreparedTool
+import app.chatme.capability.ToolDefinition
+import app.chatme.capability.string
 
 internal fun probePlugin() = CapabilityPlugin("probe", listOf(LocalTool(
     ToolDefinition("probe.count", "probe_count", "字符计数", "Count Unicode code points",

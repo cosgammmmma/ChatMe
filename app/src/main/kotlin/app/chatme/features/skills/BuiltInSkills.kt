@@ -4,10 +4,10 @@ import app.chatme.capability.BuiltInSkillSpec
 import app.chatme.capability.CapabilityPlugin
 import app.chatme.core.RiskLevel
 import app.chatme.core.SkillActivator
-import app.chatme.net.LocalTool
-import app.chatme.net.PreparedTool
-import app.chatme.net.ToolDefinition
-import app.chatme.net.string
+import app.chatme.capability.LocalTool
+import app.chatme.capability.PreparedTool
+import app.chatme.capability.ToolDefinition
+import app.chatme.capability.string
 
 private val validSkillName = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
 

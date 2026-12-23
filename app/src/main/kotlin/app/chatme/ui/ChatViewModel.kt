@@ -55,11 +55,11 @@ class ChatViewModel internal constructor(
     ocr: suspend (Bitmap) -> String = ::recognizeTextOnDevice,
     afterReplyCommit: suspend () -> Unit = {},
     afterDocxScan: suspend () -> Unit = {},
-    internal val tools: app.chatme.net.ToolRegistry,
+    internal val tools: app.chatme.capability.ToolRegistry,
     private val skillAccess: SkillAccess? = null,
     skillManager: app.chatme.skills.SkillManager? = null,
-    private val createActivateSkillTool: ((app.chatme.core.SkillActivator) -> app.chatme.net.LocalTool?)? = null,
-    private val createUpsertChecklistTool: ((app.chatme.core.ChecklistArtifactStore) -> app.chatme.net.LocalTool?)? = null,
+    private val createActivateSkillTool: ((app.chatme.core.SkillActivator) -> app.chatme.capability.LocalTool?)? = null,
+    private val createUpsertChecklistTool: ((app.chatme.core.ChecklistArtifactStore) -> app.chatme.capability.LocalTool?)? = null,
 ) : ViewModel() {
     constructor(app: ChatMeApp) : this(app.db, ProviderAdapter(app.db, app.api, app.keys::get), {
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
@@ -502,7 +502,7 @@ class ChatViewModel internal constructor(
         }
     }
 
-    fun decideTool(call: app.chatme.net.ToolCall, approved: Boolean) {
+    fun decideTool(call: app.chatme.capability.ToolCall, approved: Boolean) {
         val current = state.value
         if (current.toolRequest === call) streamer.decide(current.sessionKey, call, approved)
     }

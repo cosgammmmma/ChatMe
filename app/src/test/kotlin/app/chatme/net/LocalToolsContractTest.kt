@@ -1,5 +1,7 @@
 package app.chatme.net
 
+import app.chatme.capability.ToolRegistry
+import app.chatme.capability.ToolResult
 import app.chatme.core.Json
 import app.chatme.core.RiskLevel
 import app.chatme.features.localtools.localToolsPlugin

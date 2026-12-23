@@ -235,7 +235,7 @@ class ChatViewModelTest {
             store.clearAndJoin()
             store = ViewModelStore()
             withContext(Dispatchers.Main) {
-                vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = app.chatme.net.ToolRegistry.empty)
+                vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" }, tools = app.chatme.capability.ToolRegistry.empty)
                 store.put("chat", vm)
             }
         }

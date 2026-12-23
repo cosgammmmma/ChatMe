@@ -15,7 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.chatme.core.CapabilityBudget
-import app.chatme.net.ToolCall
+import app.chatme.capability.ToolCall
 
 @Composable
 internal fun ToolApprovalDialog(

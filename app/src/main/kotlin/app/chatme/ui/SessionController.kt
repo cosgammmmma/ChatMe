@@ -48,7 +48,7 @@ internal class SessionController(
     private val catalogState: StateFlow<CatalogSnapshot?>,
     private val inputs: MutableMap<String, SessionInput>,
     private val streamer: ChatPipeline,
-    private val tools: app.chatme.net.ToolRegistry,
+    private val tools: app.chatme.capability.ToolRegistry,
 ) {
     private var loadJob: Job? = null
     private val writes = db.admission.writes

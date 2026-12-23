@@ -1,5 +1,6 @@
 package app.chatme.net
 
+import app.chatme.capability.encoded
 import app.chatme.core.Json
 import app.chatme.core.WebSearchBackend
 import app.chatme.core.WebSearchConfig

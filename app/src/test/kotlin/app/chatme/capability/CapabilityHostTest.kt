@@ -2,9 +2,9 @@ package app.chatme.capability
 
 import app.chatme.core.CapabilityKind
 import app.chatme.core.Json
-import app.chatme.net.LocalTool
-import app.chatme.net.PreparedTool
-import app.chatme.net.ToolDefinition
+import app.chatme.capability.LocalTool
+import app.chatme.capability.PreparedTool
+import app.chatme.capability.ToolDefinition
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -98,7 +98,7 @@ class CapabilityHostTest {
         val parsed = perRequest.parse("c1", "activate_skill", Json.Obj(mapOf("name" to Json.Str("daily-writing"))))
         val result = parsed.execute(approved = true)
         assertEquals(listOf("daily-writing"), seen)
-        assertEquals(app.chatme.net.ToolResult.STATUS_OK, result.status)
+        assertEquals(app.chatme.capability.ToolResult.STATUS_OK, result.status)
         assertTrue(result.value.contains("daily-writing"))
 
         // Duplicate activateSkillFactory must be rejected at host registration time

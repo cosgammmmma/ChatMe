@@ -1,7 +1,7 @@
 package app.chatme.ui
 import app.chatme.data.ProviderAdapter
 import app.chatme.data.ModelTransport
-import app.chatme.net.ToolRegistry
+import app.chatme.capability.ToolRegistry
 import app.chatme.data.history
 import app.chatme.data.toolLabels
 import org.json.JSONObject
@@ -94,7 +94,7 @@ class Phase4IntegrationTest {
     private suspend fun createVm(
         tools: ToolRegistry = testCapabilities().tools,
         skillAccess: SkillAccess? = null,
-        createUpsertChecklistTool: ((app.chatme.core.ChecklistArtifactStore) -> app.chatme.net.LocalTool?)? = null,
+        createUpsertChecklistTool: ((app.chatme.core.ChecklistArtifactStore) -> app.chatme.capability.LocalTool?)? = null,
     ) = withContext(Dispatchers.Main) {
         vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" },
             tools = tools, skillAccess = skillAccess, createUpsertChecklistTool = createUpsertChecklistTool)
@@ -377,7 +377,7 @@ class Phase4IntegrationTest {
         assertEquals(1, fixture.calls.get())
     }
 
-    private suspend fun verifyReplay(kind: String, call: app.chatme.net.ToolCall?, preview: String, name: String, id: String,
+    private suspend fun verifyReplay(kind: String, call: app.chatme.capability.ToolCall?, preview: String, name: String, id: String,
         label: String, output: String, checkArgs: (JSONObject) -> Unit) {
         if (call != null) {
             when (kind) {
@@ -457,7 +457,7 @@ class Phase4IntegrationTest {
     @Test fun textConflicts() {
         for (other in listOf(fixture.definition.copy(name = "other"), fixture.definition.copy(id = "other"))) {
             assertThrows(IllegalArgumentException::class.java) {
-                ToolRegistry(listOf(fixture.tool, app.chatme.net.LocalTool(other, prepare = fixture.tool.prepare)))
+                ToolRegistry(listOf(fixture.tool, app.chatme.capability.LocalTool(other, prepare = fixture.tool.prepare)))
             }
         }
     }
@@ -1180,7 +1180,7 @@ class Phase4IntegrationTest {
         val fetchStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
         val releaseFetch = kotlinx.coroutines.CompletableDeferred<Unit>()
         var fetchCalls = 0
-        val fakeFetchDef = app.chatme.net.ToolDefinition(
+        val fakeFetchDef = app.chatme.capability.ToolDefinition(
             id = "web.fetch",
             name = "fetch_webpage",
             label = "读取网页",
@@ -1189,10 +1189,10 @@ class Phase4IntegrationTest {
             riskLevel = app.chatme.core.RiskLevel.READ_NETWORK,
             defaultEnabled = true,
         )
-        val fakeFetchTool = app.chatme.net.LocalTool(fakeFetchDef) { args ->
+        val fakeFetchTool = app.chatme.capability.LocalTool(fakeFetchDef) { args ->
             val rawUrl = (args.map["url"] as app.chatme.core.Json.Str).value
             val normalized = app.chatme.core.validatePublicHttpsUrl(rawUrl)
-            app.chatme.net.PreparedTool(
+            app.chatme.capability.PreparedTool(
                 preview = "读取网页：$normalized",
                 targetUrl = normalized,
             ) {
@@ -1204,7 +1204,7 @@ class Phase4IntegrationTest {
         }
         val cap = testCapabilities()
         val checklistDef = cap.tools.definitions.first { it.id == "local.checklist" }
-        val registry = ToolRegistry(listOf(fakeFetchTool, app.chatme.net.LocalTool(checklistDef) { error("unused") }))
+        val registry = ToolRegistry(listOf(fakeFetchTool, app.chatme.capability.LocalTool(checklistDef) { error("unused") }))
         createVm(registry, createUpsertChecklistTool = cap::createUpsertChecklistTool)
         openForSend()
 

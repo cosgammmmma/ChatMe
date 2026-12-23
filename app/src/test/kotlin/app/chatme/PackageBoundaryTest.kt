@@ -10,9 +10,9 @@ class PackageBoundaryTest {
     private val features = setOf("feature", "features", "builtin", "builtins", "plugin", "plugins", "skills")
 
     private val pluginContracts = setOf(
-        "app.chatme.capability.CapabilityPlugin", "app.chatme.net.ToolDefinition",
-        "app.chatme.net.LocalTool", "app.chatme.net.PreparedTool", "app.chatme.net.string",
-        "app.chatme.net.encoded",
+        "app.chatme.capability.CapabilityPlugin", "app.chatme.capability.ToolDefinition",
+        "app.chatme.capability.LocalTool", "app.chatme.capability.PreparedTool", "app.chatme.capability.string",
+        "app.chatme.capability.encoded",
     )
 
     private fun forbidden(source: String, target: String, assembly: Boolean): Boolean {
@@ -50,7 +50,7 @@ class PackageBoundaryTest {
     }
 
     private val networkEdges = mapOf(
-        "Admission" to setOf("ToolCall"), "Refresh" to setOf("Api"),
+        "Refresh" to setOf("Api"),
         "ModelTransport" to setOf("Api", "ChatOptions", "ChatTurn", "ChatUsage"),
         "ExportBackup" to setOf("modelsUrl", "normalizeProviderKind"),
         "ProviderSettings" to setOf("PROVIDER_OPENAI", "isLocalHttpUrl", "modelsUrl", "normalizeProviderKind"),
@@ -134,12 +134,12 @@ class PackageBoundaryTest {
         fun scan(code: String) = violations(header + code, path = path)
         val allowed = listOf(
             "app.chatme.core.Json", "app.chatme.core.LocalUnitConverter", "app.chatme.core.RiskLevel",
-            "app.chatme.capability.CapabilityPlugin", "app.chatme.net.LocalTool", "app.chatme.net.ToolDefinition",
-            "app.chatme.net.PreparedTool", "app.chatme.net.encoded", "app.chatme.features.localtools.other.Helper",
+            "app.chatme.capability.CapabilityPlugin", "app.chatme.capability.LocalTool", "app.chatme.capability.ToolDefinition",
+            "app.chatme.capability.PreparedTool", "app.chatme.capability.encoded", "app.chatme.features.localtools.other.Helper",
         )
         for (target in allowed) assertEquals(target, emptyList<String>(), scan("import $target as Alias"))
         assertTrue(scan("val plan = app.chatme.core.LocalUnitConverter.prepare(raw, from, to)").isEmpty())
-        assertTrue(scan("import app.chatme.net.string\nfun value(args: app.chatme.core.Json.Obj) = args.string(\"value\")").isEmpty())
+        assertTrue(scan("import app.chatme.capability.string\nfun value(args: app.chatme.core.Json.Obj) = args.string(\"value\")").isEmpty())
         assertTrue(scan("import app.chatme.core.*").isEmpty())
         assertTrue(violations("package app.chatme.features.web\nimport app.chatme.net.WebSearchRunner").isEmpty())
         assertTrue(violations("package app.chatme.features.skills\nimport app.chatme.core.SkillActivator").isEmpty())

@@ -14,10 +14,10 @@ import app.chatme.net.ChatUsage
 import app.chatme.data.ModelTransport
 import app.chatme.data.includingRound
 import app.chatme.net.ReplyFailure
-import app.chatme.net.ToolCall
+import app.chatme.capability.ToolCall
 import app.chatme.net.ToolCallEntry
-import app.chatme.net.ToolRegistry
-import app.chatme.net.ToolResult
+import app.chatme.capability.ToolRegistry
+import app.chatme.capability.ToolResult
 import app.chatme.net.ToolRound
 import app.chatme.data.STEP_KIND_TOOL
 import app.chatme.data.STEP_STATUS_COMPLETED

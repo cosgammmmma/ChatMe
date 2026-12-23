@@ -2,7 +2,7 @@ package app.chatme.data
 
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CompletableDeferred
-import app.chatme.net.ToolCall
+import app.chatme.capability.ToolCall
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock

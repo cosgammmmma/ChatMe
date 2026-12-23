@@ -1,5 +1,6 @@
 package app.chatme.ui
 
+import app.chatme.capability.*
 import app.chatme.core.CapabilityBudget
 import app.chatme.core.Json
 import app.chatme.data.*

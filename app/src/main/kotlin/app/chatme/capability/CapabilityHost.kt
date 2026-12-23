@@ -5,8 +5,6 @@ import app.chatme.core.CapabilityKind
 import app.chatme.core.CapabilityRegistry
 import app.chatme.core.ChecklistArtifactStore
 import app.chatme.core.SkillActivator
-import app.chatme.net.LocalTool
-import app.chatme.net.ToolRegistry
 
 internal data class BuiltInSkillSpec(val id: String, val keywords: Set<String>, val attachmentTypes: Set<String> = emptySet()) {
     init { require(id.matches(Regex("[a-z0-9]+(?:-[a-z0-9]+)*")) && id.length <= 64) { "技能名无效：$id" } }

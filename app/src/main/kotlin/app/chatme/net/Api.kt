@@ -1,5 +1,7 @@
 package app.chatme.net
 
+import app.chatme.capability.ToolCall
+import app.chatme.capability.ToolRegistry
 import app.chatme.core.Cap
 import app.chatme.core.Json
 import app.chatme.core.ListedModel

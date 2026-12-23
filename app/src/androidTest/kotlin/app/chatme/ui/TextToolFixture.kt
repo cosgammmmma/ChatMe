@@ -1,14 +1,14 @@
 package app.chatme.ui
 
 import app.chatme.core.Json
-import app.chatme.net.LocalTool
-import app.chatme.net.PreparedTool
-import app.chatme.net.ToolDefinition
-import app.chatme.net.ToolRegistry
+import app.chatme.capability.LocalTool
+import app.chatme.capability.PreparedTool
+import app.chatme.capability.ToolDefinition
+import app.chatme.capability.ToolRegistry
 import app.chatme.builtInPlugins
 import app.chatme.capability.CapabilityHost
 import app.chatme.net.WebSearchRunner
-import app.chatme.net.string
+import app.chatme.capability.string
 import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.atomic.AtomicInteger
 

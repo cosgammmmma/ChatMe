@@ -1,5 +1,6 @@
 package app.chatme.net
 
+import app.chatme.capability.encoded
 import app.chatme.core.Json
 import app.chatme.core.extractReadableHtml
 import app.chatme.core.validatePublicHttpsUrl

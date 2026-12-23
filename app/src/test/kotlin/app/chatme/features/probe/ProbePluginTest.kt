@@ -1,7 +1,7 @@
 package app.chatme.features.probe
 
 import app.chatme.builtInPlugins
-import app.chatme.capability.CapabilityHost
+import app.chatme.capability.*
 import app.chatme.core.Json
 import app.chatme.net.*
 import app.chatme.testPlugins

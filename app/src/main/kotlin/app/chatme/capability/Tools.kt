@@ -1,4 +1,4 @@
-package app.chatme.net
+package app.chatme.capability
 
 import app.chatme.core.Capability
 import app.chatme.core.CapabilityBudget
@@ -147,6 +147,36 @@ class ToolRegistry internal constructor(
         const val DEFAULT_MAX_CALLS_PER_ROUND = CapabilityBudget.DEFAULT_MAX_CALLS_PER_ROUND
         val empty = ToolRegistry(emptyList())
     }
+}
+
+private fun String.jsonQuoted(): String {
+    encodeToByteArray(throwOnInvalidSequence = true)
+    return buildString(length + 2) {
+        append('"')
+        for (ch in this@jsonQuoted) {
+            when (ch) {
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                in '\u0000'..'\u001F' -> append("\\u").append(ch.code.toString(16).padStart(4, '0'))
+                else -> append(ch)
+            }
+        }
+        append('"')
+    }
+}
+
+internal fun Json.encoded(): String = when (this) {
+    is Json.Str -> value.jsonQuoted()
+    is Json.Num -> value.also { require(it.isFinite()) }.toString()
+    is Json.Bool -> value.toString()
+    Json.Null -> "null"
+    is Json.Arr -> items.joinToString(",", "[", "]") { it.encoded() }
+    is Json.Obj -> map.entries.joinToString(",", "{", "}") { (fieldName, item) -> fieldName.jsonQuoted() + ":" + item.encoded() }
 }
 
 internal fun Json.Obj.string(fieldName: String) = (map[fieldName] as? Json.Str)?.value ?: error("工具字段 $fieldName 无效")

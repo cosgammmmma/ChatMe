@@ -222,7 +222,7 @@ class ChatLogicTest {
     @Test fun roundBudgetAccountsForPureTextSteeringRoundsEvenWithoutTools() {
         val model = ModelEntity("m", "p", "demo", "Demo", "NO", "manual", 120, 100, "", false, 1)
         val plan = planChat(
-            model, "default", "sys", app.chatme.data.ChatParameters(), app.chatme.net.ToolRegistry.empty,
+            model, "default", "sys", app.chatme.data.ChatParameters(), app.chatme.capability.ToolRegistry.empty,
             confirmed = false, path = emptyList(), attachments = emptyList(), kind = "openai", newText = "hi",
         )
         val initial = plan.roundBudget("openai", emptyList())!!

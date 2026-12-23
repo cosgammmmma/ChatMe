@@ -25,7 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import app.chatme.data.MessageEntity
 import app.chatme.documents.PdfMode
-import app.chatme.net.ToolCall
+import app.chatme.capability.ToolCall
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch

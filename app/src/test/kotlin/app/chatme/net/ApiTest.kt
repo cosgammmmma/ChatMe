@@ -1,5 +1,7 @@
 package app.chatme.net
 
+import app.chatme.capability.ToolCall
+import app.chatme.capability.encoded
 import app.chatme.core.Json
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin

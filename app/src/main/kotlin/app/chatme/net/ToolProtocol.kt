@@ -1,5 +1,10 @@
 package app.chatme.net
 
+import app.chatme.capability.ToolCall
+import app.chatme.capability.ToolRegistry
+import app.chatme.capability.ToolResult
+import app.chatme.capability.encoded
+import app.chatme.capability.string
 import app.chatme.core.Json
 import app.chatme.core.NativeWebSearchWire
 import java.io.File
@@ -160,15 +165,6 @@ internal fun toolTokens(
 private fun String.quoted(): String {
     encodeToByteArray(throwOnInvalidSequence = true)
     return okio.Buffer().apply { writeJsonString(this@quoted) }.readUtf8()
-}
-
-internal fun Json.encoded(): String = when (this) {
-    is Json.Str -> value.quoted()
-    is Json.Num -> value.also { require(it.isFinite()) }.toString()
-    is Json.Bool -> value.toString()
-    Json.Null -> "null"
-    is Json.Arr -> items.joinToString(",", "[", "]") { it.encoded() }
-    is Json.Obj -> map.entries.joinToString(",", "{", "}") { (fieldName, item) -> fieldName.quoted() + ":" + item.encoded() }
 }
 
 internal fun BufferedSink.writeDefinition(

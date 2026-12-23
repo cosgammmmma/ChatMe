@@ -5,10 +5,10 @@ import app.chatme.core.CapabilitySource
 import app.chatme.core.RiskLevel
 import app.chatme.core.validatePublicHttpsUrl
 import app.chatme.net.WebSearchRunner
-import app.chatme.net.LocalTool
-import app.chatme.net.PreparedTool
-import app.chatme.net.ToolDefinition
-import app.chatme.net.string
+import app.chatme.capability.LocalTool
+import app.chatme.capability.PreparedTool
+import app.chatme.capability.ToolDefinition
+import app.chatme.capability.string
 
 internal fun webPlugin(fetch: suspend (String) -> String, search: WebSearchRunner?) = CapabilityPlugin("web", buildList {
     add(createWebFetchTool(fetch))

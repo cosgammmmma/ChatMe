@@ -1,5 +1,7 @@
 package app.chatme.net
 
+import app.chatme.capability.ToolRegistry
+import app.chatme.capability.ToolResult
 import app.chatme.core.Json
 import app.chatme.core.NativeWebSearchWire
 import app.chatme.core.WebSearchBackend

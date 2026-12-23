@@ -19,7 +19,7 @@ import app.chatme.data.loadChatParameters
 import app.chatme.data.loadWebSearchConfig
 import app.chatme.data.resolveBranchPath
 import app.chatme.data.ModelTransport
-import app.chatme.net.ToolRegistry
+import app.chatme.capability.ToolRegistry
 import app.chatme.data.MAX_FILE_BYTES
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,8 +41,8 @@ internal class ChatRequests(
     private val state: MutableStateFlow<ChatState>,
     private val skillAccess: SkillAccess?,
     private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
-    private val createActivateSkillTool: ((app.chatme.core.SkillActivator) -> app.chatme.net.LocalTool?)? = null,
-    private val createUpsertChecklistTool: ((app.chatme.core.ChecklistArtifactStore) -> app.chatme.net.LocalTool?)? = null,
+    private val createActivateSkillTool: ((app.chatme.core.SkillActivator) -> app.chatme.capability.LocalTool?)? = null,
+    private val createUpsertChecklistTool: ((app.chatme.core.ChecklistArtifactStore) -> app.chatme.capability.LocalTool?)? = null,
 ) {
     private fun notice(session: String, text: String) = state.update {
         if (it.sessionKey == session) it.copy(notice = text) else it

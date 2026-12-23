@@ -31,7 +31,7 @@ import java.util.UUID
 
 data class ChatState(
     val enabledTools: Set<String> = emptySet(),
-    val toolRequest: app.chatme.net.ToolCall? = null,
+    val toolRequest: app.chatme.capability.ToolCall? = null,
     val conversations: List<ConversationEntity> = emptyList(),
     val messages: List<MessageEntity> = emptyList(),
     val conversationId: String? = null,
@@ -88,7 +88,7 @@ internal data class SessionInput(val text: String, val files: List<PendingFile>)
 
 internal data class ChatPlan(
     val model: ModelEntity, val effort: String, val turns: List<ChatTurn>,
-    val params: ChatParameters, val tools: app.chatme.net.ToolRegistry,
+    val params: ChatParameters, val tools: app.chatme.capability.ToolRegistry,
     val validateContext: (() -> Unit)? = null,
     val nativeWebSearch: NativeWebSearchWire = NativeWebSearchWire.NONE,
     val initialSteps: List<app.chatme.data.ToolRecord> = emptyList(),
@@ -118,7 +118,7 @@ internal fun ChatPlan.roundBudget(kind: String, rounds: List<app.chatme.net.Tool
 
 internal fun planChat(
     model: ModelEntity, effort: String, prompt: String, params: ChatParameters,
-    tools: app.chatme.net.ToolRegistry, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
+    tools: app.chatme.capability.ToolRegistry, confirmed: Boolean, path: List<MessageEntity>, attachments: List<AttachmentEntity>,
     kind: String, newText: String? = null, files: List<PendingFile> = emptyList(),
     skills: SkillSelection? = null, skillAccess: SkillAccess? = null,
     nativeWebSearch: NativeWebSearchWire = NativeWebSearchWire.NONE,
