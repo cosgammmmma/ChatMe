@@ -110,7 +110,7 @@ class CapabilityHostTest {
         }
     }
 
-    @Test fun upsertChecklistReplacesRedundantOrganizeToolAndParsesRawText() = runBlocking {
+    @Test fun upsertChecklistReplacesRedundantOrganizeToolAndParsesRawText(): Unit = runBlocking {
         val host = app.chatme.testCapabilities()
         val captured = mutableListOf<app.chatme.core.ChecklistArtifactUpsertRequest>()
         val upsert = checkNotNull(host.createUpsertChecklistTool { req ->
@@ -138,6 +138,39 @@ class CapabilityHostTest {
         assertEquals("紧急买药", req.items[0].text)
         assertEquals("high", req.items[0].priority)
         assertTrue(req.items.last().done)
+
+        // When local.checklist is disabled, replaceTool must be a no-op and never expose upsert_checklist
+        val withoutChecklist = host.tools.select(setOf("local.units")).replaceTool("local.checklist", upsert)
+        assertEquals(listOf("local.units"), withoutChecklist.definitions.map { it.id })
+
+        // Reject ambiguous or invalid upsert_checklist inputs
+        assertThrows(IllegalArgumentException::class.java) {
+            perRequest.parse("u2", "upsert_checklist", Json.parse("""{"title":"冲突","items":["a"],"raw_text":"- b"}""") as Json.Obj)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            perRequest.parse("u3", "upsert_checklist", Json.parse("""{"title":"空"}""") as Json.Obj)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            perRequest.parse("u4", "upsert_checklist", Json.parse("""{"title":"错排序","raw_text":"- a","sort_by":"invalid"}""") as Json.Obj)
+        }
+    }
+
+    @Test fun jsonEncodedEscapesControlCharactersAndRejectsLoneSurrogates() {
+        val sample = Json.Obj(
+            linkedMapOf(
+                "text" to Json.Str("a\"b\\c\b\u000C\n\r\t\u0001\u001F中文"),
+                "num" to Json.Num(42.0),
+                "ok" to Json.Bool(true),
+                "nil" to Json.Null,
+            ),
+        )
+        val encoded = sample.encoded()
+        assertEquals("""{"text":"a\"b\\c\b\f\n\r\t\u0001\u001f中文","num":42.0,"ok":true,"nil":null}""", encoded)
+        assertEquals(sample, Json.parse(encoded))
+
+        assertThrows(CharacterCodingException::class.java) {
+            Json.Str("\uD800").encoded()
+        }
     }
 
     private fun rejects(vararg details: String, build: () -> CapabilityHost) {

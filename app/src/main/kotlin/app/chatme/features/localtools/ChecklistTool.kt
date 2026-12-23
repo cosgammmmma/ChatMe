@@ -46,6 +46,7 @@ internal fun upsertChecklistTool(store: ChecklistArtifactStore): LocalTool = Loc
     val sortBy = (args.map["sort_by"] as? Json.Str)?.value?.trim()?.lowercase() ?: "priority"
     val rawItems = args.map["items"]
     val rawText = args.map["raw_text"]
+    require(rawItems == null || rawText == null) { "items 与 raw_text 不能同时提供" }
     val parsedItems = when {
         rawItems != null -> {
             val arr = rawItems as? Json.Arr ?: throw IllegalArgumentException("items 必须为数组")

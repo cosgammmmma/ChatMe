@@ -111,15 +111,11 @@ class ToolRegistry internal constructor(
         check(!catalog) { "不能直接修改共享工具目录" }
         checkActive()
         val remaining = byName.values.filter { it.definition.id != oldId }
-        val replaced = remaining.size < byName.size
+        if (remaining.size == byName.size) return this
         require(remaining.none { it.definition.name == replacement.definition.name || it.definition.id == replacement.definition.id }) {
             "替换工具冲突：${replacement.definition.name}"
         }
-        val entries = if (replaced) {
-            byName.values.map { if (it.definition.id == oldId) replacement else it }
-        } else {
-            remaining + replacement
-        }
+        val entries = byName.values.map { if (it.definition.id == oldId) replacement else it }
         return ToolRegistry(entries, budget, requestOwned = requestOwned, hasBoundTools = hasBoundTools)
     }
 
