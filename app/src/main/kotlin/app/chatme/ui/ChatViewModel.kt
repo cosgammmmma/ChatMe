@@ -6,7 +6,6 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import app.chatme.ChatMeApp
 import app.chatme.data.AppDb
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.BackupSummary
@@ -61,10 +60,10 @@ class ChatViewModel internal constructor(
     private val createActivateSkillTool: ((app.chatme.core.SkillActivator) -> app.chatme.capability.LocalTool?)? = null,
     private val createUpsertChecklistTool: ((app.chatme.core.ChecklistArtifactStore) -> app.chatme.capability.LocalTool?)? = null,
 ) : ViewModel() {
-    constructor(app: ChatMeApp) : this(app.db, ProviderAdapter(app.db, app.api, app.keys::get), {
+    internal constructor(app: UiAppHost) : this(app.db, ProviderAdapter(app.db, app.api, app.keys::get), {
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
             .joinToString("；") { "${it.providerName}：${it.detail}" }
-    }, File(app.filesDir, "picked"), { app.storageReady.await() },
+    }, app.pickedDir, { app.storageReady.await() },
         tools = app.capabilities.tools,
         skillAccess = SkillAccess(app.skills.state),
         skillManager = app.skills,
@@ -526,7 +525,7 @@ class ChatViewModel internal constructor(
     override fun onCleared() = sessions.close()
 
     companion object {
-        fun factory(app: ChatMeApp) = object : ViewModelProvider.Factory {
+        internal fun factory(app: UiAppHost) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T = ChatViewModel(app) as T
         }

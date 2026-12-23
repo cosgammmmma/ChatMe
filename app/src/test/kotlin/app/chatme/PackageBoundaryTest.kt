@@ -42,6 +42,7 @@ class PackageBoundaryTest {
                 target.startsWith("androidx.compose.")
             "runtime" -> area in features || area in setOf("ui", "data", "secure", "net", "ChatMeApp", "MainActivity", "*") ||
                 target.startsWith("android.app.") || target.startsWith("androidx.compose.")
+            "ui" -> area in setOf("ChatMeApp", "MainActivity")
             in features -> area in setOf("data", "secure", "ChatMeApp", "*") ||
                 target.startsWith("app.chatme.ui.ChatViewModel") || target == "app.chatme.ui.*" ||
                 (area in features && (area != from.first() || (from.size > 1 && from.take(2) != to.take(2))))
@@ -234,6 +235,8 @@ class PackageBoundaryTest {
             "documents" to "app.chatme.net.Api",
             "runtime" to "app.chatme.features.translate.Engine",
             "runtime.chat" to "app.chatme.ui.Screen",
+            "ui" to "app.chatme.ChatMeApp",
+            "ui.settings" to "app.chatme.ChatMeApp",
             "features.translate" to "app.chatme.features.quote.Action",
             "plugins.example" to "app.chatme.data.ChatDao",
             "plugins" to "app.chatme.secure.Keys",

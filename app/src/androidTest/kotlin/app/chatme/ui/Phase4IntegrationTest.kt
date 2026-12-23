@@ -162,7 +162,7 @@ class Phase4IntegrationTest {
 
     @Test fun productionWindowsShareTheApplicationRegistry() = runBlocking {
         val app = context.applicationContext as app.chatme.ChatMeApp
-        val factory = ChatViewModel.factory(app)
+        val factory = ChatViewModel.factory(app.uiHost)
         val ids = setOf("local.units")
         withContext(Dispatchers.Main) {
             val selections = List(2) { index ->

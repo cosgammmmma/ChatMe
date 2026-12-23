@@ -45,7 +45,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.chatme.ChatMeApp
 import app.chatme.core.ProviderPresets
 import app.chatme.data.ManualModelInput
 import app.chatme.data.ModelEntity
@@ -74,7 +73,7 @@ private val protocolOptions = listOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ProvidersAndModelsTab(
-    app: ChatMeApp,
+    app: UiAppHost,
     providers: List<ProviderEntity>,
     allModels: List<ModelEntity>,
 ) {

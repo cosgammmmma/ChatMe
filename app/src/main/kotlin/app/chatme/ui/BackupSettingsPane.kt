@@ -41,7 +41,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
-import app.chatme.ChatMeApp
 import app.chatme.data.BackupSkill
 import app.chatme.data.BackupSummary
 import app.chatme.data.ConflictChoice
@@ -64,7 +63,7 @@ internal class BackupPicker : ViewModel() {
     var choosingFile by mutableStateOf(false)
 }
 
-private suspend fun currentBackupSkills(app: ChatMeApp): List<BackupSkill> {
+private suspend fun currentBackupSkills(app: UiAppHost): List<BackupSkill> {
     app.skills.start()
     val state = app.skills.state.value
     if (!state.ready) return emptyList()
@@ -103,7 +102,7 @@ internal fun SkillRestoreRetry(backup: BackupController, epoch: Long, manage: ()
 
 @Composable
 internal fun DataAndBackupTab(
-    app: ChatMeApp,
+    app: UiAppHost,
     savedPrompt: String,
     restore: suspend (RestorePreview, ConflictChoice?) -> BackupSummary,
     defaults: @Composable () -> Unit,

@@ -34,6 +34,18 @@ class ChatMeApp : Application() {
 
     lateinit var storageReady: Deferred<String>
 
+    internal val uiHost: app.chatme.ui.UiAppHost = object : app.chatme.ui.UiAppHost {
+        override val db get() = this@ChatMeApp.db
+        override val keys get() = this@ChatMeApp.keys
+        override val api get() = this@ChatMeApp.api
+        override val appearance get() = this@ChatMeApp.appearance
+        override val capabilities get() = this@ChatMeApp.capabilities
+        override val pendingShare get() = this@ChatMeApp.pendingShare
+        override val skills get() = this@ChatMeApp.skills
+        override val storageReady get() = this@ChatMeApp.storageReady
+        override val pickedDir get() = File(this@ChatMeApp.filesDir, "picked")
+    }
+
     override fun onCreate() {
         super.onCreate()
         ensurePdfBoxInit(this)

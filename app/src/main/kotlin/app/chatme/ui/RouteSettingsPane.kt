@@ -48,7 +48,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.chatme.ChatMeApp
 import app.chatme.data.ChatDefaults
 import app.chatme.data.ModelEntity
 import app.chatme.data.ProviderEntity
@@ -74,7 +73,7 @@ private data class EditableRouteCase(
 
 @Composable
 internal fun RouteModesTab(
-    app: ChatMeApp,
+    app: UiAppHost,
     providers: List<ProviderEntity>,
     allModels: List<ModelEntity>,
     routeModes: List<RouteModeEntity>,
@@ -443,7 +442,7 @@ private fun RouteCaseEditorCard(
 }
 
 @Composable
-internal fun NewChatDefaults(app: ChatMeApp, providers: List<ProviderEntity>, models: List<ModelEntity>,
+internal fun NewChatDefaults(app: UiAppHost, providers: List<ProviderEntity>, models: List<ModelEntity>,
                             modes: List<RouteModeEntity>, cases: List<RouteCaseEntity>) {
     val rows by remember(app) { app.db.settings().observeDefaults() }.collectAsState(null)
     val saved = rows?.chatDefaults() ?: return

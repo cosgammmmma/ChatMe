@@ -48,19 +48,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import app.chatme.ChatMeApp
 
 private enum class SettingsPage { HOME, CUSTOM_STYLE, SKILLS }
 
 @Composable
-fun Root(app: ChatMeApp) {
+internal fun Root(app: UiAppHost) {
     val epoch by app.db.admission.restored.collectAsState()
     androidx.compose.runtime.key(epoch) { SessionRoot(app, epoch) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SessionRoot(app: ChatMeApp, epoch: Long) {
+private fun SessionRoot(app: UiAppHost, epoch: Long) {
     val vm: ChatViewModel = viewModel(factory = ChatViewModel.factory(app))
     fun dispatch(action: () -> Unit) = app.db.admission.dispatch(epoch, action)
     val state by vm.state.collectAsState()

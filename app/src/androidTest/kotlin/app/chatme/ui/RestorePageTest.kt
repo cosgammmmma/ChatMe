@@ -148,7 +148,7 @@ class RestorePageTest {
         show {
             key(generation.intValue) {
                 SettingsScreen(
-                    app,
+                    app.uiHost,
                     vm::restoreBackup,
                     initialTab = tab,
                     initialAdvancedSection = advancedSection,
@@ -174,7 +174,7 @@ class RestorePageTest {
 
     @Test fun settingsNavigationLabelsAndReturn() = page {
         var closed = false
-        show { SettingsScreen(app, vm::restoreBackup, onClose = { closed = true }) }
+        show { SettingsScreen(app.uiHost, vm::restoreBackup, onClose = { closed = true }) }
         for (label in listOf("设置", "外观", "服务", "数据", "高级")) {
             find(label) { c -> c.getOrNull(SemanticsProperties.Text)?.firstOrNull { it.text == label } }
         }
@@ -276,7 +276,7 @@ class RestorePageTest {
                 return models()
             }
         }
-        show { SettingsScreen(app, vm::restoreBackup, initialTab = 1, onClose = {}) }
+        show { SettingsScreen(app.uiHost, vm::restoreBackup, initialTab = 1, onClose = {}) }
         click(button("local"))
         click(button("刷新模型"))
         try {
@@ -292,7 +292,7 @@ class RestorePageTest {
     }
 
     @Test fun admittedPageWriteRefusesRestore() = page {
-        show { Root(app) }
+        show { Root(app.uiHost) }
         val change = button("low")
         val preview = previewRestore(db, serializeKeylessBackup(exportKeylessBackup(db)))
         val entered = CompletableDeferred<Unit>()
@@ -335,7 +335,7 @@ class RestorePageTest {
     }
 
     @Test fun unsavedRetryCannotCrossRestore() = page {
-        show { Root(app) }
+        show { Root(app.uiHost) }
         val preview = previewRestore(db, serializeKeylessBackup(exportKeylessBackup(db)))
         db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_final BEFORE UPDATE OF status ON messages BEGIN SELECT RAISE(ABORT,'final'); END")
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
@@ -363,7 +363,7 @@ class RestorePageTest {
     }
 
     @Test fun retainedDraftAndEffort() = page {
-        show { Root(app) }
+        show { Root(app.uiHost) }
         val edit = field("local draft")
         val effort = button("low")
         restore()
@@ -414,7 +414,7 @@ class RestorePageTest {
             withContext(Dispatchers.Main) { vm.newChat() }
             val source = vm.state.value.sessionKey
             // Match MainActivity's single Compose call site so saved launcher keys survive recreation.
-            suspend fun showRoot() = show { Root(app) }
+            suspend fun showRoot() = show { Root(app.uiHost) }
             showRoot()
             val click = button("加载文件")
             withContext(Dispatchers.Main) { assertTrue(click()) }
@@ -445,7 +445,7 @@ class RestorePageTest {
         val file = File.createTempFile("picker", ".txt", context.cacheDir).apply { writeText("selected") }
         try {
             val data = Intent().setData(FileProvider.getUriForFile(context, "${context.packageName}.files", file))
-            show { Root(app) }
+            show { Root(app.uiHost) }
             suspend fun launch(): Int {
                 val click = button("加载文件")
                 return withContext(Dispatchers.Main) { assertTrue(click()); picker.code.also { check(it != -1) } }

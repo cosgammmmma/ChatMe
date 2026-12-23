@@ -31,7 +31,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.chatme.ChatMeApp
 import app.chatme.core.WebSearchBackend
 import app.chatme.core.WebSearchConfig
 import app.chatme.data.ChatParameters
@@ -58,7 +57,7 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun AdvancedSettingsPane(
-    app: ChatMeApp,
+    app: UiAppHost,
     providers: List<ProviderEntity>,
     allModels: List<ModelEntity>,
     routeModes: List<RouteModeEntity>,
@@ -116,7 +115,7 @@ internal fun AdvancedSettingsPane(
 }
 
 @Composable
-private fun AdvancedParamsAndWebTab(app: ChatMeApp) {
+private fun AdvancedParamsAndWebTab(app: UiAppHost) {
     val savedTemp by app.db.settings().observe(KEY_TEMPERATURE).collectAsState(null)
     val savedTopP by app.db.settings().observe(KEY_TOP_P).collectAsState(null)
     val savedMaxTokens by app.db.settings().observe(KEY_MAX_TOKENS).collectAsState(null)

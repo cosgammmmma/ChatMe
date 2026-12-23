@@ -26,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import app.chatme.ChatMeApp
 import app.chatme.data.BackupSummary
 import app.chatme.data.ConflictChoice
 import app.chatme.data.KEY_GLOBAL_SYSTEM_PROMPT
@@ -44,7 +43,7 @@ internal const val ADVANCED_SECTION_TOOLS_SKILLS = 2
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsScreen(
-    app: ChatMeApp,
+    app: UiAppHost,
     restore: suspend (RestorePreview, ConflictChoice?) -> BackupSummary,
     initialTab: Int = SETTINGS_TAB_APPEARANCE,
     initialAdvancedSection: Int = ADVANCED_SECTION_PARAMS_WEB,

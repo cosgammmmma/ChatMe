@@ -31,7 +31,7 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
             }
             ChatMeTheme(app.appearance.style, dark) {
-                Root(app)
+                Root(app.uiHost)
             }
         }
     }

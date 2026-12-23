@@ -31,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import app.chatme.ChatMeApp
 import app.chatme.core.ProviderPresets
 import app.chatme.data.refreshOne
 import app.chatme.data.saveProvider
@@ -48,7 +47,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 internal fun QuickSetupCard(
-    app: ChatMeApp,
+    app: UiAppHost,
     epoch: Long,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,

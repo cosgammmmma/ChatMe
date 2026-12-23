@@ -41,14 +41,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.chatme.ChatMeApp
 import app.chatme.data.ModelEntity
 import app.chatme.data.ProviderEntity
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ModelPicker(
-    app: ChatMeApp,
+internal fun ModelPicker(
+    app: UiAppHost,
     activeRouteModeId: String? = null,
     activeProviderId: String? = null,
     activeModelId: String? = null,
