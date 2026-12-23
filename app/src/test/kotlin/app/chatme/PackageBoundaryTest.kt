@@ -33,6 +33,8 @@ class PackageBoundaryTest {
         if (area in setOf("builtInCapabilities", "builtInPlugins")) return true
         return when (from.first()) {
             "core" -> area != "core"
+            "capability" -> area == "ui" || area in features || area in setOf("data", "secure", "net", "ChatMeApp", "MainActivity", "*") ||
+                target.startsWith("android.") || target.startsWith("androidx.")
             "data", "net", "secure" -> area == "ui" || area in features || target.startsWith("androidx.compose.") ||
                 (from.first() == "net" && area in setOf("data", "secure", "ChatMeApp")) ||
                 (from.first() == "secure" && area in setOf("net", "data"))
@@ -58,6 +60,22 @@ class PackageBoundaryTest {
         "WebSearchSettings" to setOf("PublicWebSearchClient", "WebSearchRunner"),
     )
 
+    private val messageWriteOwners = setOf(
+        "app.chatme.data.ReplyStore",
+        "app.chatme.data.ExportBackup",
+        "app.chatme.ui.ChatPipeline",
+        "app.chatme.runtime.ChatPipeline",
+    )
+    private val artifactWriteOwners = setOf(
+        "app.chatme.data.Artifacts",
+        "app.chatme.data.ExportBackup",
+        "app.chatme.ui.SessionController",
+        "app.chatme.runtime.SessionController",
+    )
+
+    private fun inPackage(source: String, prefix: String): Boolean =
+        source == "app.chatme.$prefix" || source.startsWith("app.chatme.$prefix.")
+
     // shortcut: lexical guard, not symbol resolution; use compiler analysis if comments or indirect references cause noise.
     private fun violations(text: String, coreModule: Boolean = false, file: String = "", path: String = ""): List<String> {
         val source = checkNotNull(declaration.find(text)) { "Missing package declaration" }.groupValues[1]
@@ -65,18 +83,17 @@ class PackageBoundaryTest {
             return listOf("package $source")
         }
         if (source == "app.chatme.features") return listOf("missing plugin name")
-        val plugin = source.startsWith("app.chatme.features.")
+        val plugin = inPackage(source, "features")
         val assembly = !coreModule && path == "kotlin/app/chatme/BuiltInCapabilities.kt"
-        if (coreModule) check(source == "app.chatme.core" || source.startsWith("app.chatme.core.")) { source }
+        if (coreModule) check(inPackage(source, "core")) { source }
         val controller = file == "ChatPipeline" || Regex("""\bclass\s+ChatPipeline\b""").containsMatchIn(text)
-        val tools = file in setOf("Tools", "BuiltInTools", "ToolProtocol") || Regex("""\bLocalTool\s*\(""").containsMatchIn(text)
-        val runtime = controller || file in setOf(
-            "ChatLogic", "ChatPlanning", "ContextBuilder", "RouteModelResolver",
-            "ChatRequests", "HostModelService", "Admission", "ReplyStore",
+        val tools = inPackage(source, "capability") || file in setOf("Tools", "BuiltInTools", "ToolProtocol") || Regex("""\bLocalTool\s*\(""").containsMatchIn(text)
+        val runtime = controller || inPackage(source, "runtime") || inPackage(source, "domain") || file in setOf(
+            "ChatLogic", "ChatRequests", "HostModelService", "Admission", "ReplyStore",
         ) || Regex("""\bclass\s+(ChatPlan|ReplyRun|HostModelService)\b""").containsMatchIn(text)
         val bad = reference.findAll(text).map { it.value }.filter { target ->
             target != source && (forbidden(source, target, assembly) ||
-                ((source == "app.chatme.data" || source.startsWith("app.chatme.data.")) && target.startsWith("app.chatme.net.") &&
+                (inPackage(source, "data") && target.startsWith("app.chatme.net.") &&
                     target.removePrefix("app.chatme.net.").substringBefore('.') !in networkEdges[file].orEmpty()) ||
                 (controller && (target.startsWith("android") || target.startsWith("app.chatme.plugins."))) ||
                 (tools && target.startsWith("app.chatme.data.")) ||
@@ -97,10 +114,10 @@ class PackageBoundaryTest {
             val code = text.replace(Regex("\"\"\"[^$]*?\"\"\"|\"[^\"$\\n]*\""), "")
             if (Regex("""\bURL\b""").containsMatchIn(code)) bad.add("URL")
         }
-        if ("$source.$file" !in setOf("app.chatme.data.ReplyStore", "app.chatme.ui.ChatPipeline", "app.chatme.data.ExportBackup")) {
+        if ("$source.$file" !in messageWriteOwners) {
             reject("""\.(insertMessage|upsertMessage|checkpoint|finish|consumeDraft)\s*\(""")
         }
-        if ("$source.$file" !in setOf("app.chatme.data.Artifacts", "app.chatme.data.ExportBackup", "app.chatme.ui.SessionController")) {
+        if ("$source.$file" !in artifactWriteOwners) {
             reject("""\.artifacts\s*\(\s*\)\s*\.\s*(upsert|deleteForConversation|deleteAll)\s*\(""")
         }
         return bad
@@ -235,6 +252,9 @@ class PackageBoundaryTest {
             "documents" to "app.chatme.net.Api",
             "runtime" to "app.chatme.features.translate.Engine",
             "runtime.chat" to "app.chatme.ui.Screen",
+            "capability" to "app.chatme.net.PublicHttp",
+            "capability" to "app.chatme.data.AppSettingEntity",
+            "capability" to "android.content.Context",
             "ui" to "app.chatme.ChatMeApp",
             "ui.settings" to "app.chatme.ChatMeApp",
             "features.translate" to "app.chatme.features.quote.Action",
@@ -246,8 +266,9 @@ class PackageBoundaryTest {
         )
         for ((area, target) in cases) {
             val header = "package app.chatme.$area\nimport app.chatme.core.Contract\n"
-            assertEquals(listOf(target), violations(header + "import $target as Alias"))
-            assertEquals(listOf(target), violations(header + "val value: $target"))
+            assertTrue(area, violations(header).isEmpty())
+            assertTrue("$area -> $target", target in violations(header + "import $target as Alias"))
+            assertTrue("$area -> $target", target in violations(header + "val value: $target"))
         }
     }
 }

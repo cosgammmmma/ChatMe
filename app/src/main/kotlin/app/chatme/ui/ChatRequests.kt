@@ -152,7 +152,7 @@ internal class ChatRequests(
                 app.chatme.data.upsertChecklistArtifact(db, epoch, conversationId, replyId, req)
             }
             if (upsertTool != null) {
-                val withUpsert = plan.copy(tools = plan.tools.withExtraTool(upsertTool))
+                val withUpsert = plan.copy(tools = plan.tools.replaceTool("local.checklist", upsertTool))
                 plan = withUpsert.copy(params = params.copy(maxTokens = withUpsert.roundBudget(binding.provider.kind, emptyList())))
             }
         }

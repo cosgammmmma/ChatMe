@@ -110,6 +110,36 @@ class CapabilityHostTest {
         }
     }
 
+    @Test fun upsertChecklistReplacesRedundantOrganizeToolAndParsesRawText() = runBlocking {
+        val host = app.chatme.testCapabilities()
+        val captured = mutableListOf<app.chatme.core.ChecklistArtifactUpsertRequest>()
+        val upsert = checkNotNull(host.createUpsertChecklistTool { req ->
+            captured += req
+            app.chatme.core.ChecklistArtifactSnapshot(
+                artifactId = req.artifactId,
+                title = req.title,
+                version = 1,
+                payload = app.chatme.core.ChecklistArtifactPayload(req.title, req.items),
+            )
+        })
+        val perRequest = host.tools.select(setOf("local.units", "local.checklist")).replaceTool("local.checklist", upsert)
+        assertEquals(listOf("local.units", "local.checklist.upsert"), perRequest.definitions.map { it.id })
+        assertTrue(perRequest.definitions.none { it.name == "organize_checklist" })
+
+        val call = perRequest.parse(
+            "u1",
+            "upsert_checklist",
+            Json.parse("""{"title":"周末采购","raw_text":"- 牛奶\n- 紧急买药\n- 牛奶\n- [x] 拿快递"}""") as Json.Obj,
+        )
+        val result = call.execute(approved = true)
+        assertEquals(ToolResult.STATUS_OK, result.status)
+        val req = captured.single()
+        assertEquals(3, req.items.size)
+        assertEquals("紧急买药", req.items[0].text)
+        assertEquals("high", req.items[0].priority)
+        assertTrue(req.items.last().done)
+    }
+
     private fun rejects(vararg details: String, build: () -> CapabilityHost) {
         val message = assertThrows(IllegalArgumentException::class.java) { build() }.message.orEmpty()
         for (detail in details) assertTrue(message, detail in message)

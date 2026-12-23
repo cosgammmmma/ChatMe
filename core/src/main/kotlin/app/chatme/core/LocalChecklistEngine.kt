@@ -69,7 +69,15 @@ object LocalChecklistEngine {
         return collected
     }
 
-    private fun organize(title: String, rawEntries: List<String>, sortBy: String): String {
+    fun parseRawText(rawText: String, sortBy: String = "priority"): List<ChecklistItem> {
+        require(sortBy in setOf("priority", "original")) { "sort_by 仅支持 priority 或 original" }
+        val lines = rawText.split('\n', '\r', ';', '；').map { it.trim() }.filter { it.isNotEmpty() }
+        require(lines.isNotEmpty()) { "至少需要提供一条待办事项" }
+        require(lines.size <= MAX_ITEMS) { "单次最多整理 $MAX_ITEMS 条待办事项" }
+        return parseAndSort(lines, sortBy).first
+    }
+
+    private fun parseAndSort(rawEntries: List<String>, sortBy: String): Pair<List<ChecklistItem>, Int> {
         val seen = linkedSetOf<String>()
         var duplicatesRemoved = 0
         val parsed = mutableListOf<ChecklistItem>()
@@ -112,6 +120,11 @@ object LocalChecklistEngine {
             )
             else -> parsed.sortedWith(compareBy<ChecklistItem> { it.done }.thenBy { it.order })
         }
+        return sorted to duplicatesRemoved
+    }
+
+    private fun organize(title: String, rawEntries: List<String>, sortBy: String): String {
+        val (sorted, duplicatesRemoved) = parseAndSort(rawEntries, sortBy)
 
         val openCount = sorted.count { !it.done }
         val doneCount = sorted.count { it.done }

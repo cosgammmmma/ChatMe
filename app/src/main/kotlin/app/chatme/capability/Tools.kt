@@ -107,6 +107,22 @@ class ToolRegistry internal constructor(
         return ToolRegistry(byName.values.toList() + tool, budget, requestOwned = requestOwned, hasBoundTools = hasBoundTools)
     }
 
+    internal fun replaceTool(oldId: String, replacement: LocalTool): ToolRegistry {
+        check(!catalog) { "不能直接修改共享工具目录" }
+        checkActive()
+        val remaining = byName.values.filter { it.definition.id != oldId }
+        val replaced = remaining.size < byName.size
+        require(remaining.none { it.definition.name == replacement.definition.name || it.definition.id == replacement.definition.id }) {
+            "替换工具冲突：${replacement.definition.name}"
+        }
+        val entries = if (replaced) {
+            byName.values.map { if (it.definition.id == oldId) replacement else it }
+        } else {
+            remaining + replacement
+        }
+        return ToolRegistry(entries, budget, requestOwned = requestOwned, hasBoundTools = hasBoundTools)
+    }
+
     internal fun releaseAfter(run: kotlinx.coroutines.Job) {
         if (requestOwned) run.invokeOnCompletion { revoke() }
     }
