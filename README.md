@@ -2,13 +2,13 @@
 
 [产品纲领](docs/product-charter.md) · [改造方案](docs/refactor-plan.md) · [架构与写点](docs/architecture.md) · [更新日志](CHANGELOG.md)
 
-Android 直连大模型 API 的手机 AI 助手，无需 ChatMe 账号或中转服务器。当前代码基线为 **3.0.0（18）**，Android 8.0 起，正式包仅 ARM64。
+Android 直连大模型 API 的手机 AI 助手，无需 ChatMe 账号或中转服务器。当前代码基线为 **3.1.0（19）**，Android 8.0 起，正式包仅 ARM64。
 
 **核心方向**：给能拿到大模型 API 的普通用户提供开箱即用的手机助手体验——填上 API Key 就能处理截图/通知/文档提取、联网与网页总结、日常计算与写作翻译。架构上持续向**乐高式内部插件化**与**可中途插话的循环式 Agent（Agent Loop）**演进，详见 [改造方案](docs/refactor-plan.md)。
 
-**兼容提示**：已装 2.x 请保留原应用。3.0 与已发布的 2.x 同为 `app.chatme`，签名不同，不能覆盖安装或共存；3.0 只接受 v2 备份，不能恢复 v1。
+**兼容提示**：已装 2.x 请保留原应用。3.x 与已发布的 2.x 同为 `app.chatme`，签名不同，不能覆盖安装或共存；3.x 只接受 v2 备份，不能恢复 v1。
 
-## 当前基线能力（3.0.0）
+## 当前基线能力（3.1.0）
 
 1. **免配置预设与直连**：内置主流服务商预设（OpenAI 兼容、Anthropic、Gemini 及本地 Ollama/LM Studio），填 Key 自动拉取并选定推荐模型。公网强制 HTTPS，本机与局域网允许 HTTP 和空密钥。
 2. **多格式材料与系统分享**：支持从其他 App 直接分享图片、文本、代码、PDF 和 DOCX（扫描 PDF 支持离线中英文 OCR）；支持分支编辑、重新生成、历史搜索和 Markdown / JSON 导出。
