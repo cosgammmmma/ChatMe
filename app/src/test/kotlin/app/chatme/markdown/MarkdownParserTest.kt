@@ -1,7 +1,8 @@
-package app.chatme.ui
+﻿package app.chatme.markdown
 
 import app.chatme.data.escapeLikeQuery
 import app.chatme.data.normalizeSearchQuery
+import app.chatme.ui.suggestedExportName
 import org.junit.Assert.*
 import org.junit.Test
 
