@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import app.chatme.runtime.IncomingShare
+
 import app.chatme.capability.CapabilityHost
 import app.chatme.data.AppDb
 import app.chatme.net.Api

@@ -70,7 +70,6 @@ class PackageBoundaryTest {
     private val artifactWriteOwners = setOf(
         "app.chatme.data.Artifacts",
         "app.chatme.data.ExportBackup",
-        "app.chatme.ui.SessionController",
         "app.chatme.runtime.SessionController",
     )
 

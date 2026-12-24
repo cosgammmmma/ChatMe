@@ -1,4 +1,4 @@
-package app.chatme.ui
+package app.chatme.runtime
 
 import android.content.Context
 import android.net.Uri

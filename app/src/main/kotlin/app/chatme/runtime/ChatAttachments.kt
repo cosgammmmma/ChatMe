@@ -1,6 +1,4 @@
-package app.chatme.ui
-
-import app.chatme.runtime.*
+package app.chatme.runtime
 
 import app.chatme.core.Cap
 import app.chatme.core.MAX_SHARED_FILES

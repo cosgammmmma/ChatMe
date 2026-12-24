@@ -10,7 +10,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import app.chatme.ui.ChatMeTheme
 import app.chatme.ui.Root
-import app.chatme.ui.extractShareIntent
+import app.chatme.runtime.extractShareIntent
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
