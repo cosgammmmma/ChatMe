@@ -1,4 +1,4 @@
-package app.chatme.ui
+package app.chatme.runtime
 
 import app.chatme.core.SkillMatchInput
 import app.chatme.core.SkillMatcher
@@ -185,7 +185,7 @@ internal data class SkillPlanResolution(
 internal fun app.chatme.core.SkillCatalog.formatCatalogSlot(): String {
     require(entries.isNotEmpty()) { "技能目录为空" }
     return buildString {
-        appendLine("以下是当前可用技能的轻量目录（仅含名称与简介，未加载正文）。若任务确需某项技能的详细步骤，可调用 activate_skill(name) 按需加载；普通问题请直接回答，无需调用。")
+        appendLine("以下是当前可用技能的轻量目录（仅含名称与简介，未加载正文）。若任务确需某项技能的详细步骤，可调用 ${app.chatme.core.SkillActivator.TOOL_NAME}(name) 按需加载；普通问题请直接回答，无需调用。")
         for (item in entries) {
             append("- ")
             append(item.name)
@@ -207,7 +207,7 @@ internal fun injectSkillCatalog(turns: List<ChatTurn>, catalog: app.chatme.core.
 }
 
 /**
- * Per-run managed dynamic skill slot bound to [activate_skill].
+ * Per-run managed dynamic skill slot bound to [app.chatme.core.SkillActivator].
  * Shares the 4-skill / 64 KiB quota with [directSkills], mounts activated bodies into a
  * dedicated system slot for subsequent rounds, and validates live object identity on every round.
  */

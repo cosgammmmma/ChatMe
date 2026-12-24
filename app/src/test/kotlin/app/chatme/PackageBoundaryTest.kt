@@ -44,7 +44,7 @@ class PackageBoundaryTest {
                 target.startsWith("androidx.compose.")
             "markdown" -> area == "ui" || area in features || area in setOf("data", "secure", "net", "runtime", "domain", "documents", "ChatMeApp", "MainActivity", "*") ||
                 target.startsWith("android.") || target.startsWith("androidx.")
-            "runtime" -> area in features || area in setOf("ui", "data", "secure", "net", "ChatMeApp", "MainActivity", "*") ||
+            "runtime" -> (area in features && area != "skills") || area in setOf("ui", "secure", "ChatMeApp", "MainActivity", "*") ||
                 target.startsWith("android.app.") || target.startsWith("androidx.compose.")
             "ui" -> area in setOf("ChatMeApp", "MainActivity")
             in features -> area in setOf("data", "secure", "ChatMeApp", "*") ||
@@ -65,7 +65,6 @@ class PackageBoundaryTest {
     private val messageWriteOwners = setOf(
         "app.chatme.data.ReplyStore",
         "app.chatme.data.ExportBackup",
-        "app.chatme.ui.ChatPipeline",
         "app.chatme.runtime.ChatPipeline",
     )
     private val artifactWriteOwners = setOf(
@@ -255,6 +254,11 @@ class PackageBoundaryTest {
             "markdown" to "app.chatme.ui.ChatScreen",
             "markdown" to "android.content.Context",
             "runtime" to "app.chatme.features.translate.Engine",
+            "runtime" to "app.chatme.secure.Keys",
+            "runtime" to "app.chatme.ChatMeApp",
+            "runtime" to "app.chatme.MainActivity",
+            "runtime" to "android.app.Activity",
+            "runtime" to "androidx.compose.runtime.Composable",
             "runtime.chat" to "app.chatme.ui.Screen",
             "capability" to "app.chatme.net.PublicHttp",
             "capability" to "app.chatme.data.AppSettingEntity",

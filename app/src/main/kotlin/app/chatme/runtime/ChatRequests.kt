@@ -1,4 +1,4 @@
-package app.chatme.ui
+package app.chatme.runtime
 
 import app.chatme.core.NativeWebSearchWire
 import app.chatme.core.resolveNativeWebSearchWire

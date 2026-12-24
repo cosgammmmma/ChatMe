@@ -1,4 +1,4 @@
-﻿package app.chatme.markdown
+package app.chatme.markdown
 
 import app.chatme.data.escapeLikeQuery
 import app.chatme.data.normalizeSearchQuery

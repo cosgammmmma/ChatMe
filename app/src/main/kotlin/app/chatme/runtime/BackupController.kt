@@ -1,4 +1,4 @@
-package app.chatme.ui
+package app.chatme.runtime
 
 import app.chatme.core.SkillFormat
 import app.chatme.data.AppDb

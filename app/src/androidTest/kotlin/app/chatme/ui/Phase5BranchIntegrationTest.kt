@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import app.chatme.runtime.*
+
 import app.chatme.data.ProviderAdapter
 
 import android.graphics.Bitmap

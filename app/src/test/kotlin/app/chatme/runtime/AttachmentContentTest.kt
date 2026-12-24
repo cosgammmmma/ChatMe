@@ -1,4 +1,4 @@
-package app.chatme.ui
+package app.chatme.runtime
 
 import org.junit.Assert.*
 import org.junit.Test

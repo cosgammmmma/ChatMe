@@ -1,4 +1,4 @@
-package app.chatme.ui
+package app.chatme.runtime
 
 import java.text.BreakIterator
 import java.util.Locale

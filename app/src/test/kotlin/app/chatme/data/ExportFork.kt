@@ -1,6 +1,6 @@
 package app.chatme.data
 
-import app.chatme.ui.ChatState
+import app.chatme.runtime.ChatState
 import org.junit.Assert.assertFalse
 
 internal object ExportFork {

@@ -1,6 +1,6 @@
 package app.chatme.data
 
-import app.chatme.ui.requestHistoryForPath
+import app.chatme.runtime.requestHistoryForPath
 import org.junit.Assert.*
 import org.junit.Test
 

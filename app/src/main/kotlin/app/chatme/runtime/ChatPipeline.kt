@@ -1,4 +1,4 @@
-package app.chatme.ui
+package app.chatme.runtime
 
 import app.chatme.core.CapabilityBudget
 import app.chatme.core.ExecutionContext

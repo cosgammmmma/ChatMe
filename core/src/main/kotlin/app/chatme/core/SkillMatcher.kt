@@ -53,6 +53,10 @@ data class SkillActivationResult(
 /** Narrow per-request host contract for activating a skill into the run's dynamic system slot. */
 fun interface SkillActivator {
     fun activate(name: String): SkillActivationResult
+
+    companion object {
+        const val TOOL_NAME = "activate_skill"
+    }
 }
 
 /**

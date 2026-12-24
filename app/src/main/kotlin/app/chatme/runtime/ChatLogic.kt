@@ -1,4 +1,4 @@
-package app.chatme.ui
+package app.chatme.runtime
 
 import app.chatme.core.ModelResolver
 import app.chatme.core.ModelTarget
@@ -85,6 +85,19 @@ data class ChatState(
 }
 
 internal data class SessionInput(val text: String, val files: List<PendingFile>)
+
+internal fun ChatState.draftWrite(id: String, text: String, files: List<PendingFile>? = null): app.chatme.data.PendingDraft {
+    val now = System.currentTimeMillis()
+    val row = ConversationEntity(id, conversationTitle, providerId, model?.id, now, now, effort, text,
+        systemPrompt = systemPrompt, routeModeId = routeModeId, routeCaseId = routeCaseId)
+    val rows = files?.flatMap { file ->
+        listOf(AttachmentEntity("draft:$id:${file.path}", null, id, file.name, file.mime, file.path, now, file.documentJson())) +
+            file.doc?.renderedImages.orEmpty().map { path ->
+                AttachmentEntity("page:$id:$path", null, id, file.name, "image/png", path, now)
+            }
+    }
+    return app.chatme.data.PendingDraft(row, conversationId == null && sessionKey == id, rows)
+}
 
 internal data class ChatPlan(
     val model: ModelEntity, val effort: String, val turns: List<ChatTurn>,

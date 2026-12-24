@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import app.chatme.runtime.*
+
 import app.chatme.markdown.extractSearchSnippet
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background

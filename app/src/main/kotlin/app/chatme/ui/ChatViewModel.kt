@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import app.chatme.runtime.*
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
@@ -31,19 +33,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-
-internal fun ChatState.draftWrite(id: String, text: String, files: List<PendingFile>? = null): PendingDraft {
-    val now = System.currentTimeMillis()
-    val row = ConversationEntity(id, conversationTitle, providerId, model?.id, now, now, effort, text,
-        systemPrompt = systemPrompt, routeModeId = routeModeId, routeCaseId = routeCaseId)
-    val rows = files?.flatMap { file ->
-        listOf(AttachmentEntity("draft:$id:${file.path}", null, id, file.name, file.mime, file.path, now, file.documentJson())) +
-            file.doc?.renderedImages.orEmpty().map { path ->
-                AttachmentEntity("page:$id:$path", null, id, file.name, "image/png", path, now)
-            }
-    }
-    return PendingDraft(row, conversationId == null && sessionKey == id, rows)
-}
 
 class ChatViewModel internal constructor(
     private val db: AppDb,

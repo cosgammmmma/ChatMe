@@ -5,7 +5,7 @@ import app.chatme.capability.*
 import app.chatme.core.Json
 import app.chatme.net.*
 import app.chatme.testPlugins
-import app.chatme.ui.executeToolBatch
+import app.chatme.runtime.executeToolBatch
 import kotlinx.coroutines.runBlocking
 import okio.Buffer
 import org.junit.Assert.*

@@ -15,6 +15,7 @@ import app.chatme.capability.ToolRegistry
 import app.chatme.capability.ToolResult
 import app.chatme.net.ToolRound
 import app.chatme.net.ToolStream
+import app.chatme.runtime.executeToolBatch
 import app.chatme.testCapabilities
 import app.chatme.net.writeDefinition
 import app.chatme.net.writeRounds

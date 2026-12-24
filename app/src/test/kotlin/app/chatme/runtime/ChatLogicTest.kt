@@ -1,4 +1,4 @@
-package app.chatme.ui
+package app.chatme.runtime
 
 import app.chatme.data.DEFAULT_SYSTEM_TEXT
 import app.chatme.data.MessageEntity
@@ -15,6 +15,11 @@ import app.chatme.data.compilePrompts
 import app.chatme.domain.ContextBuilder
 import app.chatme.domain.RouteModelResolver
 import app.chatme.net.ChatTurn
+import app.chatme.ui.formatCollapsedStepLabel
+import app.chatme.ui.formatLoopStatusLabel
+import app.chatme.ui.formatQueuedSteersLabel
+import app.chatme.ui.hexColor
+import app.chatme.ui.parseBubbleColor
 import org.junit.Assert.*
 import org.junit.Test
 

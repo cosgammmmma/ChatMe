@@ -1,8 +1,8 @@
 package app.chatme.data
 
 import app.chatme.core.Json
-import app.chatme.ui.requestHistory
-import app.chatme.ui.trimHistoryForContext
+import app.chatme.runtime.requestHistory
+import app.chatme.runtime.trimHistoryForContext
 import org.junit.Assert.*
 import org.junit.Test
 

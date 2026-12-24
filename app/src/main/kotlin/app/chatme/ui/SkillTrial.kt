@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import app.chatme.runtime.*
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,13 +18,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-
-internal class SkillTrial(entry: SkillEntry, question: String, val epoch: Long) {
-    val selection = SkillSelection(listOf(entry), false)
-    val turns = selection.applyTo(listOf(ChatTurn("user", question.trim().also {
-        require(it.isNotEmpty() && it.length <= 4096) { "请输入 1–4096 字的测试问题" }
-    })))
-}
 
 @Composable
 internal fun SkillTrialDialog(entry: SkillEntry, models: HostModelService, epoch: Long, dismiss: () -> Unit) {

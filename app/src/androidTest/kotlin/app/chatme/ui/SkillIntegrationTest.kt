@@ -1,5 +1,7 @@
 package app.chatme.ui
 
+import app.chatme.runtime.*
+
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4

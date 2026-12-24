@@ -1,4 +1,4 @@
-package app.chatme.ui
+package app.chatme.runtime
 
 import app.chatme.data.AppDb
 import app.chatme.data.Binding
@@ -10,6 +10,7 @@ import app.chatme.domain.ContextBuilder
 import app.chatme.net.ChatOptions
 import app.chatme.net.ChatTurn
 import app.chatme.net.ChatUsage
+import app.chatme.skills.SkillEntry
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
@@ -19,6 +20,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 internal data class ModelChoice(val provider: ProviderEntity, val model: ModelEntity)
+
+internal class SkillTrial(entry: SkillEntry, question: String, val epoch: Long) {
+    val selection = SkillSelection(listOf(entry), false)
+    val turns = selection.applyTo(listOf(ChatTurn("user", question.trim().also {
+        require(it.isNotEmpty() && it.length <= 4096) { "请输入 1–4096 字的测试问题" }
+    })))
+}
 
 internal class HostModelService(
     private val db: AppDb,
