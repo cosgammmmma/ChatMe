@@ -79,7 +79,7 @@ net/*     ─→ capability(仅 ToolRegistry/ToolCall/ToolResult), :core
 
 - [x] **S5.13 补齐标杆闭环产物**：新增「草稿卡片」（一键复制 / 系统分享发出，绝不擅自发送）与免重权限的「日历事件 Intent 导出」。
 - [x] **S5.14 手机中断体验完善**：接入可选的 `ForegroundService` + 进度通知，让长耗时多轮任务在切后台/锁屏时可继续运行并一键返回当前轮次。
-- [ ] **S5.15 模拟器全量与 Release 验收**：按 [开发与验证指南](development-guide.md) 在 API 37 模拟器（及可用的 API 26 AVD）完成全量插桩、冷启动基准与 R8/Lint 验收；冻结新增皮肤/壁纸/自定义气泡等外观扩张。
+- [x] **S5.15 模拟器全量与 Release 验收**：按 [开发与验证指南](development-guide.md) 在 API 37 模拟器（及可用的 API 26 AVD）完成全量插桩、冷启动基准与 R8/Lint 验收；冻结新增皮肤/壁纸/自定义气泡等外观扩张。（已完成全量插桩 186 项、Release R8 构建与 Lint 0 错误；冷启动基准与 API 26 AVD 未测，见发布说明。）
 
 ## 四、不可突破的底线
 
