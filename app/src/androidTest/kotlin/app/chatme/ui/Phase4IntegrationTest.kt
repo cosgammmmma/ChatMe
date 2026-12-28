@@ -203,7 +203,7 @@ class Phase4IntegrationTest {
         openForSend()
         events("""{"type":"content_block_delta","delta":{"type":"text_delta","text":"plain"}}""", """{"type":"message_stop"}""")
         withContext(Dispatchers.Main) { vm.editDraft("hello"); vm.send() }
-        assertEquals("plain", waitFor { !it.sending }.messages.lastOrNull()?.text)
+        assertEquals("plain", waitFor { !it.sending && it.messages.isNotEmpty() }.messages.lastOrNull()?.text)
         assertEquals(1, server.requestCount)
         val declarations = body("anthropic").getJSONArray("tools").toString()
         assertFalse(declarations.contains("web_search_20250305"))
@@ -243,7 +243,7 @@ class Phase4IntegrationTest {
             val answer = "reply-${before + 1}"
             events("""{"type":"content_block_delta","delta":{"type":"text_delta","text":"$answer"}}""", """{"type":"message_stop"}""")
             withContext(Dispatchers.Main) { vm.editDraft("你好"); vm.send() }
-            val end = waitFor { !it.sending }
+            val end = waitFor { !it.sending && it.messages.isNotEmpty() }
             assertEquals(answer, end.messages.last().text)
             assertEquals("complete", end.messages.last().status)
             assertEquals(before + 1, server.requestCount)
@@ -643,7 +643,7 @@ class Phase4IntegrationTest {
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
             "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":25}}\n\ndata: [DONE]\n\n"))
         startCalculation()
-        val done = waitFor { !it.sending }.messages.last()
+        val done = waitFor { !it.sending && it.messages.isNotEmpty() }.messages.last()
         assertEquals(39, done.promptTokens)
         assertNull(done.completionTokens)
         fun body() = org.json.JSONObject(server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8())
@@ -669,7 +669,7 @@ class Phase4IntegrationTest {
         db.models().upsert(listOf(model.copy(contextWindow = round1Used + 20)))
         requestCalculation(1)
         startCalculation()
-        val end = waitFor { !it.sending }
+        val end = waitFor { !it.sending && it.messages.isNotEmpty() }
         assertTrue(end.notice.contains("上下文"))
         assertTrue(end.messages.last().toolTrace.contains("42"))
         assertEquals(1, server.requestCount)
@@ -678,7 +678,7 @@ class Phase4IntegrationTest {
     @Test fun repeatedCallIdNeverGetsSecondApproval() = runBlocking {
         repeat(2) { requestCalculation(1) }
         startCalculation()
-        val end = waitFor { !it.sending }
+        val end = waitFor { !it.sending && it.messages.isNotEmpty() }
         assertTrue(end.notice.contains("ID 重复"))
         assertNull(end.toolRequest)
         assertEquals(2, server.requestCount)
@@ -769,7 +769,7 @@ class Phase4IntegrationTest {
         createVm(tightRegistry)
         repeat(5) { requestCalculation(it) }
         startCalculation()
-        val end = waitFor { !it.sending }
+        val end = waitFor { !it.sending && it.messages.isNotEmpty() }
         assertTrue(end.messages.last().text.contains("上限"))
         assertEquals(3, Regex("\"result\":\"42\"").findAll(end.messages.last().toolTrace).count())
         assertTrue(end.messages.last().toolTrace.contains("max_steps_reached"))
