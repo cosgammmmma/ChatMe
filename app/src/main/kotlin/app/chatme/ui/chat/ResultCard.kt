@@ -16,6 +16,13 @@ import androidx.compose.ui.unit.dp
 import app.chatme.data.ARTIFACT_TYPE_CHECKLIST
 import app.chatme.data.ArtifactEntity
 
+private typealias ArtifactCard = @Composable (ArtifactEntity, (String, String) -> Unit, (String) -> Unit, Modifier) -> Unit
+
+private val checklistCard: ArtifactCard = { artifact, toggle, copy, modifier ->
+    ChecklistArtifactCard(artifact, toggle, copy, modifier)
+}
+private val artifactCards = mapOf(ARTIFACT_TYPE_CHECKLIST to checklistCard)
+
 @Composable
 internal fun ResultCard(
     artifact: ArtifactEntity,
@@ -23,14 +30,11 @@ internal fun ResultCard(
     onCopyMarkdown: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    when (artifact.type) {
-        ARTIFACT_TYPE_CHECKLIST -> ChecklistArtifactCard(
-            artifact = artifact,
-            onToggleItem = onToggleChecklistItem,
-            onCopyMarkdown = onCopyMarkdown,
-            modifier = modifier,
-        )
-        else -> UnsupportedArtifactCard(artifact = artifact, modifier = modifier)
+    val card = artifactCards[artifact.type]
+    if (card == null) {
+        UnsupportedArtifactCard(artifact = artifact, modifier = modifier)
+    } else {
+        card(artifact, onToggleChecklistItem, onCopyMarkdown, modifier)
     }
 }
 

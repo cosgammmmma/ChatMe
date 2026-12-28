@@ -110,10 +110,23 @@ class CapabilityHostTest {
         }
     }
 
+    @Test fun artifactFactoriesAreUniqueByTargetAndProbedAgainstOtherTools() {
+        val checklist = app.chatme.testCapabilities().artifactToolBindings.single { it.capabilityId == "local.checklist" }
+        val first = CapabilityPlugin("first", emptyList(), artifactToolBindings = listOf(checklist))
+        val second = CapabilityPlugin("second", emptyList(), artifactToolBindings = listOf(checklist))
+        rejects("清单产物工具工厂重复：first 与 second") { CapabilityHost(listOf(first, second)) }
+
+        val other = ArtifactToolBinding("local.other", "其他", "otherFactory") { units }
+        val third = CapabilityPlugin("third", emptyList(), artifactToolBindings = listOf(other))
+        assertEquals(listOf(checklist, other), CapabilityHost(listOf(first, third)).artifactToolBindings)
+        rejects("能力 ID 重复", "third.otherFactory") { CapabilityHost(listOf(local, third)) }
+    }
+
     @Test fun upsertChecklistReplacesRedundantOrganizeToolAndParsesRawText(): Unit = runBlocking {
         val host = app.chatme.testCapabilities()
         val captured = mutableListOf<app.chatme.core.ChecklistArtifactUpsertRequest>()
-        val upsert = checkNotNull(host.createUpsertChecklistTool { req ->
+        val binding = host.artifactToolBindings.single { it.capabilityId == "local.checklist" }
+        val upsert = checkNotNull(binding.factory { req ->
             captured += req
             app.chatme.core.ChecklistArtifactSnapshot(
                 artifactId = req.artifactId,
@@ -122,7 +135,7 @@ class CapabilityHostTest {
                 payload = app.chatme.core.ChecklistArtifactPayload(req.title, req.items),
             )
         })
-        val perRequest = host.tools.select(setOf("local.units", "local.checklist")).replaceTool("local.checklist", upsert)
+        val perRequest = host.tools.select(setOf("local.units", "local.checklist")).replaceTool(binding.capabilityId, upsert)
         assertEquals(listOf("local.units", "local.checklist.upsert"), perRequest.definitions.map { it.id })
         assertTrue(perRequest.definitions.none { it.name == "organize_checklist" })
 
@@ -140,7 +153,7 @@ class CapabilityHostTest {
         assertTrue(req.items.last().done)
 
         // When local.checklist is disabled, replaceTool must be a no-op and never expose upsert_checklist
-        val withoutChecklist = host.tools.select(setOf("local.units")).replaceTool("local.checklist", upsert)
+        val withoutChecklist = host.tools.select(setOf("local.units")).replaceTool(binding.capabilityId, upsert)
         assertEquals(listOf("local.units"), withoutChecklist.definitions.map { it.id })
 
         // Reject ambiguous or invalid upsert_checklist inputs

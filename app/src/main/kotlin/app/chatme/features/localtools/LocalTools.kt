@@ -1,5 +1,6 @@
 package app.chatme.features.localtools
 
+import app.chatme.capability.ArtifactToolBinding
 import app.chatme.capability.CapabilityPlugin
 import app.chatme.core.LocalCalculator
 import app.chatme.core.RiskLevel
@@ -12,7 +13,9 @@ import java.time.Clock
 internal fun localToolsPlugin(clock: Clock = Clock.systemDefaultZone()): CapabilityPlugin = CapabilityPlugin(
     "localtools",
     listOf(calculator, unitConverter, createDateTimeTool(clock), checklistTool),
-    upsertChecklistFactory = ::upsertChecklistTool,
+    artifactToolBindings = listOf(
+        ArtifactToolBinding(checklistTool.definition.id, "清单", "upsertChecklistFactory", ::upsertChecklistTool),
+    ),
 )
 
 internal val calculator = LocalTool(

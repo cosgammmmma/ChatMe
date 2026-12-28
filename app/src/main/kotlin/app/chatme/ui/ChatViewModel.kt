@@ -9,6 +9,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import app.chatme.capability.ArtifactToolBinding
 import app.chatme.data.AppDb
 import app.chatme.data.AttachmentEntity
 import app.chatme.data.BackupSummary
@@ -48,7 +49,7 @@ class ChatViewModel internal constructor(
     private val skillAccess: SkillAccess? = null,
     skillManager: app.chatme.skills.SkillManager? = null,
     private val createActivateSkillTool: ((app.chatme.core.SkillActivator) -> app.chatme.capability.LocalTool?)? = null,
-    private val createUpsertChecklistTool: ((app.chatme.core.ChecklistArtifactStore) -> app.chatme.capability.LocalTool?)? = null,
+    artifactToolBindings: List<ArtifactToolBinding> = emptyList(),
 ) : ViewModel() {
     internal constructor(app: UiAppHost) : this(app.db, ProviderAdapter(app.db, app.api, app.keys::get), {
         refreshProviders(app.db, app.keys, app.api).filter { !it.ok }
@@ -58,7 +59,7 @@ class ChatViewModel internal constructor(
         skillAccess = SkillAccess(app.skills.state),
         skillManager = app.skills,
         createActivateSkillTool = app.capabilities::createActivateSkillTool,
-        createUpsertChecklistTool = app.capabilities::createUpsertChecklistTool)
+        artifactToolBindings = app.capabilities.artifactToolBindings)
 
     private val _state = MutableStateFlow(ChatState(enabledTools = tools.defaultEnabledIds, restoreEpoch = db.admission.restored.value))
     private val catalogState = MutableStateFlow<CatalogSnapshot?>(null)
@@ -93,7 +94,7 @@ class ChatViewModel internal constructor(
     internal val hostModels = HostModelService(db, adapter, state, skillAccess)
     internal val backup = BackupController(db, _state, skillManager)
     private val requests = ChatRequests(streamer, db, tools, adapter, pickedDir, _state, skillAccess,
-        SessionController.sessionProjection(db.admission), createActivateSkillTool, createUpsertChecklistTool)
+        SessionController.sessionProjection(db.admission), createActivateSkillTool, artifactToolBindings)
 
     init {
         if (skillAccess != null) viewModelScope.launch {

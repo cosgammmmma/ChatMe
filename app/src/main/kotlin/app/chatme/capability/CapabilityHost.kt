@@ -10,14 +10,22 @@ internal data class BuiltInSkillSpec(val id: String, val keywords: Set<String>, 
     init { require(id.matches(Regex("[a-z0-9]+(?:-[a-z0-9]+)*")) && id.length <= 64) { "技能名无效：$id" } }
 }
 
+internal class ArtifactToolBinding(
+    val capabilityId: String,
+    val artifactLabel: String,
+    val factoryName: String,
+    val factory: (ChecklistArtifactStore) -> LocalTool?,
+)
+
 internal class CapabilityPlugin(
     val id: String,
     tools: List<LocalTool>,
     val skills: List<BuiltInSkillSpec> = emptyList(),
     val activateSkillFactory: ((SkillActivator) -> LocalTool)? = null,
-    val upsertChecklistFactory: ((ChecklistArtifactStore) -> LocalTool)? = null,
+    artifactToolBindings: List<ArtifactToolBinding> = emptyList(),
 ) {
     val tools = tools.toList()
+    val artifactToolBindings = artifactToolBindings.toList()
 
     init {
         require(id.matches(Regex("[a-z][a-z0-9_]{0,63}"))) { "插件 ID 无效：$id" }
@@ -36,7 +44,7 @@ internal class CapabilityHost(
     val specs = plugins.flatMap { it.skills }
     private val staticDescriptors: List<CapabilityDescriptor>
     private val activateSkillFactory: ((SkillActivator) -> LocalTool)?
-    private val upsertChecklistFactory: ((ChecklistArtifactStore) -> LocalTool)?
+    val artifactToolBindings: List<ArtifactToolBinding>
     val capabilities get() = CapabilityRegistry(staticDescriptors + skillDescriptors())
 
     init {
@@ -46,8 +54,7 @@ internal class CapabilityHost(
         val entries = mutableListOf<LocalTool>()
         var skillFactory: ((SkillActivator) -> LocalTool)? = null
         var skillFactoryOwner: String? = null
-        var checklistFactory: ((ChecklistArtifactStore) -> LocalTool)? = null
-        var checklistFactoryOwner: String? = null
+        val artifactFactoryOwners = mutableMapOf<String, String>()
 
         plugins.forEachIndexed { index, plugin ->
             pluginIds.claim("插件 ID", plugin.id, "plugins[$index]")
@@ -73,16 +80,15 @@ internal class CapabilityHost(
                 skillFactory = factory
                 skillFactoryOwner = plugin.id
             }
-            plugin.upsertChecklistFactory?.let { factory ->
-                require(checklistFactory == null) { "清单产物工具工厂重复：$checklistFactoryOwner 与 ${plugin.id}" }
-                val probe = factory(ChecklistArtifactStore { error("probe only") })
+            for (binding in plugin.artifactToolBindings) {
+                val previous = artifactFactoryOwners.put(binding.capabilityId, plugin.id)
+                require(previous == null) { "${binding.artifactLabel}产物工具工厂重复：$previous 与 ${plugin.id}" }
+                val probe = requireNotNull(binding.factory(ChecklistArtifactStore { error("probe only") }))
                 val def = probe.definition
-                val owner = "${plugin.id}.upsertChecklistFactory (${def.id})"
+                val owner = "${plugin.id}.${binding.factoryName} (${def.id})"
                 require(!def.id.startsWith("skill.")) { "工具不能使用 skill. 前缀：$owner" }
                 capabilityIds.claim("能力 ID", def.id, owner)
                 names.claim("协议名", def.name, owner)
-                checklistFactory = factory
-                checklistFactoryOwner = plugin.id
             }
         }
         nonToolDescriptors.forEachIndexed { index, descriptor ->
@@ -93,12 +99,10 @@ internal class CapabilityHost(
         fields = tools.definitions.map { ToolSettingField(it.id, it.label, it.description) }
         staticDescriptors = tools.definitions.map { it.descriptor } + nonToolDescriptors
         activateSkillFactory = skillFactory
-        upsertChecklistFactory = checklistFactory
+        artifactToolBindings = plugins.flatMap { it.artifactToolBindings }
     }
 
     fun createActivateSkillTool(activator: SkillActivator): LocalTool? = activateSkillFactory?.invoke(activator)
-
-    fun createUpsertChecklistTool(store: ChecklistArtifactStore): LocalTool? = upsertChecklistFactory?.invoke(store)
 }
 
 private fun MutableMap<String, String>.claim(field: String, key: String, owner: String) {

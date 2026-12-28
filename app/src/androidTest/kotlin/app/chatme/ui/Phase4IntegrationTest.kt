@@ -12,6 +12,7 @@ import app.chatme.ui.chat.renderLatexCached
 import app.chatme.runtime.*
 import app.chatme.data.ProviderAdapter
 import app.chatme.data.ModelTransport
+import app.chatme.capability.ArtifactToolBinding
 import app.chatme.capability.ToolRegistry
 import app.chatme.data.history
 import app.chatme.data.toolLabels
@@ -105,10 +106,10 @@ class Phase4IntegrationTest {
     private suspend fun createVm(
         tools: ToolRegistry = testCapabilities().tools,
         skillAccess: SkillAccess? = null,
-        createUpsertChecklistTool: ((app.chatme.core.ChecklistArtifactStore) -> app.chatme.capability.LocalTool?)? = null,
+        artifactToolBindings: List<ArtifactToolBinding> = emptyList(),
     ) = withContext(Dispatchers.Main) {
         vm = ChatViewModel(db, ProviderAdapter(db, api) { "test-key" }, { "" }, pickedDir, { "" },
-            tools = tools, skillAccess = skillAccess, createUpsertChecklistTool = createUpsertChecklistTool)
+            tools = tools, skillAccess = skillAccess, artifactToolBindings = artifactToolBindings)
         store.put("chat", vm)
     }
 
@@ -1216,7 +1217,7 @@ class Phase4IntegrationTest {
         val cap = testCapabilities()
         val checklistDef = cap.tools.definitions.first { it.id == "local.checklist" }
         val registry = ToolRegistry(listOf(fakeFetchTool, app.chatme.capability.LocalTool(checklistDef) { error("unused") }))
-        createVm(registry, createUpsertChecklistTool = cap::createUpsertChecklistTool)
+        createVm(registry, artifactToolBindings = cap.artifactToolBindings)
         openForSend()
 
         val fetchArgs = JSONObject().put("url", explicitUrl).toString()

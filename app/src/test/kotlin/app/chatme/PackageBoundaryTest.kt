@@ -20,6 +20,8 @@ class PackageBoundaryTest {
         "app.chatme.capability.CapabilityPlugin", "app.chatme.capability.ToolDefinition",
         "app.chatme.capability.LocalTool", "app.chatme.capability.PreparedTool", "app.chatme.capability.string",
         "app.chatme.capability.encoded",
+        // 产物工具绑定是声明期契约：宿主负责 probe 校验与重复检测，插件只能声明、不能触库。
+        "app.chatme.capability.ArtifactToolBinding",
     )
 
     private fun forbidden(source: String, target: String, assembly: Boolean): Boolean {
@@ -178,6 +180,7 @@ class PackageBoundaryTest {
             "app.chatme.core.Json", "app.chatme.core.LocalUnitConverter", "app.chatme.core.RiskLevel",
             "app.chatme.capability.CapabilityPlugin", "app.chatme.capability.LocalTool", "app.chatme.capability.ToolDefinition",
             "app.chatme.capability.PreparedTool", "app.chatme.capability.encoded", "app.chatme.features.localtools.other.Helper",
+            "app.chatme.capability.ArtifactToolBinding",
         )
         for (target in allowed) assertEquals(target, emptyList<String>(), scan("import $target as Alias"))
         assertTrue(scan("val plan = app.chatme.core.LocalUnitConverter.prepare(raw, from, to)").isEmpty())

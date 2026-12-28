@@ -19,6 +19,7 @@ import app.chatme.data.loadChatParameters
 import app.chatme.data.loadWebSearchConfig
 import app.chatme.data.resolveBranchPath
 import app.chatme.data.ModelTransport
+import app.chatme.capability.ArtifactToolBinding
 import app.chatme.capability.ToolRegistry
 import app.chatme.data.MAX_FILE_BYTES
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +43,7 @@ internal class ChatRequests(
     private val skillAccess: SkillAccess?,
     private val updateSession: (String, (ChatState) -> ChatState) -> Unit,
     private val createActivateSkillTool: ((app.chatme.core.SkillActivator) -> app.chatme.capability.LocalTool?)? = null,
-    private val createUpsertChecklistTool: ((app.chatme.core.ChecklistArtifactStore) -> app.chatme.capability.LocalTool?)? = null,
+    private val artifactToolBindings: List<ArtifactToolBinding> = emptyList(),
 ) {
     private fun notice(session: String, text: String) = state.update {
         if (it.sessionKey == session) it.copy(notice = text) else it
@@ -147,14 +148,13 @@ internal class ChatRequests(
                 plan = withActivate.prepareInitial(binding.provider.kind)
             }
         }
-        if ("local.checklist" in enabledTools && createUpsertChecklistTool != null) {
-            val upsertTool = createUpsertChecklistTool.invoke { req ->
+        for (artifact in artifactToolBindings) {
+            if (artifact.capabilityId !in enabledTools) continue
+            val upsertTool = artifact.factory { req ->
                 app.chatme.data.upsertChecklistArtifact(db, epoch, conversationId, replyId, req)
-            }
-            if (upsertTool != null) {
-                val withUpsert = plan.copy(tools = plan.tools.replaceTool("local.checklist", upsertTool))
-                plan = withUpsert.prepareInitial(binding.provider.kind)
-            }
+            } ?: continue
+            val withUpsert = plan.copy(tools = plan.tools.replaceTool(artifact.capabilityId, upsertTool))
+            plan = withUpsert.prepareInitial(binding.provider.kind)
         }
         validateRequest(plan.turns, pickedDir)
         plan
