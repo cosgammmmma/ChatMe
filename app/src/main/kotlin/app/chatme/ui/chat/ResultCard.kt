@@ -14,6 +14,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.chatme.data.ARTIFACT_TYPE_CHECKLIST
+import app.chatme.data.ARTIFACT_TYPE_DRAFT
+import app.chatme.data.ARTIFACT_TYPE_CALENDAR_EVENT
 import app.chatme.data.ArtifactEntity
 
 private typealias ArtifactCard = @Composable (ArtifactEntity, (String, String) -> Unit, (String) -> Unit, Modifier) -> Unit
@@ -21,7 +23,17 @@ private typealias ArtifactCard = @Composable (ArtifactEntity, (String, String) -
 private val checklistCard: ArtifactCard = { artifact, toggle, copy, modifier ->
     ChecklistArtifactCard(artifact, toggle, copy, modifier)
 }
-private val artifactCards = mapOf(ARTIFACT_TYPE_CHECKLIST to checklistCard)
+private val draftCard: ArtifactCard = { artifact, _, copy, modifier ->
+    DraftArtifactCard(artifact, copy, modifier)
+}
+private val calendarCard: ArtifactCard = { artifact, _, _, modifier ->
+    CalendarEventArtifactCard(artifact, modifier)
+}
+private val artifactCards = mapOf(
+    ARTIFACT_TYPE_CHECKLIST to checklistCard,
+    ARTIFACT_TYPE_DRAFT to draftCard,
+    ARTIFACT_TYPE_CALENDAR_EVENT to calendarCard,
+)
 
 @Composable
 internal fun ResultCard(

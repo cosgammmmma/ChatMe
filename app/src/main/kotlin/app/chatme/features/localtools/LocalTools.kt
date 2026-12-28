@@ -12,9 +12,11 @@ import java.time.Clock
 
 internal fun localToolsPlugin(clock: Clock = Clock.systemDefaultZone()): CapabilityPlugin = CapabilityPlugin(
     "localtools",
-    listOf(calculator, unitConverter, createDateTimeTool(clock), checklistTool),
+    listOf(calculator, unitConverter, createDateTimeTool(clock), checklistTool, draftTool, calendarEventTool),
     artifactToolBindings = listOf(
         ArtifactToolBinding(checklistTool.definition.id, "清单", "upsertChecklistFactory", ::upsertChecklistTool),
+        ArtifactToolBinding(draftTool.definition.id, "草稿", "upsertDraftFactory", ::upsertDraftTool),
+        ArtifactToolBinding(calendarEventTool.definition.id, "日历事件", "upsertCalendarEventFactory", ::upsertCalendarEventTool),
     ),
 )
 

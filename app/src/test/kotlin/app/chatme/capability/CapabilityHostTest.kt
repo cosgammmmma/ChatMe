@@ -1,6 +1,12 @@
 package app.chatme.capability
 
 import app.chatme.core.CapabilityKind
+import app.chatme.core.ArtifactStore
+import app.chatme.core.CalendarEventArtifactUpsertRequest
+import app.chatme.core.ChecklistArtifactUpsertRequest
+import app.chatme.core.ChecklistArtifactMerge
+import app.chatme.core.DraftArtifactUpsertRequest
+import app.chatme.core.RiskLevel
 import app.chatme.core.Json
 import app.chatme.capability.LocalTool
 import app.chatme.capability.PreparedTool
@@ -81,8 +87,8 @@ class CapabilityHostTest {
 
     @Test fun activateSkillToolIsBoundPerRequestWithoutAddingSettingsToggle() = runBlocking {
         val host = app.chatme.testCapabilities()
-        assertEquals(5, host.fields.size)
-        assertEquals(5, host.tools.definitions.size)
+        assertEquals(7, host.fields.size)
+        assertEquals(7, host.tools.definitions.size)
         assertTrue(host.fields.none { it.id.contains("activate_skill") })
 
         val seen = mutableListOf<String>()
@@ -122,19 +128,62 @@ class CapabilityHostTest {
         rejects("能力 ID 重复", "third.otherFactory") { CapabilityHost(listOf(local, third)) }
     }
 
+    private class RecordingStore : ArtifactStore {
+        val checklists = mutableListOf<ChecklistArtifactUpsertRequest>()
+        val drafts = mutableListOf<DraftArtifactUpsertRequest>()
+        val events = mutableListOf<CalendarEventArtifactUpsertRequest>()
+        override suspend fun upsertChecklist(request: ChecklistArtifactUpsertRequest) =
+            ChecklistArtifactMerge.merge(null, request).also { checklists += request }
+        override suspend fun upsertDraft(request: DraftArtifactUpsertRequest): Int {
+            drafts += request
+            return 2
+        }
+        override suspend fun upsertCalendarEvent(request: CalendarEventArtifactUpsertRequest): Int {
+            events += request
+            return 3
+        }
+    }
+
+    @Test fun artifactSchemasAndResultsAreLocalAndRedacted(): Unit = runBlocking {
+        val host = app.chatme.testCapabilities()
+        val store = RecordingStore()
+        val tools = host.artifactToolBindings.map { checkNotNull(it.factory(store)) }
+        val definitions = host.tools.definitions + tools.map { it.definition }
+        assertEquals(definitions.size, definitions.distinctBy { it.id }.size)
+        assertEquals(definitions.size, definitions.distinctBy { it.name }.size)
+        val registry = ToolRegistry(tools)
+        fun schema(name: String, required: List<String>, optional: Set<String>) {
+            val def = registry.definitions.single { it.name == "upsert_$name" }
+            assertEquals("local.$name.upsert", def.id)
+            assertEquals(RiskLevel.SAFE_LOCAL, def.riskLevel)
+            assertTrue(!def.readOnly && def.defaultEnabled)
+            val schema = Json.parse(def.schema) as Json.Obj
+            assertEquals(required.map { Json.Str(it) }, (schema.map["required"] as Json.Arr).items)
+            assertEquals(required.toSet() + optional + "artifact_id", (schema.map["properties"] as Json.Obj).map.keys)
+        }
+        schema("draft", listOf("title", "body"), emptySet())
+        schema("calendar_event", listOf("title", "startEpochMillis", "endEpochMillis"), setOf("location", "description", "allDay"))
+        val draft = registry.parse("d", "upsert_draft", Json.parse("""{"title":"标题","body":"私密草稿","artifact_id":"a"}""") as Json.Obj)
+        val event = registry.parse("e", "upsert_calendar_event", Json.parse(
+            """{"title":"私密会谈","startEpochMillis":1800000000000,"endEpochMillis":1800003600000,"location":"密室"}"""
+        ) as Json.Obj)
+        assertTrue(store.drafts.isEmpty() && store.events.isEmpty())
+        assertEquals("a", draft.preview)
+        assertEquals("calendar-event-main", event.preview)
+        assertEquals("""{"artifact_id":"a","version":2}""", draft.execute(true).value)
+        assertEquals("""{"artifact_id":"calendar-event-main","version":3}""", event.execute(true).value)
+        assertEquals("私密草稿", store.drafts.single().payload.body)
+        assertEquals("密室", store.events.single().payload.location)
+        assertThrows(IllegalArgumentException::class.java) {
+            registry.parse("x", "upsert_draft", Json.parse("""{"title":"标题","body":"内容","send":true}""") as Json.Obj)
+        }
+    }
+
     @Test fun upsertChecklistReplacesRedundantOrganizeToolAndParsesRawText(): Unit = runBlocking {
         val host = app.chatme.testCapabilities()
-        val captured = mutableListOf<app.chatme.core.ChecklistArtifactUpsertRequest>()
+        val store = RecordingStore()
         val binding = host.artifactToolBindings.single { it.capabilityId == "local.checklist" }
-        val upsert = checkNotNull(binding.factory { req ->
-            captured += req
-            app.chatme.core.ChecklistArtifactSnapshot(
-                artifactId = req.artifactId,
-                title = req.title,
-                version = 1,
-                payload = app.chatme.core.ChecklistArtifactPayload(req.title, req.items),
-            )
-        })
+        val upsert = checkNotNull(binding.factory(store))
         val perRequest = host.tools.select(setOf("local.units", "local.checklist")).replaceTool(binding.capabilityId, upsert)
         assertEquals(listOf("local.units", "local.checklist.upsert"), perRequest.definitions.map { it.id })
         assertTrue(perRequest.definitions.none { it.name == "organize_checklist" })
@@ -146,7 +195,7 @@ class CapabilityHostTest {
         )
         val result = call.execute(approved = true)
         assertEquals(ToolResult.STATUS_OK, result.status)
-        val req = captured.single()
+        val req = store.checklists.single()
         assertEquals(3, req.items.size)
         assertEquals("紧急买药", req.items[0].text)
         assertEquals("high", req.items[0].priority)

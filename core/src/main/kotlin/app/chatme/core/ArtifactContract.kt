@@ -2,7 +2,7 @@ package app.chatme.core
 
 /**
  * Pure JVM contract for in-place updatable checklist artifacts stored per conversation.
- * Plugins depend only on [ChecklistArtifactStore]; persistence and admission stay in the host.
+ * Plugins depend only on [ArtifactStore]; persistence and admission stay in the host.
  */
 data class ChecklistArtifactItem(
     val id: String,
@@ -129,7 +129,6 @@ data class ChecklistArtifactUpsertRequest(
 
     companion object {
         const val DEFAULT_ARTIFACT_ID = "checklist-main"
-        private val ARTIFACT_ID_PATTERN = Regex("[a-zA-Z0-9_.:-]{1,64}")
     }
 }
 
@@ -233,12 +232,16 @@ object ChecklistArtifactMerge {
     }
 }
 
-/** Narrow host-bound persistence interface injected into the checklist plugin per request. */
-fun interface ChecklistArtifactStore {
-    suspend fun upsert(request: ChecklistArtifactUpsertRequest): ChecklistArtifactSnapshot
+internal val ARTIFACT_ID_PATTERN = Regex("[a-zA-Z0-9_.:-]{1,64}")
+
+/** Bound to one conversation and epoch. Replacement writes return the committed version. */
+interface ArtifactStore {
+    suspend fun upsertChecklist(request: ChecklistArtifactUpsertRequest): ChecklistArtifactSnapshot
+    suspend fun upsertDraft(request: DraftArtifactUpsertRequest): Int
+    suspend fun upsertCalendarEvent(request: CalendarEventArtifactUpsertRequest): Int
 }
 
-private fun StringBuilder.appendEscapedJson(value: String): StringBuilder {
+internal fun StringBuilder.appendEscapedJson(value: String): StringBuilder {
     append('"')
     for (ch in value) {
         when (ch) {

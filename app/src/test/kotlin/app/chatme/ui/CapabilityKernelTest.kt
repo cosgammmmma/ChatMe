@@ -59,15 +59,16 @@ class CapabilityKernelTest {
 
     @Test fun catalogToolsDefaultEnabledWithRiskLevels() {
         val catalogTools = testCapabilities().tools
-        val five = listOf(
+        val defaults = listOf(
             "calculator" to "calculator", "local.units" to "convert_units",
             "local.datetime" to "date_time", "local.checklist" to "organize_checklist",
+            "local.draft" to "prepare_draft", "local.calendar_event" to "prepare_calendar_event",
             "web.fetch" to "fetch_webpage",
         )
-        assertEquals(five, catalogTools.definitions.map { it.id to it.name })
+        assertEquals(defaults, catalogTools.definitions.map { it.id to it.name })
         assertEquals(catalogTools.definitions, testCapabilities(webSearchRunner = null).tools.definitions)
         assertEquals(
-            setOf("calculator", "local.units", "local.datetime", "local.checklist", "web.fetch"),
+            setOf("calculator", "local.units", "local.datetime", "local.checklist", "local.draft", "local.calendar_event", "web.fetch"),
             catalogTools.defaultEnabledIds,
         )
         val byId = catalogTools.definitions.associateBy { it.id }
@@ -78,10 +79,10 @@ class CapabilityKernelTest {
         assertEquals(RiskLevel.READ_NETWORK, byId.getValue("web.fetch").riskLevel)
 
         val production = testCapabilities { _, _ -> error("注册时不应发起搜索") }.tools
-        val six = five + ("web.search" to "search_web")
-        assertEquals(six, production.definitions.map { it.id to it.name })
-        assertEquals(six.map { it.first }.toSet(), production.defaultEnabledIds)
-        assertEquals(catalogTools.definitions, production.definitions.take(5))
+        val all = defaults + ("web.search" to "search_web")
+        assertEquals(all, production.definitions.map { it.id to it.name })
+        assertEquals(all.map { it.first }.toSet(), production.defaultEnabledIds)
+        assertEquals(catalogTools.definitions, production.definitions.take(7))
         assertEquals(RiskLevel.READ_NETWORK, production.definitions.last().riskLevel)
     }
 

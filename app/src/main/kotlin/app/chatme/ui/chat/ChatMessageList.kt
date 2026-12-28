@@ -77,6 +77,10 @@ internal fun ChatMessageList(
     onToggleChecklistItem: (String, String) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
+    val copyArtifact: (String) -> Unit = { text ->
+        copyToClipboard(context, "artifact", text)
+        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+    }
     val colors = MaterialTheme.colorScheme
     val attachmentsByMessage = remember(state.attachments) { state.attachments.groupBy { it.messageId } }
     val messageIds = remember(state.messages) { state.messages.mapTo(hashSetOf()) { it.id } }
@@ -247,10 +251,7 @@ internal fun ChatMessageList(
                         ResultCard(
                             artifact = artifact,
                             onToggleChecklistItem = onToggleChecklistItem,
-                            onCopyMarkdown = { md ->
-                                copyToClipboard(context, "checklist", md)
-                                Toast.makeText(context, "已复制清单", Toast.LENGTH_SHORT).show()
-                            },
+                            onCopyMarkdown = copyArtifact,
                             modifier = Modifier.padding(top = 6.dp),
                         )
                     }
@@ -259,10 +260,7 @@ internal fun ChatMessageList(
                     ResultCard(
                         artifact = artifact,
                         onToggleChecklistItem = onToggleChecklistItem,
-                        onCopyMarkdown = { md ->
-                            copyToClipboard(context, "checklist", md)
-                            Toast.makeText(context, "已复制清单", Toast.LENGTH_SHORT).show()
-                        },
+                        onCopyMarkdown = copyArtifact,
                     )
                 }
                 if (state.messages.isNotEmpty()) {

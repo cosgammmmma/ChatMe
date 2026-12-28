@@ -1,5 +1,7 @@
 package app.chatme.data
 
+import app.chatme.core.CalendarEventArtifactUpsertRequest
+import app.chatme.core.DraftArtifactUpsertRequest
 import app.chatme.core.ChecklistArtifactMerge
 import app.chatme.core.ChecklistArtifactPayload
 import app.chatme.core.ChecklistArtifactSnapshot
@@ -11,6 +13,8 @@ import kotlinx.coroutines.withContext
 
 internal const val MAX_ARTIFACT_PAYLOAD_BYTES = 64 * 1024
 internal const val ARTIFACT_TYPE_CHECKLIST = "checklist"
+internal const val ARTIFACT_TYPE_DRAFT = "draft"
+internal const val ARTIFACT_TYPE_CALENDAR_EVENT = "calendar_event"
 
 private val ARTIFACT_ID_REGEX = Regex("[a-zA-Z0-9_.:-]{1,64}")
 private val ARTIFACT_TYPE_REGEX = Regex("[a-z0-9_.-]{1,32}")
@@ -39,6 +43,33 @@ internal suspend fun upsertArtifact(db: AppDb, epoch: Long, row: ArtifactEntity)
     }
 }
 
+internal suspend fun upsertDraftArtifact(
+    db: AppDb, epoch: Long, conversationId: String, replyId: String?, request: DraftArtifactUpsertRequest,
+    now: Long = System.currentTimeMillis(),
+) = replaceArtifact(db, epoch, ArtifactEntity(conversationId, request.artifactId, ARTIFACT_TYPE_DRAFT,
+    request.payload.title, 1, request.payload.toJson(), replyId, now))
+
+internal suspend fun upsertCalendarEventArtifact(
+    db: AppDb, epoch: Long, conversationId: String, replyId: String?, request: CalendarEventArtifactUpsertRequest,
+    now: Long = System.currentTimeMillis(),
+) = replaceArtifact(db, epoch, ArtifactEntity(conversationId, request.artifactId, ARTIFACT_TYPE_CALENDAR_EVENT,
+    request.payload.title, 1, request.payload.toJson(), replyId, now))
+
+private suspend fun replaceArtifact(db: AppDb, epoch: Long, row: ArtifactEntity): Int = db.admission.write(epoch) {
+    withContext(Dispatchers.IO + NonCancellable) {
+        db.admission.writes.withLock {
+            check(db.chat().conversation(row.conversationId) != null) { "会话已不存在，无法保存产物" }
+            val current = db.artifacts().get(row.conversationId, row.artifactId)
+            check(current == null || current.type == row.type) { "产物 ID 已被其他类型占用" }
+            val next = row.copy(version = (current?.version ?: 0) + 1,
+                sourceReplyId = row.sourceReplyId ?: current?.sourceReplyId)
+            validateArtifactEntity(next)
+            db.artifacts().upsert(next)
+            next.version
+        }
+    }
+}
+
 internal suspend fun upsertChecklistArtifact(
     db: AppDb,
     epoch: Long,
@@ -51,7 +82,8 @@ internal suspend fun upsertChecklistArtifact(
         db.admission.writes.withLock {
             check(db.chat().conversation(conversationId) != null) { "会话已不存在，无法更新清单" }
             val currentRow = db.artifacts().get(conversationId, request.artifactId)
-            val existing = currentRow?.takeIf { it.type == ARTIFACT_TYPE_CHECKLIST }?.let { row ->
+            check(currentRow == null || currentRow.type == ARTIFACT_TYPE_CHECKLIST) { "产物 ID 已被其他类型占用" }
+            val existing = currentRow?.let { row ->
                 runCatching {
                     ChecklistArtifactSnapshot(
                         artifactId = row.artifactId,

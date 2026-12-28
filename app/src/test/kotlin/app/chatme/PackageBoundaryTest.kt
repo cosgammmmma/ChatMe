@@ -115,11 +115,11 @@ class PackageBoundaryTest {
         fun reject(pattern: String) {
             Regex(pattern).find(text)?.let { bad.add(it.value) }
         }
-        if (runtime || file in setOf("Api", "ToolProtocol", "Tools")) reject("""\b(calculator|builtInTools|builtInCapabilities|Calculator|unitConverter|convert_units|dateTimeTool|date_time|checklistTool|organize_checklist|upsert_checklist|webFetchTool|fetch_webpage|search_web|activate_skill)\b""")
+        if (runtime || file in setOf("Api", "ToolProtocol", "Tools")) reject("""\b(calculator|builtInTools|builtInCapabilities|Calculator|unitConverter|convert_units|dateTimeTool|date_time|checklistTool|organize_checklist|upsert_checklist|draftTool|calendarEventTool|prepare_draft|prepare_calendar_event|upsert_draft|upsert_calendar_event|webFetchTool|fetch_webpage|search_web|activate_skill)\b""")
         if (runtime || tools || plugin) reject("""\b(Keys|apiKey|keyFor|providerCredentials|credential|ProviderInput|ChatMeApp|ProviderAdapter|keyReader)\b|\b(val|var)\s+(key|secret|token)\b|\bkeys\s*(::|\.)\s*get\b""")
         if (tools || controller || plugin) reject("""\b(ChatViewModel|ChatState|AppDb|\w+Dao|Api|RoomReplyStore)\b""")
         if (plugin) {
-            reject("""\b(Context|Application|Activity|ViewModel|CapabilityHost|ToolRegistry|ModelTransport|MainActivity|SessionController|HostModelService|ChatPipeline|PluginContext)\b""")
+            reject("""\b(Context|Intent|startActivity|Application|Activity|ViewModel|CapabilityHost|ToolRegistry|ModelTransport|MainActivity|SessionController|HostModelService|ChatPipeline|PluginContext)\b""")
             reject("""(?i)\b(\w*dao|\w*api[_-]?key)\b""")
             reject("""\b(java\.(io|nio\.file|net|lang\.reflect)|javax\.net|kotlin\.(io|reflect)|kotlinx\.io|okio|io\.ktor|retrofit2)\.""")
             reject("""\b(File|Files|Path|FileInputStream|FileOutputStream|Socket|OkHttpClient|HttpClient|ClassLoader|forName|getDeclared\w+|javaClass|readText|writeText|readBytes|writeBytes)\b|::class\.java\b""")
@@ -188,13 +188,14 @@ class PackageBoundaryTest {
         assertTrue(scan("import app.chatme.core.*").isEmpty())
         assertTrue(violations("package app.chatme.features.web\nimport app.chatme.net.WebSearchRunner").isEmpty())
         assertTrue(violations("package app.chatme.features.skills\nimport app.chatme.core.SkillActivator").isEmpty())
-        assertTrue(violations("package app.chatme.features.localtools\nimport app.chatme.core.ChecklistArtifactStore").isEmpty())
+        assertTrue(violations("package app.chatme.features.localtools\nimport app.chatme.core.ArtifactStore").isEmpty())
         assertTrue(violations("package app.chatme.features.web\nimport app.chatme.core.ExecutionContext").isEmpty())
         assertTrue(scan("import app.chatme.features.localtools.other.*").isEmpty())
 
         for (target in listOf(
             "app.chatme.features.localtools2.Helper", "app.chatme.features.web.Fetch", "app.chatme.data.ChatDao",
-            "app.chatme.data.ArtifactDao", "app.chatme.data.ArtifactEntity", "app.chatme.data.Artifacts",
+            "app.chatme.data.ArtifactDao", "app.chatme.data.ArtifactEntity", "app.chatme.data.Artifacts", "app.chatme.data.ArtifactStore",
+            "android.content.Intent", "app.chatme.ui.chat.DraftArtifactCard", "app.chatme.ui.chat.CalendarEventArtifactCard",
             "app.chatme.data.Admission", "app.chatme.data.PendingSteerQueue", "app.chatme.data.SteerInput", "app.chatme.data.LoopStatus",
             "app.chatme.secure.Keys", "app.chatme.ui.Screen", "app.chatme.ui.ResultCard", "app.chatme.ui.ChecklistArtifactCard",
             "app.chatme.ui.DynamicSkillSlot", "app.chatme.skills.SkillManager", "app.chatme.ChatMeApp",
@@ -212,6 +213,7 @@ class PackageBoundaryTest {
             "import java.io.*", "import okhttp3.*", "import kotlin.reflect.*", "Class.forName(name)", "URL(address)",
             "val db: AppDb", "val store: OtherDao", "val read = keys::get", "val apiKey: String", "val API_KEY: String",
             "val vm: ChatViewModel", "val ctx: Context", "val host: CapabilityHost", "File(path).readText()",
+            "val outbound: Intent", "startActivity(outbound)",
         )) assertTrue(code, scan(code).isNotEmpty())
     }
 
@@ -243,6 +245,8 @@ class PackageBoundaryTest {
         blocked("Tools", "net", "val tool = dateTimeTool")
         blocked("ChatPipeline", "ui", "val tool = checklistTool")
         blocked("ChatPipeline", "ui", "val tool = upsert_checklist")
+        blocked("ChatPipeline", "ui", "val tool = upsert_draft")
+        blocked("ChatPipeline", "ui", "val tool = upsert_calendar_event")
         blocked("Other", "net", "import app.chatme.data.Binding as B")
         blocked("Other", "net", "import app.chatme.builtInCapabilities as assemble")
         blocked("ChatRequests", "ui", "val tools = app.chatme.builtInCapabilities().tools")

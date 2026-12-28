@@ -1,5 +1,9 @@
 package app.chatme.runtime
 
+import app.chatme.core.ArtifactStore
+import app.chatme.core.CalendarEventArtifactUpsertRequest
+import app.chatme.core.ChecklistArtifactUpsertRequest
+import app.chatme.core.DraftArtifactUpsertRequest
 import app.chatme.core.NativeWebSearchWire
 import app.chatme.core.resolveNativeWebSearchWire
 import app.chatme.documents.*
@@ -148,11 +152,17 @@ internal class ChatRequests(
                 plan = withActivate.prepareInitial(binding.provider.kind)
             }
         }
+        val store = object : ArtifactStore {
+            override suspend fun upsertChecklist(request: ChecklistArtifactUpsertRequest) =
+                app.chatme.data.upsertChecklistArtifact(db, epoch, conversationId, replyId, request)
+            override suspend fun upsertDraft(request: DraftArtifactUpsertRequest) =
+                app.chatme.data.upsertDraftArtifact(db, epoch, conversationId, replyId, request)
+            override suspend fun upsertCalendarEvent(request: CalendarEventArtifactUpsertRequest) =
+                app.chatme.data.upsertCalendarEventArtifact(db, epoch, conversationId, replyId, request)
+        }
         for (artifact in artifactToolBindings) {
             if (artifact.capabilityId !in enabledTools) continue
-            val upsertTool = artifact.factory { req ->
-                app.chatme.data.upsertChecklistArtifact(db, epoch, conversationId, replyId, req)
-            } ?: continue
+            val upsertTool = artifact.factory(store) ?: continue
             val withUpsert = plan.copy(tools = plan.tools.replaceTool(artifact.capabilityId, upsertTool))
             plan = withUpsert.prepareInitial(binding.provider.kind)
         }

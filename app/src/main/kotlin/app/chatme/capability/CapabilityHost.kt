@@ -3,7 +3,10 @@ package app.chatme.capability
 import app.chatme.core.CapabilityDescriptor
 import app.chatme.core.CapabilityKind
 import app.chatme.core.CapabilityRegistry
-import app.chatme.core.ChecklistArtifactStore
+import app.chatme.core.ArtifactStore
+import app.chatme.core.ChecklistArtifactUpsertRequest
+import app.chatme.core.CalendarEventArtifactUpsertRequest
+import app.chatme.core.DraftArtifactUpsertRequest
 import app.chatme.core.SkillActivator
 
 internal data class BuiltInSkillSpec(val id: String, val keywords: Set<String>, val attachmentTypes: Set<String> = emptySet()) {
@@ -14,8 +17,14 @@ internal class ArtifactToolBinding(
     val capabilityId: String,
     val artifactLabel: String,
     val factoryName: String,
-    val factory: (ChecklistArtifactStore) -> LocalTool?,
+    val factory: (ArtifactStore) -> LocalTool?,
 )
+
+private object ProbeStore : ArtifactStore {
+    override suspend fun upsertChecklist(request: ChecklistArtifactUpsertRequest): Nothing = error("probe only")
+    override suspend fun upsertDraft(request: DraftArtifactUpsertRequest): Nothing = error("probe only")
+    override suspend fun upsertCalendarEvent(request: CalendarEventArtifactUpsertRequest): Nothing = error("probe only")
+}
 
 internal class CapabilityPlugin(
     val id: String,
@@ -83,7 +92,7 @@ internal class CapabilityHost(
             for (binding in plugin.artifactToolBindings) {
                 val previous = artifactFactoryOwners.put(binding.capabilityId, plugin.id)
                 require(previous == null) { "${binding.artifactLabel}产物工具工厂重复：$previous 与 ${plugin.id}" }
-                val probe = requireNotNull(binding.factory(ChecklistArtifactStore { error("probe only") }))
+                val probe = requireNotNull(binding.factory(ProbeStore))
                 val def = probe.definition
                 val owner = "${plugin.id}.${binding.factoryName} (${def.id})"
                 require(!def.id.startsWith("skill.")) { "工具不能使用 skill. 前缀：$owner" }

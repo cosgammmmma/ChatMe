@@ -4,6 +4,10 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.chatme.core.Cap
+import app.chatme.core.CalendarEventArtifactPayload
+import app.chatme.core.CalendarEventArtifactUpsertRequest
+import app.chatme.core.DraftArtifactPayload
+import app.chatme.core.DraftArtifactUpsertRequest
 import app.chatme.core.ListedModel
 import app.chatme.net.Api
 import app.chatme.secure.Keys
@@ -26,6 +30,36 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class Phase2DataTest {
+    @Test fun artifactReplacementsRejectMissingConversationAndStaleEpoch() = runBlocking {
+        val epoch = db.admission.ticket()
+        val draft = DraftArtifactUpsertRequest(DraftArtifactPayload("邮件", "正文"))
+        val event = CalendarEventArtifactUpsertRequest(CalendarEventArtifactPayload("会议", 1800000000000L, 1800003600000L))
+        suspend fun saveDraft() = upsertDraftArtifact(db, epoch, "c", "r", draft)
+        suspend fun saveEvent() = upsertCalendarEventArtifact(db, epoch, "c", "r", event)
+        assertTrue(runCatching { saveDraft() }.exceptionOrNull() is IllegalStateException)
+        assertTrue(runCatching { saveEvent() }.exceptionOrNull() is IllegalStateException)
+        db.chat().upsertConversation(ConversationEntity("c", "产物", id, null, 1, 1))
+        assertEquals(1, saveDraft())
+        assertEquals(1, saveEvent())
+        assertEquals(2, saveDraft())
+        assertEquals(2, saveEvent())
+        val before = db.artifacts().all().associateBy { it.artifactId }
+        assertEquals(draft.payload.toJson(), before.getValue(draft.artifactId).payloadJson)
+        assertEquals(event.payload.toJson(), before.getValue(event.artifactId).payloadJson)
+        assertTrue(runCatching {
+            val huge = draft.copy(payload = draft.payload.copy(body = "\u0001".repeat(16000)))
+            upsertDraftArtifact(db, epoch, "c", null, huge)
+        }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching {
+            upsertCalendarEventArtifact(db, epoch, "c", null, event.copy(artifactId = draft.artifactId))
+        }.exceptionOrNull() is IllegalStateException)
+        db.admission.restore { commit -> commit() }
+        assertEquals(epoch + 1, db.admission.ticket())
+        assertTrue(runCatching { saveDraft() }.exceptionOrNull() is IllegalStateException)
+        assertTrue(runCatching { saveEvent() }.exceptionOrNull() is IllegalStateException)
+        assertEquals(before, db.artifacts().all().associateBy { it.artifactId })
+    }
+
     @Test fun boundSearchCannotFollowTargetChangesOrLateResponses() = runBlocking {
         val epoch = db.admission.ticket()
         val a = app.chatme.core.WebSearchConfig.parse(false, "searxng", "https://a.example.org/")

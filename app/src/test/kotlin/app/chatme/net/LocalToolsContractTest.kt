@@ -16,10 +16,10 @@ import org.junit.Test
 class LocalToolsContractTest {
     private val catalogTools = app.chatme.testCapabilities().tools
 
-    @Test fun localPluginContributesTheFourReadOnlyToolsInOrder() {
+    @Test fun localPluginContributesSixReadOnlyTemplatesInOrder() {
         val definitions = localToolsPlugin().tools.map { it.definition }
-        assertEquals(listOf("calculator", "local.units", "local.datetime", "local.checklist"), definitions.map { it.id })
-        assertEquals(definitions, catalogTools.definitions.take(4))
+        assertEquals(listOf("calculator", "local.units", "local.datetime", "local.checklist", "local.draft", "local.calendar_event"), definitions.map { it.id })
+        assertEquals(definitions, catalogTools.definitions.take(6))
         assertTrue(definitions.all { it.readOnly && it.defaultEnabled && it.riskLevel == RiskLevel.SAFE_LOCAL })
     }
 

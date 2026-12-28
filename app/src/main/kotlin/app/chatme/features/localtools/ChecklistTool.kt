@@ -1,7 +1,7 @@
 package app.chatme.features.localtools
 
 import app.chatme.core.ChecklistArtifactItem
-import app.chatme.core.ChecklistArtifactStore
+import app.chatme.core.ArtifactStore
 import app.chatme.core.ChecklistArtifactUpsertRequest
 import app.chatme.core.Json
 import app.chatme.core.LocalChecklistEngine
@@ -35,7 +35,7 @@ private val upsertChecklistDefinition = ToolDefinition(
     readOnly = false,
 )
 
-internal fun upsertChecklistTool(store: ChecklistArtifactStore): LocalTool = LocalTool(upsertChecklistDefinition) { args ->
+internal fun upsertChecklistTool(store: ArtifactStore): LocalTool = LocalTool(upsertChecklistDefinition) { args ->
     val allowed = setOf("artifact_id", "title", "items", "replace_all", "raw_text", "sort_by")
     require(args.map.keys.all { it in allowed }) { "upsert_checklist 包含未知参数" }
     val artifactId = (args.map["artifact_id"] as? Json.Str)?.value?.trim()?.takeIf { it.isNotEmpty() }
@@ -101,7 +101,7 @@ internal fun upsertChecklistTool(store: ChecklistArtifactStore): LocalTool = Loc
         replaceAll = replaceAll,
     )
     PreparedTool("更新清单卡片：$title（${parsedItems.size} 项）") {
-        val saved = store.upsert(request)
+        val saved = store.upsertChecklist(request)
         val safeTitle = saved.title.replace("\\", "\\\\").replace("\"", "\\\"")
         val safeId = saved.artifactId.replace("\\", "\\\\").replace("\"", "\\\"")
         """{"artifact_id":"$safeId","title":"$safeTitle","version":${saved.version},"total":${saved.payload.items.size},"done":${saved.payload.doneCount}}"""

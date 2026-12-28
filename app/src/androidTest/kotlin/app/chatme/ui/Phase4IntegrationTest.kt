@@ -189,7 +189,9 @@ class Phase4IntegrationTest {
             assertTrue(selections.first().isRevoked)
             assertFalse(selections.last().isRevoked)
         }
-        assertEquals(6, app.capabilities.tools.definitions.size)
+        assertEquals(8, app.capabilities.tools.definitions.size)
+        assertTrue(app.capabilities.tools.available("local.draft"))
+        assertTrue(app.capabilities.tools.available("local.calendar_event"))
         assertTrue(app.capabilities.tools.available("local.units"))
         assertTrue(app.capabilities.tools.available("web.search"))
     }

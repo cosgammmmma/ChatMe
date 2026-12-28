@@ -1,6 +1,8 @@
 package app.chatme.data
 
 import app.chatme.core.Json
+import app.chatme.core.CalendarEventArtifactPayload
+import app.chatme.core.DraftArtifactPayload
 import app.chatme.runtime.requestHistory
 import app.chatme.runtime.trimHistoryForContext
 import org.junit.Assert.*
@@ -34,6 +36,11 @@ class ExportBackupTest {
             sourceReplyId = "a1",
             updatedAt = 200L,
         )
+        val draft = DraftArtifactPayload("回信", "第一行\n第二行")
+        val event = CalendarEventArtifactPayload("面试", 1800000000000L, 1800003600000L, location = "线上")
+        val artifacts = listOf(artifact,
+            artifact.copy(artifactId = "d", type = ARTIFACT_TYPE_DRAFT, title = draft.title, payloadJson = draft.toJson()),
+            artifact.copy(artifactId = "e", type = ARTIFACT_TYPE_CALENDAR_EVENT, title = event.title, payloadJson = event.toJson()))
         val raw = serializeKeylessBackup(
             KeylessBackup(
                 exportedAt = 100L,
@@ -44,11 +51,11 @@ class ExportBackupTest {
                 settings = emptyList(),
                 routeModes = emptyList(),
                 routeCases = emptyList(),
-                artifacts = listOf(artifact),
+                artifacts = artifacts,
             ),
         )
         val restored = parseKeylessBackup(raw)
-        assertEquals(listOf(artifact), restored.artifacts)
+        assertEquals(artifacts, restored.artifacts)
 
         // Legacy v2 backup without "artifacts" key remains valid.
         val legacyRaw = serializeKeylessBackup(

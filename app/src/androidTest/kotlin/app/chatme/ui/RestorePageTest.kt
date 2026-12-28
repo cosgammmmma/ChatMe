@@ -1,6 +1,9 @@
 package app.chatme.ui
 
 import app.chatme.ui.chat.ChatMessageList
+import app.chatme.ui.chat.ResultCard
+import app.chatme.core.CalendarEventArtifactPayload
+import app.chatme.core.DraftArtifactPayload
 import app.chatme.ui.settings.ADVANCED_SECTION_PARAMS_WEB
 import app.chatme.ui.settings.ADVANCED_SECTION_ROUTES
 import app.chatme.ui.settings.PromptScreen
@@ -13,6 +16,11 @@ import app.chatme.runtime.*
 import app.chatme.data.ProviderAdapter
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ContextWrapper
+import android.provider.CalendarContract
+import android.provider.CalendarContract.Events
+import androidx.compose.ui.platform.LocalContext
 import android.content.Intent
 import android.view.View
 import android.view.ViewGroup
@@ -127,6 +135,79 @@ class RestorePageTest {
 
     private suspend fun field(text: String) = find(text) { c ->
         if (c.getOrNull(SemanticsProperties.EditableText)?.text == text) c.getOrNull(SemanticsActions.SetText)?.action else null
+    }
+
+    @Test fun artifactCardsOnlyOpenEditorsOnClickAndHandleMissingApps() = page {
+        val intents = mutableListOf<Intent>()
+        var missing = false
+        val monitor = object : ContextWrapper(activity) {
+            override fun startActivity(intent: Intent) {
+                intents += intent
+                if (missing) throw ActivityNotFoundException()
+            }
+        }
+        var copied: String? = null
+        suspend fun render(type: String, json: String) = show {
+            CompositionLocalProvider(LocalContext provides monitor) {
+                ResultCard(ArtifactEntity("a", "x", type, "fallback", 1, json, updatedAt = 1),
+                    { _, _ -> error("unexpected toggle") }, { copied = it })
+            }
+        }
+        val draft = DraftArtifactPayload("回复邀请", "谢谢，我会准时到达。")
+        render(ARTIFACT_TYPE_DRAFT, draft.toJson())
+        text(draft.title)
+        text(draft.body)
+        assertTrue(intents.isEmpty())
+        click(button("复制"))
+        assertEquals(draft.body, copied)
+        assertTrue(intents.isEmpty())
+        click(button("分享"))
+        val chooser = intents.single()
+        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+        @Suppress("DEPRECATION")
+        val send = checkNotNull(chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
+        assertEquals(Intent.ACTION_SEND, send.action)
+        assertEquals("text/plain", send.type)
+        assertEquals(draft.title, send.getStringExtra(Intent.EXTRA_SUBJECT))
+        assertEquals(draft.body, send.getStringExtra(Intent.EXTRA_TEXT))
+        assertFalse(send.hasExtra(Intent.EXTRA_STREAM))
+        assertNull(send.data)
+        missing = true
+        click(button("分享"))
+        assertEquals(2, intents.size)
+        missing = false
+        intents.clear()
+
+        val event = CalendarEventArtifactPayload("元旦聚餐", 1735689600000L, 1735776000000L, true, "家中", "自备餐具")
+        render(ARTIFACT_TYPE_CALENDAR_EVENT, event.toJson())
+        text(event.title)
+        text(event.timeRange())
+        text("家中")
+        text("自备餐具")
+        assertTrue(intents.isEmpty())
+        click(button("加入日历"))
+        val insert = intents.single()
+        assertEquals(Intent.ACTION_INSERT, insert.action)
+        assertEquals(Events.CONTENT_URI, insert.data)
+        assertEquals(event.title, insert.getStringExtra(Events.TITLE))
+        assertEquals(event.startEpochMillis, insert.getLongExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, -1))
+        assertEquals(event.endEpochMillis, insert.getLongExtra(CalendarContract.EXTRA_EVENT_END_TIME, -1))
+        assertTrue(insert.getBooleanExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, false))
+        assertEquals(event.startEpochMillis, insert.getLongExtra(Events.DTSTART, -1))
+        assertEquals(event.endEpochMillis, insert.getLongExtra(Events.DTEND, -1))
+        assertTrue(insert.getBooleanExtra(Events.ALL_DAY, false))
+        assertEquals(event.location, insert.getStringExtra(Events.EVENT_LOCATION))
+        assertEquals(event.description, insert.getStringExtra(Events.DESCRIPTION))
+        missing = true
+        click(button("加入日历"))
+        assertEquals(2, intents.size)
+        render(ARTIFACT_TYPE_DRAFT, "{}")
+        text("草稿数据格式异常")
+        render(ARTIFACT_TYPE_CALENDAR_EVENT, "{}")
+        text("日历事件数据格式异常")
+        render("unknown", "{}")
+        text("暂不支持的产物类型：unknown")
+        assertEquals(2, intents.size)
     }
 
     private suspend fun restore() {
