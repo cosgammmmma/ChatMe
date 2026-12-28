@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PackageBoundaryTest {
+    @Test fun replyServiceOnlyObservesRunProgress() {
+        val service = File(requireNotNull(System.getProperty("chatme.root")))
+            .resolve("app/src/main/kotlin/app/chatme/ReplyRunService.kt").readText()
+        val forbidden = Regex("""app\.chatme\.secure|\b(Keys|keys|apiKey|AppDb|ReplyStore|ChatPipeline|SessionWrites|writes|withLock|withTransaction|openHelper|claim|release|job|visible|steers|\w*Dao)\b|\bdb\s*\.(?!admission\b)|\.value\s*=(?!=)|\.(emit|tryEmit|update|compareAndSet)\s*[(\{]""")
+        assertEquals(emptyList<String>(), forbidden.findAll(service).map { it.value }.toList())
+    }
+
     private val declaration = Regex("""(?m)^\s*package\s+([\w.]+)""")
     private val reference = Regex("""\b(?:app\.chatme|android|androidx|okhttp3)(?:\.(?:\w+|\*))+""")
     private val features = setOf("feature", "features", "builtin", "builtins", "plugin", "plugins", "skills")

@@ -69,18 +69,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 
 private enum class SettingsPage { HOME, CUSTOM_STYLE, SKILLS }
 
 @Composable
-internal fun Root(app: UiAppHost) {
+internal fun Root(app: UiAppHost, pendingReplyId: MutableStateFlow<String?> = remember { MutableStateFlow(null) }) {
     val epoch by app.db.admission.restored.collectAsState()
-    androidx.compose.runtime.key(epoch) { SessionRoot(app, epoch) }
+    androidx.compose.runtime.key(epoch) { SessionRoot(app, epoch, pendingReplyId) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SessionRoot(app: UiAppHost, epoch: Long) {
+private fun SessionRoot(app: UiAppHost, epoch: Long, pendingReplyId: MutableStateFlow<String?>) {
     val vm: ChatViewModel = viewModel(factory = ChatViewModel.factory(app))
     fun dispatch(action: () -> Unit) = app.db.admission.dispatch(epoch, action)
     val state by vm.state.collectAsState()
@@ -110,6 +111,19 @@ private fun SessionRoot(app: UiAppHost, epoch: Long) {
     val chatContent = rememberSaveableStateHolder()
     val travels = LocalTravels.current
     val rhine = LocalRhine.current
+
+    val replyId by pendingReplyId.collectAsState()
+    LaunchedEffect(replyId, state.recovering, state.loading) {
+        val id = replyId ?: return@LaunchedEffect
+        if (state.recovering || state.loading || !pendingReplyId.compareAndSet(id, null)) return@LaunchedEffect
+        val owner = vm.activeRun.value?.takeIf { it.replyId == id }?.session ?: return@LaunchedEffect
+        settings = null
+        history = false
+        prompts = false
+        picking = false
+        renamingTitle = false
+        if (state.sessionKey != owner) dispatch { vm.open(owner) }
+    }
 
     LaunchedEffect(pendingShare, state.recovering, state.loading) {
         val share = pendingShare ?: return@LaunchedEffect

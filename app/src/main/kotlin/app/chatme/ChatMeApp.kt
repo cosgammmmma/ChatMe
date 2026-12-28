@@ -26,6 +26,7 @@ class ChatMeApp : Application() {
         builtInCapabilities({ skills.state.value.allEntries.map { it.descriptor } }, createWebSearchRunner(db, keys))
     }
     internal val pendingShare = MutableStateFlow<app.chatme.runtime.IncomingShare?>(null)
+    internal val pendingReplyId = MutableStateFlow<String?>(null)
     internal val skills by lazy {
         app.chatme.skills.SkillManager(File(noBackupFilesDir, "skills")) {
             app.chatme.skills.loadBuiltInSkills(capabilities.specs) { path -> assets.open(path).use { it.readBytes() } }
