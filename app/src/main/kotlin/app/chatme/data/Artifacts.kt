@@ -1,5 +1,6 @@
 package app.chatme.data
 
+import app.chatme.core.ArtifactStore
 import app.chatme.core.CalendarEventArtifactUpsertRequest
 import app.chatme.core.DraftArtifactUpsertRequest
 import app.chatme.core.ChecklistArtifactMerge
@@ -42,6 +43,16 @@ internal suspend fun upsertArtifact(db: AppDb, epoch: Long, row: ArtifactEntity)
         }
     }
 }
+
+internal fun artifactStore(db: AppDb, epoch: Long, conversationId: String, replyId: String?): ArtifactStore =
+    object : ArtifactStore {
+        override suspend fun upsertChecklist(request: ChecklistArtifactUpsertRequest) =
+            upsertChecklistArtifact(db, epoch, conversationId, replyId, request)
+        override suspend fun upsertDraft(request: DraftArtifactUpsertRequest) =
+            upsertDraftArtifact(db, epoch, conversationId, replyId, request)
+        override suspend fun upsertCalendarEvent(request: CalendarEventArtifactUpsertRequest) =
+            upsertCalendarEventArtifact(db, epoch, conversationId, replyId, request)
+    }
 
 internal suspend fun upsertDraftArtifact(
     db: AppDb, epoch: Long, conversationId: String, replyId: String?, request: DraftArtifactUpsertRequest,

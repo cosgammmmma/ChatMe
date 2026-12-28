@@ -8,8 +8,40 @@ class PackageBoundaryTest {
     @Test fun replyServiceOnlyObservesRunProgress() {
         val service = File(requireNotNull(System.getProperty("chatme.root")))
             .resolve("app/src/main/kotlin/app/chatme/ReplyRunService.kt").readText()
-        val forbidden = Regex("""app\.chatme\.secure|\b(Keys|keys|apiKey|AppDb|ReplyStore|ChatPipeline|SessionWrites|writes|withLock|withTransaction|openHelper|claim|release|job|visible|steers|\w*Dao)\b|\bdb\s*\.(?!admission\b)|\.value\s*=(?!=)|\.(emit|tryEmit|update|compareAndSet)\s*[(\{]""")
-        assertEquals(emptyList<String>(), forbidden.findAll(service).map { it.value }.toList())
+        assertEquals(emptyList<String>(), replyServiceViolations(service))
+    }
+
+    private val commentsAndLiterals = Regex(
+        """//[^\r\n]*|/\*[\s\S]*?\*/|"{3}[\s\S]*?"{3}|"(?:\\.|[^"\\])*+"|'(?:\\.|[^'\\])'""",
+    )
+    private val forbiddenServiceOperations = Regex(listOf(
+        """\bapp\s*\.\s*chatme\s*\.\s*secure\b|\b(Keys|keys|apiKey|keyFor)\b""",
+        """\b(AppDb|openHelper|\w*Dao|ReplyStore|SessionWrites|withLock|withTransaction)\b""",
+        """\bdb\s*\??\.(?!\s*admission\b)|\.\s*(artifacts|chat)\s*\(""",
+        """\b(insertMessage|upsertMessage|checkpoint|finish|consumeDraft)\b""",
+        """\b(ChatPipeline|SessionController|claim|release|enqueueSteer|steers)\b""",
+        """\badmission\s*\??\.\s*(write|writes)\b|\bjob\s*(?:\?|!!)?\s*\.\s*cancel\s*\(""",
+        """\.\s*value\s*=(?!=)|\.\s*(complete|emit|tryEmit|update|compareAndSet)\s*[(\{]""",
+    ).joinToString("|"))
+
+    private fun replyServiceViolations(source: String): List<String> =
+        forbiddenServiceOperations.findAll(source.replace(commentsAndLiterals, " ")).map { it.value }.toList()
+
+    @Test fun replyServiceGuardDistinguishesObservationFromMutation() {
+        val reads = """
+            /** AppDb db.chat() */ val job = db.admission.active.value // withLock
+            val visible = db.admission.approval.value == null
+            val writes = job?.loopStatus?.value
+            manager.notify(1, notification("escaped \" enqueueSteer()"))
+            observer?.cancel()
+        """ + "\nval doc = \"\"\"approval.decision.complete(true)\"\"\""
+        assertEquals(emptyList<String>(), replyServiceViolations(reads))
+        for (snippet in listOf(
+            "enqueueSteer(text)", "approval.decision.complete(true)", "db.admission.write(epoch) {}",
+            "writes.withLock {}", "db.chat()", "db.artifacts()", "run.job?.cancel()", "keys::get",
+            "run.loopStatus.value = status", "state.emit(x)", "state.tryEmit(x)", "state.update { x }",
+            "state.compareAndSet(a, b)", "db.admission.approval.value = null", "keyFor(id)",
+        )) assertTrue(snippet, replyServiceViolations(snippet).isNotEmpty())
     }
 
     private val declaration = Regex("""(?m)^\s*package\s+([\w.]+)""")

@@ -118,14 +118,24 @@ class CapabilityHostTest {
 
     @Test fun artifactFactoriesAreUniqueByTargetAndProbedAgainstOtherTools() {
         val checklist = app.chatme.testCapabilities().artifactToolBindings.single { it.capabilityId == "local.checklist" }
-        val first = CapabilityPlugin("first", emptyList(), artifactToolBindings = listOf(checklist))
+        val first = CapabilityPlugin("first", listOf(tool("local.checklist", "checklist")), artifactToolBindings = listOf(checklist))
         val second = CapabilityPlugin("second", emptyList(), artifactToolBindings = listOf(checklist))
+        rejects("second.upsertChecklistFactory", "local.checklist", "来源：未声明") { CapabilityHost(listOf(second)) }
         rejects("清单产物工具工厂重复：first 与 second") { CapabilityHost(listOf(first, second)) }
 
         val other = ArtifactToolBinding("local.other", "其他", "otherFactory") { units }
-        val third = CapabilityPlugin("third", emptyList(), artifactToolBindings = listOf(other))
+        val third = CapabilityPlugin("third", listOf(tool("local.other", "other")), artifactToolBindings = listOf(other))
         assertEquals(listOf(checklist, other), CapabilityHost(listOf(first, third)).artifactToolBindings)
         rejects("能力 ID 重复", "third.otherFactory") { CapabilityHost(listOf(local, third)) }
+    }
+
+    @Test fun artifactBindingCannotTargetAnotherPluginOrMissingTool() {
+        val binding = ArtifactToolBinding("local.units", "单位", "unitsFactory") { error("无权绑定时不能探测工厂") }
+        val foreign = CapabilityPlugin("foreign", listOf(tool("local.other", "other")), artifactToolBindings = listOf(binding))
+        for (plugins in listOf(listOf(local, foreign), listOf(foreign, local))) {
+            rejects("foreign.unitsFactory", "local.units", "来源：localtools") { CapabilityHost(plugins) }
+        }
+        rejects("foreign.unitsFactory", "local.units", "来源：未声明") { CapabilityHost(listOf(foreign)) }
     }
 
     private class RecordingStore : ArtifactStore {

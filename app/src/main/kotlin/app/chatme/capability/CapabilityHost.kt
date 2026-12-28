@@ -92,6 +92,10 @@ internal class CapabilityHost(
             for (binding in plugin.artifactToolBindings) {
                 val previous = artifactFactoryOwners.put(binding.capabilityId, plugin.id)
                 require(previous == null) { "${binding.artifactLabel}产物工具工厂重复：$previous 与 ${plugin.id}" }
+                require(plugin.tools.any { it.definition.id == binding.capabilityId }) {
+                    val source = plugins.firstOrNull { candidate -> candidate.tools.any { it.definition.id == binding.capabilityId } }
+                    "${plugin.id}.${binding.factoryName} 绑定目标 ${binding.capabilityId} 不是本插件静态工具，来源：${source?.id ?: "未声明"}"
+                }
                 val probe = requireNotNull(binding.factory(ProbeStore))
                 val def = probe.definition
                 val owner = "${plugin.id}.${binding.factoryName} (${def.id})"
