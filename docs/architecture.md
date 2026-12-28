@@ -16,7 +16,7 @@
 | 目录 | 放入 | 边界（由 `PackageBoundaryTest` 守护） |
 |---|---|---|
 | `core/` (`:core`) | 跨层纯规则、能力契约、策略与纯本地计算引擎 | 不依赖 Android、Room、网络或业务实现 |
-| `ui/` | Compose 页面、状态投影、用户命令、运行管线、备份/附件/请求协作者与首启引导 | 不直接终写回复，不根据当前页面猜异步结果归属 |
+| `ui/` / `runtime/` | `ui/` 负责 Compose 页面、状态投影、用户命令与首启引导；`runtime/` 负责运行管线与备份/附件/请求协作 | 不直接终写回复，不根据当前页面猜异步结果归属 |
 | `domain/` | 与 UI 解耦的纯规划与上下文构建（`ChatPlanning`、`ContextBuilder`） | 不依赖 Compose 或具体 UI 控件 |
 | `data/` | Room、事务、写准入、文件、备份恢复、设置与传输适配 | 不反向依赖 UI；`data → net` 仅限白名单 |
 | `net/` / `secure/` | 三协议 API、工具协议、受信公网客户端 / 加密凭据 | 不依赖 UI；`net` 不反向依赖 `data` 或 `secure` |
@@ -29,25 +29,25 @@
 | 要排查或优化的行为 | 源码入口 | 验证要点 |
 |---|---|---|
 | 聊天顶栏与弹窗 | `ui/ChatScreen.kt`、`ChatTopBar.kt`、`ChatDialogs.kt` | 模型选择、返回/取消、编辑/重生/删除仍指向原消息或运行任务 |
-| 输入区、附件条与发送/停止/多模态插话 | `ui/ChatComposer.kt`、`Picked.kt`、`ChatAttachments.kt`、`AttachmentPreview.kt` | 焦点、草稿与 `steerInput`/`steerPending` 隔离、运行中“追加/停止”并存与独立插话附件条、`PendingVisionAction.Steer` 视觉确认与跨会话保护 |
-| 消息列表、流式跟随、产物卡片与轮次轨迹 | `ui/ChatMessageList.kt` → `MessageBubble.kt`、`MessageContent.kt`、`StepTraceCard.kt`、`ResultCard.kt`、`ChecklistArtifactCard.kt` | 停底与上翻分别测跳动和帧数据；实时 `LiveLoopStatusBar`（四阶段/排队含附件芯片）、`[插话]` 轨迹与可勾选清单卡片原地更新 |
+| 输入区、附件条与发送/停止/多模态插话 | `ui/ChatComposer.kt`、`runtime/Picked.kt`、`runtime/ChatAttachments.kt`、`AttachmentPreview.kt` | 焦点、草稿与 `steerInput`/`steerPending` 隔离、运行中“追加/停止”并存与独立插话附件条、`PendingVisionAction.Steer` 视觉确认与跨会话保护 |
+| 消息列表、流式跟随、产物卡片与轮次轨迹 | `ui/ChatMessageList.kt` → `MessageBubble.kt`、`MessageMarkdown.kt`、`StepTraceCard.kt`、`ResultCard.kt`、`ChecklistArtifactCard.kt` | 停底与上翻分别测跳动和帧数据；实时 `LiveLoopStatusBar`（四阶段/排队含附件芯片）、`[插话]` 轨迹与可勾选清单卡片原地更新 |
 | 会话产物与清单工具 | `core/ArtifactContract.kt`、`data/Artifacts.kt`、`features/localtools/ChecklistTool.kt`、`ui/ResultCard.kt`、`ui/ChecklistArtifactCard.kt` | 插件经 `:core` `ChecklistArtifactStore` 窄接口写入，零直触 Room/DAO；保留用户勾选、版本号递增与 64 KiB 限制；`LocalToolsContractTest`、`ChatViewModelTest` |
-| Markdown、代码、公式 | `ui/MarkdownParser.kt`、`ui/MessageContent.kt` | `MarkdownParserTest`；深浅色、大字体与 R8 实显 |
+| Markdown、代码、公式 | `markdown/MarkdownParser.kt`、`ui/MessageMarkdown.kt`、`ui/CodeBlockCard.kt`、`ui/MathBlock.kt` | `MarkdownParserTest`；深浅色、大字体与 R8 实显 |
 | 首启引导、主题、壁纸 | `ui/OnboardingSetup.kt`、`Appearance.kt`、`AppearanceSettingsPane.kt`、`Theme.kt`、`ChatStyleLayer.kt`、`StyleImports.kt` | `TravelsAppearanceTest` + 设备截图 |
-| 会话、历史搜索、分支、导出 | `ui/HistoryDrawer.kt` → `Root.kt` → `ChatViewModel` → `ui/SessionController.kt`；`data/BranchTree.kt`、`ui/ConversationExport.kt` | `ChatViewModelTest`、`BranchTreeTest`、`Phase5BranchIntegrationTest`、`ConversationExportTest` |
-| 输入丢失、系统分享、附件 | `MainActivity.kt`、`ui/ShareIntake.kt`、`Root.kt` → `ChatViewModel.receiveShare` → `ChatAttachments.kt` 的 `AttachmentController`；`Picked.kt`、`documents/DocumentParser.kt` | 旋转与切会话不串写；`RestorePageTest`、`DocumentIntegrationTest`、`SharePayloadTest`、`ShareIntegrationTest` |
+| 会话、历史搜索、分支、导出 | `ui/HistoryDrawer.kt` → `Root.kt` → `ChatViewModel` → `runtime/SessionController.kt`；`data/BranchTree.kt`、`ui/ConversationExport.kt` | `ChatViewModelTest`、`BranchTreeTest`、`Phase5BranchIntegrationTest`、`ConversationExportTest` |
+| 输入丢失、系统分享、附件 | `MainActivity.kt`、`runtime/ShareIntake.kt`、`Root.kt` → `ChatViewModel.receiveShare` → `runtime/ChatAttachments.kt` 的 `AttachmentController`；`runtime/Picked.kt`、`documents/DocumentParser.kt` | 旋转与切会话不串写；`RestorePageTest`、`DocumentIntegrationTest`、`SharePayloadTest`、`ShareIntegrationTest` |
 | 服务商预设、模型列表与路由 | `core/ProviderPresets.kt`、`ui/SettingsScreen.kt`、`ProviderSettingsPane.kt`、`RouteSettingsPane.kt`、`ModelPicker.kt`、`data/ProviderSettings.kt`、`Refresh.kt`、`domain/ChatPlanning.kt` | 刷新期间改配置或恢复，旧列表不覆盖新配置；`Phase2DataTest` |
-| 提示词、上下文与两段式技能挂载 | `ui/PromptScreen.kt`、`data/Prompts.kt`、`ui/ChatLogic.kt`、`ui/SkillSelection.kt`、`skills/SkillManager.kt`、`features/skills/BuiltInSkills.kt`、`core/SkillMatcher.kt` | 首轮直注（手选/MIME）+ 轻量目录；`activate_skill` 经 `SkillActivator` 写入运行期动态 `system` 槽；`ChatLogicTest`、`SkillSelectionTest`、`SkillIntegrationTest` |
-| 发送、停止、工具循环、多模态柔和插话与重试 | `ui/ChatRequests.kt` → `ui/ChatPipeline.kt` → `data/Admission.kt`（`ReplyRun`/`LoopStatus`/`PendingSteerQueue`/`SteerInput`）、`data/ReplyStore.kt`、`data/ToolHistory.kt`、`net/ToolProtocol.kt`、`BuiltInCapabilities.kt` | 单 `ReplyRun`/单 `replyId`；三协议多模态角色严格交替；队列附件纳入 `Admission.pendingPaths()` 防误删；`ChatPipelineTest`、`ChatViewModelTest`、`ApiTest` |
+| 提示词、上下文与两段式技能挂载 | `ui/PromptScreen.kt`、`data/Prompts.kt`、`runtime/ChatLogic.kt`、`runtime/SkillSelection.kt`、`skills/SkillManager.kt`、`features/skills/BuiltInSkills.kt`、`core/SkillMatcher.kt` | 首轮直注（手选/MIME）+ 轻量目录；`activate_skill` 经 `SkillActivator` 写入运行期动态 `system` 槽；`ChatLogicTest`、`SkillSelectionTest`、`SkillIntegrationTest` |
+| 发送、停止、工具循环、多模态柔和插话与重试 | `runtime/ChatRequests.kt` → `runtime/ChatPipeline.kt` → `data/Admission.kt`（`ReplyRun`/`LoopStatus`/`PendingSteerQueue`/`SteerInput`）、`data/ReplyStore.kt`、`data/ToolHistory.kt`、`net/ToolProtocol.kt`、`BuiltInCapabilities.kt` | 单 `ReplyRun`/单 `replyId`；三协议多模态角色严格交替；队列附件纳入 `Admission.pendingPaths()` 防误删；`ChatPipelineTest`、`ChatViewModelTest`、`ApiTest` |
 | 联网搜索、网页抓取与上下文风控 | `core/Capability.kt`、`core/WebPolicy.kt`、`features/web/`、`net/PublicWebpage.kt`、`WebSearchClient.kt`、`PublicHttp.kt`、`data/WebSearchSettings.kt`、`ui/AdvancedSettingsPane.kt` | 强制公网 HTTPS、禁重定向；`ExecutionContext` 精确匹配自贴公网 HTTPS URL 自动放行；`web_auto_allow_read_network` 默认关且仅限 `READ_NETWORK`；`WebPolicyTest`、`WebCapabilitiesTest` |
-| 备份与恢复冲突 | `ui/BackupController.kt` → `data/ExportBackup.kt` 的 `applyRestore`、`ui/BackupSettingsPane.kt` | 恢复互斥、含可选 `artifacts` 与 `web_auto_allow_read_network` 白名单、技能合并按冲突选择；预览后本机变更则旧确认被拒；`BackupRecoveryTest`、`RestorePageTest` |
+| 备份与恢复冲突 | `runtime/BackupController.kt` → `data/ExportBackup.kt` 的 `applyRestore`、`ui/BackupSettingsPane.kt` | 恢复互斥、含可选 `artifacts` 与 `web_auto_allow_read_network` 白名单、技能合并按冲突选择；预览后本机变更则旧确认被拒；`BackupRecoveryTest`、`RestorePageTest` |
 
 `ChatViewModel` 持有每窗口唯一的 `ChatState` 状态流和输入缓存，`SessionController` 使用同一 `viewModelScope`，管理加载任务、产物实时订阅、恢复后重载和同库窗口间的定向更新，`onCleared` 时注销。切换会话只切换展示，`ReplyRun` 仍归发起窗口；编辑与重生由 `ChatRequests` 规划。
 
 ### 模型请求与工具执行核心路径
 - **发什么**：`planChat` 生成 `ChatPlan`，`ContextBuilder.outputBudget` 控制预算；续轮计入工具声明、结果、动态技能槽与 `steeredTexts`/`steeredImages` 多模态插话块（图片按 `STEER_IMAGE_TOKENS_ESTIMATE` 估算且不把 base64 写入 `toolTrace`）。
 - **何时发**：`ModelTransport.bind(id, ticket)` 返回不含密钥的 `Binding`；`ProviderAdapter` 每轮经 `Binding.admit` 复核原票、服务和模型，取凭据后在锁外联网，配置失效不得改投。
-- **怎么编**：`net/Api.kt` 与 `net/ToolProtocol.kt` 处理 OpenAI 兼容、Anthropic、Gemini 三协议与原生联网透传；聊天和 `ui/HostModelService.kt` 共用此通道。
+- **怎么编**：`net/Api.kt` 与 `net/ToolProtocol.kt` 处理 OpenAI 兼容、Anthropic、Gemini 三协议与原生联网透传；聊天和 `runtime/HostModelService.kt` 共用此通道。
 
 ## 三、持久化写入点清单
 
