@@ -26,8 +26,9 @@ SDK 不在默认位置时设置实际 `ANDROID_HOME` 或本工作树的 `local.p
 | 技能与自动匹配 | `SkillFormatTest`、`SkillManagerTest`、`SkillSelectionTest`、`SkillIntegrationTest` | 导入/停用/预算、独立试用不污会话、按需激活不越权 |
 | 模型、协议、Loop 与插话 | `ChatLogicTest`、`ApiTest`、`ChatPipelineTest`、`Phase4IntegrationTest`；凭据加 `ProviderInputTest`、`Phase2DataTest` | 预算、柔和插话排队与轮次状态、取消、配置失效不改投 |
 | 数据库与迁移 | `Phase2DataTest`、`BackupRecoveryTest`；表结构变化加 `MigrationTest` 与导出 schema | 旧行保全、事务回滚、迟到写不复活 |
-| 会话、回复、分支与产物 | `BranchTreeTest`、`ChatViewModelTest`、`Phase5BranchIntegrationTest`、`ConversationExportTest`、`ExportBackupTest` | 编辑、重生、删子树、切换、停止、终写失败不重发 |
-| 草稿、系统分享与附件 | `ChatViewModelTest`、`RestorePageTest`、`SharePayloadTest`、`PickedTest`、`DocumentIntegrationTest`、`DocumentParserTest`、`AttachmentContentTest` | 输入回填、最后引用、旋转对照、不打断活跃回复 |
+| 会话、回复、分支与产物 | `BranchTreeTest`、`ChatViewModelTest`、`Phase5BranchIntegrationTest`、`ConversationExportTest`、`ExportBackupTest`、`OutgoingArtifactsTest`、`LocalToolsContractTest` | 编辑、重生、删子树、切换、停止、终写失败不重发；产物类型注册与写点归属、同 ID 跨类型拒绝、卡片降级 |
+| 草稿、系统分享与附件 | `ChatViewModelTest`、`RestorePageTest`、`SharePayloadTest`、`PickedTest`、`DocumentIntegrationTest`、`DocumentParserTest`、`AttachmentContentTest` | 输入回填、最后引用、旋转对照、不打断活跃回复；草稿复制/分享与日历导出只在用户点击时启动 Intent、无处理应用只提示不崩溃 |
+| 后台运行、通知与权限 | `ReplyRunServiceTest`、`PackageBoundaryTest`；API 33+ 与 API 26 分别验证 | 前台服务启停时机、零写点零密钥、通知不含正文/密钥/路径、点击回到运行所属会话、拒绝通知权限仍可运行、过期点击被忽略 |
 | 设置、恢复与备份 | `Phase2SettingsTest`、`Phase2DataTest`、`RestorePageTest`、`BackupIntegrityTest`、`BackupRecoveryTest` | 默认值、跨恢复旧回调被拒、冲突合并、备份不含密钥 |
 | UI、主题与拆分页 | Debug 构建实测、`TravelsAppearanceTest`、`MarkdownParserTest`；资源与裁剪加 Release、lint、R8 | 深浅色、返回、旋转、字体、图片、公式、卡片插槽 |
 | 构建或依赖 | 两模块 JVM、Debug 与测试 APK、Release R8、Release lint；影响运行加设备插桩 | ABI（ARM64）、依赖方向、裁剪与冷启动 |
