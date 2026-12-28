@@ -1,7 +1,7 @@
 package app.chatme.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
+import app.chatme.ui.common.ChatCardSurface
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -22,7 +21,6 @@ import androidx.compose.material.icons.outlined.PauseCircleOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -114,12 +112,7 @@ internal fun StepTraceCard(
         else -> colors.onSurfaceVariant
     }
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = colors.surfaceVariant.copy(alpha = 0.45f),
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.7f)),
-    ) {
+    ChatCardSurface(modifier, colors) {
         Column(Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier

@@ -1,10 +1,9 @@
 package app.chatme.ui.settings
 
 import app.chatme.ui.UiAppHost
-import androidx.compose.foundation.horizontalScroll
+import app.chatme.ui.common.ScrollableChipRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -67,10 +66,7 @@ internal fun AdvancedSettingsPane(
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            ScrollableChipRow {
                 FilterChip(
                     selected = advancedSection == ADVANCED_SECTION_PARAMS_WEB,
                     onClick = { onAdvancedSectionChange(ADVANCED_SECTION_PARAMS_WEB) },

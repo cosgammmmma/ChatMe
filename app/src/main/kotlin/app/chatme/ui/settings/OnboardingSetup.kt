@@ -3,7 +3,7 @@ package app.chatme.ui.settings
 import app.chatme.ui.UiAppHost
 import app.chatme.ui.theme.chatFill
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
+import app.chatme.ui.common.ScrollableChipRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -103,12 +103,7 @@ internal fun QuickSetupCard(
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.onSurface,
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            ScrollableChipRow {
                 ProviderPresets.all.forEach { item ->
                     FilterChip(
                         selected = presetId == item.id,
@@ -147,12 +142,7 @@ internal fun QuickSetupCard(
                     placeholder = { Text("例如 https://api.example.com/v1（兼容 OpenAI 协议）") },
                 )
                 if (preset.isCustom) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    ScrollableChipRow {
                         listOf(
                             PROVIDER_OPENAI to "OpenAI 兼容",
                             PROVIDER_ANTHROPIC to "Anthropic",

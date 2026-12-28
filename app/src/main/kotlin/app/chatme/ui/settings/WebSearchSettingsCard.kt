@@ -1,13 +1,12 @@
 package app.chatme.ui.settings
 
 import app.chatme.ui.UiAppHost
-import androidx.compose.foundation.horizontalScroll
+import app.chatme.ui.common.ScrollableChipRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -108,10 +107,7 @@ internal fun WebSearchSettingsCard(
         fontWeight = FontWeight.Medium,
         modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
     )
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    ScrollableChipRow {
         WebSearchBackend.entries.forEach { option ->
             FilterChip(
                 selected = searchBackendDraft == option,
