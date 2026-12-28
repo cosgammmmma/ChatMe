@@ -1,5 +1,6 @@
 package app.chatme.ui
 
+import app.chatme.ui.chat.PendingExport
 import app.chatme.runtime.*
 
 import android.content.Context

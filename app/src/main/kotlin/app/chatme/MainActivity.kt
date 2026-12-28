@@ -8,7 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
-import app.chatme.ui.ChatMeTheme
+import app.chatme.ui.theme.ChatMeTheme
 import app.chatme.ui.Root
 import app.chatme.runtime.extractShareIntent
 

@@ -7,7 +7,7 @@ import app.chatme.data.recoverStorage
 import app.chatme.documents.ensurePdfBoxInit
 import app.chatme.net.Api
 import app.chatme.secure.Keys
-import app.chatme.ui.Appearance
+import app.chatme.ui.theme.Appearance
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred

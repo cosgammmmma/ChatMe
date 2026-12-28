@@ -1,5 +1,6 @@
 package app.chatme.ui
 
+import app.chatme.ui.chat.formatCollapsedStepLabel
 import app.chatme.data.MessageEntity
 import app.chatme.data.STEP_KIND_DOCUMENT
 import app.chatme.data.STEP_KIND_SKILL

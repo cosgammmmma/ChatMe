@@ -46,7 +46,11 @@ class PackageBoundaryTest {
                 target.startsWith("android.") || target.startsWith("androidx.")
             "runtime" -> (area in features && area != "skills") || area in setOf("ui", "secure", "ChatMeApp", "MainActivity", "*") ||
                 target.startsWith("android.app.") || target.startsWith("androidx.compose.")
-            "ui" -> area in setOf("ChatMeApp", "MainActivity")
+            "ui" -> when (area) {
+                "ui" -> false
+                "ChatMeApp", "MainActivity" -> true
+                else -> false
+            }
             in features -> area in setOf("data", "secure", "ChatMeApp", "*") ||
                 target.startsWith("app.chatme.ui.ChatViewModel") || target == "app.chatme.ui.*" ||
                 (area in features && (area != from.first() || (from.size > 1 && from.take(2) != to.take(2))))
@@ -144,6 +148,19 @@ class PackageBoundaryTest {
                 violations(file.readText(), file = file.nameWithoutExtension, path = path).map { "$path -> $it" }
             }
         assertEquals(emptyList<String>(), actual + samples)
+    }
+
+    @Test fun uiSubpackagesShareUiBoundaries() {
+        fun scan(source: String, target: String) = violations("package app.chatme.$source\nimport app.chatme.$target")
+        for (source in listOf("ui", "ui.chat", "ui.settings")) {
+            for (target in listOf("ChatMeApp", "MainActivity")) {
+                assertEquals(source, listOf("app.chatme.$target"), scan(source, target))
+            }
+        }
+        assertTrue(scan("ui", "ui.chat.X").isEmpty())
+        assertTrue(scan("ui.chat", "ui.settings.X").isEmpty())
+        assertEquals(listOf("app.chatme.ui.chat.X"), scan("runtime", "ui.chat.X"))
+        assertEquals(listOf("app.chatme.ui.settings.X"), scan("data", "ui.settings.X"))
     }
 
     @Test fun pluginsUseOnlyTheirOwnTreeAndNarrowContracts() {

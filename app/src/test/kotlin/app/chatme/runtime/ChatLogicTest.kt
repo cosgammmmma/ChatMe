@@ -15,11 +15,11 @@ import app.chatme.data.compilePrompts
 import app.chatme.domain.ContextBuilder
 import app.chatme.domain.RouteModelResolver
 import app.chatme.net.ChatTurn
-import app.chatme.ui.formatCollapsedStepLabel
-import app.chatme.ui.formatLoopStatusLabel
-import app.chatme.ui.formatQueuedSteersLabel
-import app.chatme.ui.hexColor
-import app.chatme.ui.parseBubbleColor
+import app.chatme.ui.chat.formatCollapsedStepLabel
+import app.chatme.ui.chat.formatLoopStatusLabel
+import app.chatme.ui.chat.formatQueuedSteersLabel
+import app.chatme.ui.theme.hexColor
+import app.chatme.ui.theme.parseBubbleColor
 import org.junit.Assert.*
 import org.junit.Test
 

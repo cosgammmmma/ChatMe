@@ -1,5 +1,9 @@
 package app.chatme.ui
 
+import app.chatme.ui.theme.Appearance
+import app.chatme.ui.theme.DisplayMode
+import app.chatme.ui.theme.UiStyle
+import app.chatme.ui.theme.palette
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences

@@ -2,7 +2,7 @@ package app.chatme.markdown
 
 import app.chatme.data.escapeLikeQuery
 import app.chatme.data.normalizeSearchQuery
-import app.chatme.ui.suggestedExportName
+import app.chatme.ui.chat.suggestedExportName
 import org.junit.Assert.*
 import org.junit.Test
 

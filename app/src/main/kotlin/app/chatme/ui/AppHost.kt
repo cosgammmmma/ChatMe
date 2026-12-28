@@ -1,5 +1,6 @@
 package app.chatme.ui
 
+import app.chatme.ui.theme.Appearance
 import app.chatme.runtime.IncomingShare
 
 import app.chatme.capability.CapabilityHost
