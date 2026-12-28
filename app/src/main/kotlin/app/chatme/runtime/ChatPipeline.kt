@@ -252,26 +252,27 @@ internal class ChatPipeline(
                 while (true) {
                     setLoopPhase(app.chatme.data.LoopPhase.PLANNING)
                     var requestedCalls: List<Pair<ToolCall, String?>> = emptyList()
-                    val roundTurns = target.turnsForRound()
-                    val budget = if (rounds.isEmpty()) target.params.maxTokens else withContext(Dispatchers.Default) {
-                        target.roundBudget(binding.provider.kind, rounds)
+                    val request = if (rounds.isEmpty()) {
+                        app.chatme.domain.ContextBuilder.Request(target.turns, emptyList(), target.params.maxTokens)
+                    } else withContext(Dispatchers.Default) {
+                        target.prepareRound(binding.provider.kind, rounds.toList())
                     }
                     val previous = usageRef.get()
                     var started = false
                     var deliveringSet = false
                     val text = adapter.stream(
-                        binding, target.model, roundTurns, target.effort,
+                        binding, target.model, request.turns, target.effort,
                         onReasoningDelta = { piece ->
                             fullReasoning.append(piece)
                             if (firstToken.compareAndSet(true, false)) launch { flushUi() } else uiDirty.set(true)
                         },
                         options = ChatOptions(
                             tools = target.tools,
-                            rounds = rounds.toList(),
+                            rounds = request.rounds,
                             onTools = { batch -> requestedCalls = batch },
                             temperature = target.params.temperature,
                             topP = target.params.topP,
-                            maxTokens = budget,
+                            maxTokens = request.maxTokens,
                             nativeWebSearch = target.nativeWebSearch,
                         ),
                         onUsage = { usage -> usageRef.set(previous.includingRound(usage)) },

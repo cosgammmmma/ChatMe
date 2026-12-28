@@ -144,7 +144,7 @@ internal class ChatRequests(
             val activateTool = createActivateSkillTool?.invoke(slot)
             if (activateTool != null) {
                 val withActivate = plan.copy(tools = plan.tools.withExtraTool(activateTool))
-                plan = withActivate.copy(params = params.copy(maxTokens = withActivate.roundBudget(binding.provider.kind, emptyList())))
+                plan = withActivate.prepareInitial(binding.provider.kind)
             }
         }
         if ("local.checklist" in enabledTools && createUpsertChecklistTool != null) {
@@ -153,7 +153,7 @@ internal class ChatRequests(
             }
             if (upsertTool != null) {
                 val withUpsert = plan.copy(tools = plan.tools.replaceTool("local.checklist", upsertTool))
-                plan = withUpsert.copy(params = params.copy(maxTokens = withUpsert.roundBudget(binding.provider.kind, emptyList())))
+                plan = withUpsert.prepareInitial(binding.provider.kind)
             }
         }
         validateRequest(plan.turns, pickedDir)

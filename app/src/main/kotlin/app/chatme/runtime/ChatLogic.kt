@@ -27,6 +27,7 @@ import app.chatme.domain.selectionIssue as domainSelectionIssue
 import app.chatme.domain.trimHistoryForContext as domainTrimHistoryForContext
 import app.chatme.net.ChatImage
 import app.chatme.net.ChatTurn
+import app.chatme.net.ToolRound
 import java.util.UUID
 
 data class ChatState(
@@ -123,10 +124,18 @@ internal fun stripAttachmentPayloadForSkillMatch(text: String): String {
     return trimmed.substring(0, boundary.range.first).trim()
 }
 
-internal fun ChatPlan.roundBudget(kind: String, rounds: List<app.chatme.net.ToolRound>): Int? {
-    val hasContinuation = tools.definitions.isNotEmpty() || nativeWebSearch != NativeWebSearchWire.NONE || rounds.isNotEmpty()
-    val extra = if (hasContinuation && model.contextWindow != null) app.chatme.net.toolTokens(kind, tools, rounds, nativeWebSearch) else 0L
-    return ContextBuilder.outputBudget(model, turnsForRound(), params.maxTokens, extra)
+internal fun ChatPlan.prepareRound(kind: String, rounds: List<ToolRound>) =
+    ContextBuilder.prepare(model, turnsForRound(), params.maxTokens, rounds) { outgoing ->
+        if (tools.definitions.isNotEmpty() || nativeWebSearch != NativeWebSearchWire.NONE || outgoing.isNotEmpty()) {
+            app.chatme.net.toolTokens(kind, tools, outgoing, nativeWebSearch)
+        } else 0L
+    }
+
+internal fun ChatPlan.roundBudget(kind: String, rounds: List<ToolRound>): Int? = prepareRound(kind, rounds).maxTokens
+
+internal fun ChatPlan.prepareInitial(kind: String): ChatPlan {
+    val request = prepareRound(kind, emptyList())
+    return copy(turns = request.turns, params = params.copy(maxTokens = request.maxTokens))
 }
 
 internal fun planChat(
@@ -218,7 +227,7 @@ internal fun planChat(
             autoAllowReadNetwork = autoAllowReadNetwork,
         )
     }
-    return plan.copy(params = params.copy(maxTokens = plan.roundBudget(kind, emptyList())))
+    return plan.prepareInitial(kind)
 }
 
 internal data class CatalogSnapshot(
