@@ -3,37 +3,22 @@ package app.chatme.runtime
 import androidx.room.withTransaction
 import app.chatme.data.AppDb
 import app.chatme.data.AppSettingEntity
-import app.chatme.data.AttachmentEntity
 import app.chatme.data.ConversationEntity
 import app.chatme.data.ConversationSearchHit
 import app.chatme.data.KEY_LAST_CHAT
 import app.chatme.data.MessageEntity
 import app.chatme.data.PendingDraft
-import app.chatme.data.branchAttachments
 import app.chatme.data.cleanupUnusedFiles
-import app.chatme.data.computeBranchInfos
-import app.chatme.data.descendToLeaf
-import app.chatme.data.escapeLikeQuery
-import app.chatme.data.nextLeafAfterDelete
 import app.chatme.data.normalizeConversationTitle
-import app.chatme.data.normalizeSearchQuery
-import app.chatme.data.resolveBranchPath
 import app.chatme.data.saveDraft
-import app.chatme.data.subtreeIds
 import app.chatme.data.syncActiveBranch
-import app.chatme.documents.*
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -53,6 +38,33 @@ internal class SessionController(
     private var loadJob: Job? = null
     private val writes = db.admission.writes
     private val deletedSessions = db.admission.deleted
+
+    private val branches = BranchController(
+        db.admission, scope, streamer,
+        messages = { db.chat().messages(it) }, attachments = { db.chat().attachments(it) },
+        transaction = { action -> db.withTransaction { action() } },
+        syncActiveBranch = { id, path, leaf, now -> syncActiveBranch(db.chat(), id, path, leaf, now) },
+        deleteChunk = { id, chunk ->
+            db.chat().deleteAttachmentsForMessages(id, chunk)
+            db.chat().deleteMessagesByIds(id, chunk)
+        },
+        cleanup = { cleanupUnusedFiles(db, pickedDir, it) },
+        project = { id, branch, notice ->
+            project(id) {
+                it.copy(messages = branch.path, currentLeafId = branch.leafId, branches = branch.branches,
+                    attachments = branch.historyFiles, notice = notice ?: it.notice)
+            }
+        },
+        notice = ::notice,
+    )
+    private val query = SessionQuery(
+        db.admission, scope, pickedDir, branches,
+        conversations = { db.chat().observeConversations() }, search = { db.chat().searchConversations(it) },
+        attachmentsFor = { db.chat().attachments(it) }, conversationFor = { db.chat().conversation(it) },
+        modeFor = { db.routes().getMode(it) }, casesFor = { db.routes().casesForMode(it) },
+        providerFor = { db.providers().get(it) }, modelsFor = { db.models().forProvider(it) },
+        artifactsFor = { db.artifacts().forConversation(it) }, rememberLastChat = ::rememberLastChat,
+    )
 
     init {
         windows.add(this)
@@ -79,32 +91,29 @@ internal class SessionController(
                 }
             }
         }
-        scope.launch {
-            db.chat().observeConversations().collect { rows ->
-                state.update { it.copy(conversations = rows) }
-            }
-        }
-        scope.launch {
-            state.map { it.sessionKey }.distinctUntilChanged().collectLatest { id ->
-                db.artifacts().observeForConversation(id).collect { rows ->
-                    state.update { current ->
-                        if (current.sessionKey == id) current.copy(artifacts = rows) else current
-                    }
+        query.subscribe(
+            sessions = state.map { it.sessionKey }, observeArtifacts = { db.artifacts().observeForConversation(it) },
+            onConversations = { rows -> state.update { it.copy(conversations = rows) } },
+            onArtifacts = { id, rows ->
+                state.update { current ->
+                    if (current.sessionKey == id) current.copy(artifacts = rows) else current
                 }
-            }
-        }
+            },
+        )
     }
 
     fun close() { windows.remove(this) }
 
     suspend fun restoreLast(initialSession: String) {
-        val last = db.admission.pendingQuick() ?: db.chat().lastConversationId(db.settings().get(KEY_LAST_CHAT))
-        val catalog = catalogState.filterNotNull().first()
-        val current = state.value
-        if (current.sessionKey == initialSession && current.draft.isEmpty() && current.pending.isEmpty() &&
-            current.model == null && !current.loading && !current.importing && !current.sending) {
-            if (last != null) open(last) else state.update { it.withDefaults(catalog) }
-        }
+        query.restoreLast(
+            catalogState, lastConversation = { db.chat().lastConversationId(db.settings().get(KEY_LAST_CHAT)) },
+            canRestore = {
+                val current = state.value
+                current.sessionKey == initialSession && current.draft.isEmpty() && current.pending.isEmpty() &&
+                    current.model == null && !current.loading && !current.importing && !current.sending
+            },
+            open = { open(it) }, defaults = { catalog -> state.update { it.withDefaults(catalog) } },
+        )
     }
 
     fun openBlankDraft(resume: () -> Unit): Boolean {
@@ -237,98 +246,29 @@ internal class SessionController(
                 contextMessages = it.contextMessages,
             )
         }
-        loadJob = scope.launch {
-            try {
-                val epoch = db.admission.ticket()
-                while (true) {
-                    val draftRows = db.admission.pendingDraft(id)?.files ?: db.chat().attachments(id).filter { it.messageId == null }
-                    var attachmentError = ""
-                    val files = withContext(Dispatchers.IO) {
-                        app.chatme.data.readingFiles(draftRows.map { it.localPath }) {
-                            draftRows.filterNot { it.id.startsWith("page:") }.map { attachment ->
-                                val file = PendingFile(attachment.name, attachment.mime, attachment.localPath)
-                                try {
-                                    file.restoreDocument(attachment.draftDocument, pickedDir)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    attachmentError = "草稿附件不可读，请移除后重选：${e.message}"
-                                    if (file.mime == PDF_MIME || file.mime == DOCX_MIME || attachment.draftDocument != null)
-                                        file.copy(doc = DocMeta(if (file.mime == PDF_MIME) "pdf" else "docx", 0, ready = false, blockingReason = attachmentError))
-                                    else file
-                                }
-                            }
-                        }
-                    }
-                    if (publishConversation(id, targetMessageId, epoch, draftRows, files, attachmentError)) break
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                updateSession(id) { it.copy(loading = false, notice = "读取对话失败：${e.message}") }
-            }
-        }
+        loadJob = query.loadConversation(id, targetMessageId,
+            publish = { publishConversation(id, it) },
+            onFailure = { message -> updateSession(id) { it.copy(loading = false, notice = message) } },
+        )
     }
 
-    private suspend fun publishConversation(
-        id: String, targetMessageId: String?, epoch: Long, draftRows: List<AttachmentEntity>,
-        files: List<PendingFile>, attachmentError: String,
-    ) = writes.withLock {
-        check(db.admission.ticket() == epoch) { "数据已恢复，请重新打开" }
-        val attachments = db.chat().attachments(id)
-        val pending = db.admission.pendingDraft(id)
-        if ((pending?.files ?: attachments.filter { it.messageId == null }) != draftRows) return@withLock false
-        val saved = db.chat().conversation(id)
-        val conversation = saved ?: pending?.takeIf { it.quick }?.row ?: error("对话已不存在")
-        val allMessages = db.chat().messages(id)
-        val preferredLeaf = if (!streamer.isSendingSession(id) && targetMessageId != null && allMessages.any { it.id == targetMessageId }) {
-            descendToLeaf(allMessages, targetMessageId)
-        } else conversation.currentLeafId
-        val path = resolveBranchPath(allMessages, preferredLeaf).map { row ->
-            db.admission.unsaved.value?.takeIf { it.id == row.id }?.copy(status = "unsaved") ?: row
-        }
-        val leafId = path.lastOrNull()?.id
-        val branches = computeBranchInfos(allMessages, path)
-        val historyFiles = branchAttachments(path, attachments)
-        if (targetMessageId != null && leafId != null && leafId != conversation.currentLeafId) {
-            db.withTransaction {
-                syncActiveBranch(db.chat(), id, path.map { it.id }, leafId, System.currentTimeMillis())
-            }
-            project(id) { it.copy(messages = path, currentLeafId = leafId, branches = branches, attachments = historyFiles) }
-        }
-        val routeMode = conversation.routeModeId?.let { db.routes().getMode(it) }
-        val modeCases = conversation.routeModeId?.let { db.routes().casesForMode(it) }.orEmpty()
-        val routeCase = conversation.routeCaseId?.let { cid -> modeCases.firstOrNull { it.id == cid } }
-        val effectiveProviderId = if (conversation.routeModeId != null) routeCase?.providerId else conversation.providerId
-        val effectiveModelId = if (conversation.routeModeId != null) routeCase?.modelId else conversation.modelId
-        val effectiveEffort = if (conversation.routeModeId != null) (routeCase?.effort ?: conversation.effort) else conversation.effort
-        val provider = effectiveProviderId?.let { db.providers().get(it) }
-        val models = effectiveProviderId?.let { db.models().forProvider(it) }.orEmpty()
-        val model = models.firstOrNull { it.id == effectiveModelId }
-        val issue = if (conversation.routeModeId != null) {
-            resolveSelectionIssue(conversation.routeModeId, conversation.routeCaseId, routeMode, routeCase, provider, model, effectiveEffort)
-        } else selectionIssue(model, effectiveEffort)
-        if (saved != null) rememberLastChat(id)
-        val unsavedDraft = db.admission.pendingDraft(id)
-        val restored = SessionInput(unsavedDraft?.row?.draftText ?: conversation.draftText, files)
-        val artifacts = db.artifacts().forConversation(id)
-        inputs[id] = restored
+    private fun publishConversation(id: String, result: SessionQuery.Projection) {
+        val conversation = result.conversation
+        inputs[id] = result.input
         updateSession(id) {
             it.copy(
-                conversationTitle = conversation.title, messages = path.map { row ->
+                conversationTitle = conversation.title, messages = result.branch.path.map { row ->
                     db.admission.active.value?.visible?.takeIf { row.status == "streaming" && it.id == row.id } ?: row
                 },
-                providerId = effectiveProviderId, providerName = provider?.name.orEmpty(),
-                model = model, models = models, effort = effectiveEffort,
+                providerId = result.providerId, providerName = result.providerName,
+                model = result.model, models = result.models, effort = result.effort,
                 systemPrompt = conversation.systemPrompt,
                 routeModeId = conversation.routeModeId, routeCaseId = conversation.routeCaseId,
-                conversationId = saved?.id,
-                loading = false, notice = attachmentError.ifEmpty { if (unsavedDraft != null) "草稿尚未保存，请重新编辑保存" else issue },
-                draft = restored.text, pending = restored.files, attachments = historyFiles,
-                currentLeafId = leafId, branches = branches, artifacts = artifacts,
+                conversationId = result.savedId, loading = false, notice = result.notice,
+                draft = result.input.text, pending = result.input.files, attachments = result.branch.historyFiles,
+                currentLeafId = result.branch.leafId, branches = result.branch.branches, artifacts = result.artifacts,
             )
         }
-        true
     }
 
     fun renameConversation(id: String?, rawTitle: String) {
@@ -386,16 +326,7 @@ internal class SessionController(
         updateSession(session) { it.copy(notice = message) }
     }
 
-    fun searchHistory(query: String): Flow<List<ConversationSearchHit>> {
-        val normalized = normalizeSearchQuery(query)
-        return if (normalized.isEmpty()) {
-            db.chat().observeConversations().map { rows ->
-                rows.map { ConversationSearchHit(it.id, it.title, it.updatedAt, null) }
-            }
-        } else {
-            db.chat().searchConversations(escapeLikeQuery(normalized))
-        }
-    }
+    fun searchHistory(query: String): Flow<List<ConversationSearchHit>> = this.query.searchHistory(query)
 
     fun deleteChat(id: String) {
         if (!db.admission.ready || db.admission.restoring || !deletedSessions.add(id)) return
@@ -442,91 +373,15 @@ internal class SessionController(
     fun switchBranch(targetMessageId: String) {
         val snapshot = state.value
         val id = snapshot.conversationId ?: return
-        if (snapshot.recovering || snapshot.loading || snapshot.sending || streamer.isSending) return
-        scope.launch {
-            try {
-                writes.withLock {
-                    if (id in deletedSessions) return@withLock
-                    val allMessages = db.chat().messages(id)
-                    if (allMessages.none { it.id == targetMessageId }) error("目标分支消息已不存在")
-                    val leafId = descendToLeaf(allMessages, targetMessageId)
-                    val path = resolveBranchPath(allMessages, leafId)
-                    val allAttachments = db.chat().attachments(id)
-                    val now = System.currentTimeMillis()
-                    db.withTransaction {
-                        syncActiveBranch(db.chat(), id, path.map { it.id }, leafId, now)
-                    }
-                    project(snapshot.sessionKey) {
-                        it.copy(
-                            messages = path,
-                            currentLeafId = leafId,
-                            branches = computeBranchInfos(allMessages, path),
-                            attachments = branchAttachments(path, allAttachments),
-                            notice = "",
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                notice(snapshot.sessionKey, "切换分支失败：${e.message}")
-            }
-        }
+        if (snapshot.recovering || snapshot.loading) return
+        branches.switchBranch(id, snapshot.sessionKey, targetMessageId, snapshot.sending)
     }
 
     fun deleteMessage(messageId: String) {
         val snapshot = state.value
         val id = snapshot.conversationId ?: return
-        if (snapshot.recovering || snapshot.loading || streamer.isSendingSession(id)) return
-        scope.launch {
-            try {
-                writes.withLock {
-                    if (id in deletedSessions || streamer.isSendingSession(id)) return@withLock
-                    val allMessages = db.chat().messages(id)
-                    val deletedIds = subtreeIds(allMessages, messageId)
-                    if (deletedIds.isEmpty()) return@withLock
-                    val allAttachments = db.chat().attachments(id)
-                    val removedPaths = allAttachments
-                        .filter { it.messageId != null && it.messageId in deletedIds }
-                        .map { it.localPath }
-                    val nextLeafId = nextLeafAfterDelete(allMessages, messageId, deletedIds)
-                    val remaining = allMessages.filterNot { it.id in deletedIds }
-                    val newPath = resolveBranchPath(remaining, nextLeafId)
-                    val actualLeafId = newPath.lastOrNull()?.id
-                    val now = System.currentTimeMillis()
-                    db.withTransaction {
-                        deletedIds.toList().chunked(500).forEach { chunk ->
-                            db.chat().deleteAttachmentsForMessages(id, chunk)
-                            db.chat().deleteMessagesByIds(id, chunk)
-                        }
-                        syncActiveBranch(db.chat(), id, newPath.map { it.id }, actualLeafId, now)
-                    }
-                    if (db.admission.unsaved.value?.id in deletedIds) db.admission.unsaved.value = null
-                    val remainingAttachments = allAttachments.filterNot { it.messageId in deletedIds }
-                    val cleanupNotice = try {
-                        cleanupUnusedFiles(db, pickedDir, removedPaths)
-                        ""
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        "消息已删除，附件清理失败：${e.message}"
-                    }
-                    project(snapshot.sessionKey) {
-                        it.copy(
-                            messages = newPath,
-                            currentLeafId = actualLeafId,
-                            branches = computeBranchInfos(remaining, newPath),
-                            attachments = branchAttachments(newPath, remainingAttachments),
-                            notice = cleanupNotice,
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                notice(snapshot.sessionKey, "删除消息失败：${e.message}")
-            }
-        }
+        if (snapshot.recovering || snapshot.loading) return
+        branches.deleteMessage(id, snapshot.sessionKey, messageId)
     }
 
     fun updateSession(session: String, change: (ChatState) -> ChatState) {
