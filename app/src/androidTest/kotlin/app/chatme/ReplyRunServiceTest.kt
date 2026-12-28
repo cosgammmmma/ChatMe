@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.database.sqlite.SQLiteDatabase
 import android.os.Build
 import androidx.lifecycle.ViewModelProvider
@@ -29,6 +31,7 @@ class ReplyRunServiceTest {
         val app = instrumentation.targetContext.applicationContext as ChatMeApp
         if (Build.VERSION.SDK_INT >= 33) {
             instrumentation.uiAutomation.grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
+            assertEquals(PackageManager.PERMISSION_GRANTED, app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS))
         }
         val manager = app.getSystemService(NotificationManager::class.java)!!
         fun notification() = manager.activeNotifications.singleOrNull { it.notification.channelId == REPLY_CHANNEL }?.notification
@@ -38,7 +41,10 @@ class ReplyRunServiceTest {
             while (!condition()) delay(50)
         }
         assertEquals("", app.storageReady.await())
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        // Match consumeIntent's component-only Intent so ActivityScenario tracks lifecycle events after the click.
+        val launch = Intent(app, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        ActivityScenario.launch<MainActivity>(launch).use { scenario ->
             val delivered = CompletableFuture<Pair<String?, String?>>()
             lateinit var vm: ChatViewModel
             scenario.onActivity { activity ->
@@ -77,8 +83,8 @@ class ReplyRunServiceTest {
                 } finally {
                     admission.release(run)
                     run.job.cancel()
+                    await { !running() && notification() == null }
                 }
-                await { !running() && notification() == null }
                 assertEquals(before, version())
             }
         }
