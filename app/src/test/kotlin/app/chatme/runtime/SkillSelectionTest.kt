@@ -4,6 +4,7 @@ import app.chatme.core.SkillFormat
 import app.chatme.data.ChatParameters
 import app.chatme.data.ModelEntity
 import app.chatme.net.ChatTurn
+import app.chatme.net.ToolRound
 import app.chatme.skills.SkillEntry
 import app.chatme.skills.SkillState
 import java.io.File
@@ -20,6 +21,27 @@ class SkillSelectionTest {
     private val model = ModelEntity("m", "p", "model", "model", "UNKNOWN", "unknown",
         null, null, "low,high", false, 1)
     private val use = SkillSelection(listOf(b, a), false)
+
+    @Test fun activeSkillAppearsOncePerRequestAcrossSuccessiveRounds() {
+        val slot = DynamicSkillSlot(access, directSkills = null)
+        val base = ChatPlan(model, "default", listOf(ChatTurn("system", "host"), ChatTurn("user", "hi")),
+            ChatParameters(), app.chatme.capability.ToolRegistry.empty, dynamicSkillSlot = slot)
+        val target = base.prepareInitial("openai").prepareInitial("openai")
+        assertTrue(slot.activate("first").ok)
+
+        fun assertSingleSlot(turns: List<ChatTurn>) {
+            assertEquals(listOf("system", "system", "user"), turns.map { it.role })
+            assertTrue(turns[1].text.contains("FIRST-BODY"))
+            assertEquals(1, turns.sumOf { Regex("FIRST-BODY").findAll(it.text).count() })
+        }
+
+        // The loop reuses the same target, never a previous request's expanded turns.
+        repeat(3) { index ->
+            val rounds = List(index + 1) { ToolRound(emptyList(), "step", listOf("more")) }
+            assertSingleSlot(target.prepareRound("openai", rounds).turns)
+            assertSingleSlot(target.prepareInitial("openai").turns)
+        }
+    }
 
     @Test fun promptsRemainIndependentAndExpandedTextCountsTowardBudget() {
         fun plan(limit: Int, selected: SkillSelection?) = planChat(

@@ -54,6 +54,51 @@ class ContextBuilderTest {
         return ToolCallEntry(result, "sig$id")
     }
 
+    private fun withRecentRounds(vararg entries: ToolCallEntry) = listOf(
+        ToolRound(entries.toList(), "old"),
+        ToolRound(listOf(entry("next", "ok")), "next"),
+        ToolRound(listOf(entry("last", "ok")), "last"),
+    )
+
+    @Test fun shortResultFitsAfterRemovingTheOnlyHistoryPair() {
+        val rounds = withRecentRounds(entry("one", "42"))
+        for (kind in listOf("openai", "anthropic", "gemini")) {
+            val original = toolTokens(kind, tools, rounds)
+            // Remaining turns cost 21; exceed the window by one before removing the 10-unit pair.
+            val request = plan(original.toInt() + 20).copy(turns = turns.drop(3)).prepareRound(kind, rounds)
+            assertSame(rounds, request.rounds)
+            assertEquals("42", request.rounds.first().result.value)
+            assertEquals(original, toolTokens(kind, tools, request.rounds))
+            assertEquals(listOf(turns[3], latest), request.turns)
+            assertEquals(9, request.maxTokens)
+        }
+    }
+
+    @Test fun mixedResultsOnlyFoldWhenTheIndividualEstimateDrops() {
+        val long = "a".repeat(600)
+        val rounds = withRecentRounds(entry("one", long), entry("two", "42"), entry("three", "b".repeat(129)))
+        for (kind in listOf("openai", "anthropic", "gemini")) {
+            val original = toolTokens(kind, tools, rounds)
+            val request = plan(original.toInt() + 36).prepareRound(kind, rounds)
+            val entries = request.rounds.first().entries
+            assertTrue(entries.first().result.value.contains("已折叠"))
+            for (i in 1..2) assertSame(rounds.first().entries[i].result, entries[i].result)
+            assertTrue(toolTokens(kind, tools, request.rounds) < original)
+            assertEquals(long, rounds.first().result.value)
+        }
+    }
+
+    @Test fun rejectsFoldWhenWholeRequestCostIsEqualOrHigher() {
+        val rounds = withRecentRounds(entry("one", "a".repeat(600)))
+        for (candidateCost in listOf(10L, 11L)) {
+            val request = ContextBuilder.prepare(model.copy(contextWindow = 46), turns, null, rounds) {
+                if (it === rounds) 10L else candidateCost
+            }
+            assertSame(rounds, request.rounds)
+            assertEquals(10, request.maxTokens)
+        }
+    }
+
     @Test fun foldsOnlyOutgoingResultsBeforeTrimmingAndKeepsWireOrder() {
         val prefix = "a".repeat(127) + "😀"
         val long = prefix + "b".repeat(1000)
