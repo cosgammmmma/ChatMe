@@ -142,6 +142,7 @@ class ChatViewModelTest {
             previous.clearAndJoin()
             withContext(Dispatchers.Main) { vm.editDraft("new"); old.editDraft("late") }
         }
+        withTimeout(5000) { while (db.chat().conversation("a")?.draftText != "new") delay(10) }
         db.admission.writes.withLock { assertEquals("new", db.chat().conversation("a")!!.draftText) }
         assertEquals("new", vm.state.value.draft)
         assertFalse(db.admission.draftPending("a"))
@@ -178,6 +179,7 @@ class ChatViewModelTest {
         assertTrue(db.admission.draftPending(id))
         db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_first")
         withContext(Dispatchers.Main) { vm.editDraft("recovered") }
+        withTimeout(5000) { while (db.chat().conversation(id)?.draftText != "recovered") delay(10) }
         db.admission.writes.withLock { assertEquals("recovered", db.chat().conversation(id)!!.draftText) }
         assertFalse(db.admission.draftPending(id))
     }
@@ -315,6 +317,7 @@ class ChatViewModelTest {
                 }
                 if (operation == "remove") {
                     withContext(Dispatchers.Main) { vm.editDraft("independent") }
+                    withTimeout(5000) { while (db.chat().conversation("b")?.draftText != "independent") delay(10) }
                     db.admission.writes.withLock { assertEquals("independent", db.chat().conversation("b")!!.draftText) }
                     server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
                     withContext(Dispatchers.Main) { vm.send() }
@@ -591,6 +594,7 @@ class ChatViewModelTest {
         }
         withTimeout(5000) { peer.state.first { it.conversationId == "a" && !it.loading && !it.recovering } }
         withContext(Dispatchers.Main) { peer.editDraft("latest") }
+        withTimeout(5000) { while (db.chat().conversation("a")?.draftText != "latest") delay(10) }
         db.admission.writes.withLock { assertEquals("latest", db.chat().conversation("a")!!.draftText) }
         open("b")
         open("a")
@@ -1186,6 +1190,7 @@ class ChatViewModelTest {
         assertEquals("未建行", vm.state.value.draft)
         db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_first")
         withContext(Dispatchers.Main) { vm.editDraft("保存成功") }
+        withTimeout(5000) { while (db.chat().conversation(id)?.draftText != "保存成功") delay(10) }
         db.admission.writes.withLock { assertEquals("保存成功", db.chat().conversation(id)!!.draftText) }
         open("a")
     }
@@ -1207,6 +1212,7 @@ class ChatViewModelTest {
         assertTrue(runCatching { vm.restoreBackup(raw) }.exceptionOrNull()?.message?.contains("草稿") == true)
         assertEquals("磁盘失败仍保留", vm.state.value.draft)
         withContext(Dispatchers.Main) { vm.editDraft("重试保存") }
+        withTimeout(5000) { while (db.chat().conversation("a")?.draftText != "重试保存") delay(10) }
         db.admission.writes.withLock { assertEquals("重试保存", db.chat().conversation("a")!!.draftText) }
         vm.restoreBackup(raw)
         assertEquals("重试保存", db.chat().conversation("a")!!.draftText)
@@ -1234,6 +1240,7 @@ class ChatViewModelTest {
     @Test fun sendConsumesSupersededDiskTextAfterFailedEdit(): Unit = runBlocking {
         open("a")
         withContext(Dispatchers.Main) { vm.editDraft("obsolete") }
+        withTimeout(5000) { while (db.chat().conversation("a")?.draftText != "obsolete") delay(10) }
         db.admission.writes.withLock { assertEquals("obsolete", db.chat().conversation("a")!!.draftText) }
         db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_edit BEFORE UPDATE OF draftText ON conversations WHEN NEW.draftText = 'latest' BEGIN SELECT RAISE(ABORT, 'full'); END")
         withContext(Dispatchers.Main) { vm.editDraft("latest") }
@@ -1252,6 +1259,7 @@ class ChatViewModelTest {
         attach("a", "retry.txt")
         val file = vm.state.value.pending.single()
         withContext(Dispatchers.Main) { vm.editDraft("retry") }
+        withTimeout(5000) { while (db.chat().conversation("a")?.draftText != "retry") delay(10) }
         db.admission.writes.withLock { assertEquals("retry", db.chat().conversation("a")!!.draftText) }
         db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_refill BEFORE INSERT ON attachments WHEN NEW.messageId IS NULL BEGIN SELECT RAISE(ABORT, 'full'); END")
         server.enqueue(MockResponse().setResponseCode(401))
@@ -1270,6 +1278,7 @@ class ChatViewModelTest {
         assertEquals(file.path, vm.state.value.pending.single().path)
         db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_refill")
         withContext(Dispatchers.Main) { vm.editDraft("retry again") }
+        withTimeout(5000) { while (db.chat().conversation("a")?.draftText != "retry again") delay(10) }
         db.admission.writes.withLock {
             assertEquals("retry again", db.chat().conversation("a")!!.draftText)
             assertEquals(file.path, db.chat().attachments("a").single().localPath)
@@ -1519,6 +1528,7 @@ class ChatViewModelTest {
         assertEquals("b", vm.state.value.sessionKey)
         assertEquals("a", vm.activeRun.value?.session)
         withContext(Dispatchers.Main) { vm.editDraft("草稿B") }
+        withTimeout(5000) { while (db.chat().conversation("b")?.draftText != "草稿B") delay(10) }
         db.admission.writes.withLock {
             assertEquals("草稿B", db.chat().conversation("b")!!.draftText)
             assertEquals("", db.chat().conversation("a")!!.draftText)

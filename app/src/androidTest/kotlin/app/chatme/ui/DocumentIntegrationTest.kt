@@ -230,6 +230,7 @@ class DocumentIntegrationTest {
                 withContext(Dispatchers.Main) { a.configureDocument(pdf.path, PdfMode.OCR, "1") }
                 started.await()
                 withContext(Dispatchers.Main) { b.editDraft("independent"); a.removeAttachment(pdf.path) }
+                withTimeout(5000) { while (db.chat().conversation("b")?.draftText != "independent") delay(10) }
                 db.admission.writes.withLock {
                     assertEquals("independent", db.chat().conversation("b")!!.draftText)
                     assertTrue(db.chat().attachments("a").isEmpty())
